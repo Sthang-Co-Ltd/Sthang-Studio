@@ -19,7 +19,7 @@ substitute for the privacy terms of third-party services you choose to use.
 
 ## Interface fonts
 
-Studio bundles Plus Jakarta Sans and Noto Sans Khmer with the app and loads
+Studio bundles Battambang, Plus Jakarta Sans and Noto Sans Khmer with the app and loads
 them from the local Studio server. Loading the interface sends no font requests
 to Google or any other external host. The interface fonts are separate from the
 caption font catalog. Caption preview and export use the project's selected

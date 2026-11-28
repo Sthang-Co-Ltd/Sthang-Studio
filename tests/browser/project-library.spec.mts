@@ -221,6 +221,43 @@ test('returning projects form full rows beside Upload on desktop and below it on
   await expect(page.locator('.project-title strong')).toHaveText(state.projects[0].title);
 });
 
+test('wide returning Home aligns its tools with six recent projects and gives their metadata room', async ({ page }, info) => {
+  const state = await fixtureLibrary(page);
+  state.profile.preferences.interfaceLanguage = 'km';
+  const title = 'កំណត់ត្រាការកែសម្រួលអក្សររត់ '.repeat(5).trim();
+  state.projects[0].title = title;
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto('/');
+  const rows = page.locator('.recent-project-list button');
+  await expect(rows).toHaveCount(6);
+  await expect(rows.first().getByText(title, { exact: true })).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+
+  await page.setViewportSize({ width: 1920, height: 900 });
+  const compactTools = (await page.locator('.home-tools').boundingBox())!;
+  const compactRecent = (await page.locator('.recent').boundingBox())!;
+  expect(compactRecent.y - (compactTools.y + compactTools.height)).toBeLessThanOrEqual(44);
+
+  for (const width of [1920, 2560]) {
+    await page.setViewportSize({ width, height: 1080 });
+    const [tools, upload, recent, name, metadata] = await Promise.all([
+      page.locator('.home-tools').boundingBox(), page.locator('.dropzone').boundingBox(),
+      page.locator('.recent').boundingBox(), rows.first().getByText(title, { exact: true }).boundingBox(),
+      rows.first().locator('.recent-project-meta').boundingBox(),
+    ]);
+    expect(Math.abs(tools!.x - upload!.x)).toBeLessThanOrEqual(1);
+    expect(tools!.y).toBe(compactTools.y);
+    expect(recent!.y - compactRecent.y).toBeGreaterThanOrEqual(80);
+    expect(recent!.y - compactRecent.y).toBeLessThanOrEqual(90);
+    expect(Math.abs(tools!.x + tools!.width - recent!.x - recent!.width)).toBeLessThanOrEqual(1);
+    expect(recent!.width).toBeGreaterThan(upload!.width);
+    expect(name!.x + name!.width).toBeLessThanOrEqual(metadata!.x);
+    await expect(rows.last()).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`returning-home-${width}.png`) });
+  }
+});
+
 test('one recent project stays at the top beside expanded setup on a wide screen', async ({ page }, info) => {
   const state = await installFixture(page, { showFirstRun: true });
   state.projects = state.projects.slice(0, 1);

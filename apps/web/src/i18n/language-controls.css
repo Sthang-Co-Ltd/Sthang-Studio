@@ -31,7 +31,7 @@
 
 .interface-language-switch button[lang="km"],
 .interface-language-prompt [lang="km"] {
-  font-family: 'Noto Sans Khmer', 'Plus Jakarta Sans', sans-serif;
+  font-family: var(--studio-khmer-interface-font);
 }
 
 .interface-language-switch button:focus-visible,

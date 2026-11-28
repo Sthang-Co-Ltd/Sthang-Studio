@@ -224,6 +224,23 @@ test('Khmer typography removes operational uppercase and tracking, sizes chips, 
   await expect(keyLabel('km')).toHaveCSS('font-size', '13px');
   await option(settings(page, 'km'), km.settings.close).click();
   expect(await brandType()).toEqual(englishBrand);
+  await page.evaluate(() => document.fonts.ready);
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send('DOM.enable');
+    await session.send('CSS.enable');
+    const { root } = await session.send('DOM.getDocument');
+    const { nodeId } = await session.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.empty-stage h1' });
+    const { fonts } = await session.send('CSS.getPlatformFontsForNode', { nodeId });
+    expect(fonts.some(font => font.isCustomFont && font.glyphCount > 0 && /Battambang/.test(font.familyName))).toBe(true);
+  } finally {
+    await session.detach();
+  }
+  await option(homeSwitch(page), 'English').click();
+  await expect(lang(page)).toHaveAttribute('lang', 'en');
+  await expect(page.locator('.empty-stage h1')).toHaveCSS('font-family', /^"Plus Jakarta Sans",/);
+  await option(homeSwitch(page), 'ខ្មែរ').click();
+  await expect(lang(page)).toHaveAttribute('lang', 'km');
   await openProject(page);
   const chip = page.locator('.caption-state-line .state-approved').first();
   await expect(chip).toBeVisible();

@@ -20,7 +20,8 @@
 ## Typography
 
 English interface text uses **Plus Jakarta Sans**, with Noto Sans Khmer and system
-sans-serif fallbacks. Form controls, including selects, inherit that interface
+sans-serif fallbacks. The Khmer interface uses **Battambang** for Khmer glyphs
+and Plus Jakarta Sans for Latin. Form controls, including selects, inherit that interface
 family. Caption-content fields keep **Noto Sans Khmer first**; timing values keep
 their monospace stacks. The waveform caption-label fallback follows the same
 Khmer-first order. These UI choices never change the saved caption appearance,

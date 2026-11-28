@@ -22,8 +22,17 @@ test('Studio bundles variable interface fonts and form controls inherit Jakarta'
     ['Noto Sans Khmer', { pkg: 'noto-sans-khmer', max: 700 }],
   ]);
   const families = new Set();
+  const battambangWeights = [];
   for (const face of faces) {
     const family = face.match(/font-family:\s*'([^']+)';/)?.[1];
+    if (family === 'Studio Battambang') {
+      const weight = Number(face.match(/font-weight:\s*(\d+);/)?.[1]);
+      battambangWeights.push(weight);
+      assert.ok(face.includes(`url('@fontsource/battambang/files/battambang-khmer-${weight}-normal.woff2')`));
+      assert.match(face, /font-display:\s*swap;/);
+      assert.match(face, /unicode-range:\s*U\+1780-17FF/);
+      continue;
+    }
     assert.ok(expected.has(family), `Unexpected family ${family}`);
     families.add(family);
     const { pkg, max } = expected.get(family);
@@ -37,6 +46,7 @@ test('Studio bundles variable interface fonts and form controls inherit Jakarta'
     }
   }
   assert.deepEqual(families, new Set(expected.keys()));
+  assert.deepEqual(battambangWeights.sort(), [400, 700]);
   for (const entry of fs.readdirSync(web, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const path = `${entry.parentPath}/${entry.name}`;
@@ -44,7 +54,8 @@ test('Studio bundles variable interface fonts and form controls inherit Jakarta'
   }
   const server = fs.readFileSync(new URL('../apps/server/src/index.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(server, /fonts\.(?:googleapis|gstatic)\.com/i);
-  assert.match(declarations(':root'), /font-family:'Plus Jakarta Sans','Noto Sans Khmer',system-ui,sans-serif/);
+  assert.match(declarations(':root'), /font-family:var\(--studio-interface-font\)/);
+  assert.match(fontCss, /--studio-default-interface-font: 'Plus Jakarta Sans', 'Noto Sans Khmer', system-ui, sans-serif/);
   for (const selector of ['button', 'a', 'input', 'textarea', 'select']) {
     assert.match(declarations(selector), /font:inherit/);
   }
@@ -56,7 +67,7 @@ test('explicit font shorthands cannot reintroduce Inter anywhere in web source',
     assert.doesNotMatch(fs.readFileSync(new URL(name, web), 'utf8'), /\bInter\b/, name);
   }
   for (const selector of ['.quality-dot', '.row-actions .micro', '.zoom-label', '.menu-micro', '.review-focus-label']) {
-    assert.match(declarations(selector), /font:[^;]*'Plus Jakarta Sans',sans-serif/, selector);
+    assert.match(declarations(selector), /font:[^;]*var\(--studio-interface-font\)/, selector);
   }
 });
 
