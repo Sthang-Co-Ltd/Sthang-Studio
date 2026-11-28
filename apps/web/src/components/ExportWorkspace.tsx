@@ -24,7 +24,7 @@ import { CaptionRestoreReview, type CaptionRestoreReviewState } from './CaptionR
 import type { CaptionFileFormat } from '../caption-handoff-client';
 import type { ReviewIssue } from '../review';
 import type { ExportWorkspaceSession } from '../export-session';
-import { buildExportCaptionIssues, exportLayoutKey, type ExportCheckIssue, type ExportRepairTarget } from '../export-checks';
+import { buildExportCaptionIssues, exportLayoutKey, layoutIssueKey, type ExportCheckIssue, type ExportRepairTarget } from '../export-checks';
 import { ExportChecksPanel, type ExportLayoutState } from './ExportChecksPanel';
 import type { StudioConfirmOptions } from './ConfirmationDialog';
 import './video-export.css';
@@ -38,6 +38,7 @@ interface Props {
   appearanceReconciliation: AppearanceReconciliation;
   busy: boolean;
   activeExportJob?: ProcessingJob;
+  onViewExportJob(id: string): void;
   onExportCaptions(format: CaptionFileFormat): Promise<boolean>;
   onImportCaptionData(file: File): Promise<void>;
   captionImportPreview?: CaptionRestoreReviewState;
@@ -101,13 +102,21 @@ function elapsedLabel(job: ProcessingJob, t: Translate) {
   return t('export.workspace.elapsedSeconds', { seconds });
 }
 
-export function ExportWorkspace({ project, appearanceReconciliation, busy, activeExportJob, onExportCaptions, onImportCaptionData, captionImportPreview, importBlockedReason,
+export function ExportWorkspace({ project, appearanceReconciliation, busy, activeExportJob, onViewExportJob, onExportCaptions, onImportCaptionData, captionImportPreview, importBlockedReason,
   onApplyCaptionImport, onCancelCaptionImport, onEditAppearance, onEditWordTiming, onStartVideoExport, onPreviewResolution,
   onConfirm, session, onSessionChange, sessionStorageError = '', onRepair, reviewIssues, unsaved, saveBlocked, fontRevision, profileImportRevision = 0 }: Props) {
   const { t, tn, tr } = useI18n();
   const videoProject = isVideoProject(project);
   const captionOutput = useRef<HTMLButtonElement>(null);
   const videoOutput = useRef<HTMLButtonElement>(null);
+  const jobLink = useRef<HTMLButtonElement | null>(null);
+  const trackJobLink = useCallback((next: HTMLButtonElement | null) => {
+    const previous = jobLink.current;
+    if (!next && previous && document.activeElement === previous) {
+      previous.closest<HTMLElement>('.export-finalize')?.focus({ preventScroll: true });
+    }
+    jobLink.current = next;
+  }, []);
   const checksHeading = useRef<HTMLHeadingElement>(null);
   const managePresets = useRef<HTMLElement>(null);
   const importFocus = useRef<{ owner: HTMLButtonElement; release(): void } | null>(null);
@@ -338,9 +347,8 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
       : currentLayout?.result?.status === 'blocked' ? 'blocked'
         : currentLayout?.result?.status === 'passed' ? 'passed'
           : layoutCheck ? 'stale' : 'unchecked';
-  const layoutMessage = currentLayout?.error || (currentLayout?.result?.status === 'unavailable'
-    ? currentLayout.result.issues.map((issue) => issue.message).join(' ')
-    : layoutState === 'stale' && layoutCheck?.result?.status === 'blocked'
+  const unavailableIssues = currentLayout?.result?.status === 'unavailable' ? currentLayout.result.issues : undefined;
+  const layoutMessage = currentLayout?.error || (layoutState === 'stale' && layoutCheck?.result?.status === 'blocked'
       ? t('export.workspace.staleLayoutHelp') : undefined);
 
   // Match the handoff serializer's persisted duration authority. The editor's
@@ -357,11 +365,13 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
       ? layoutCheck.result.issues.flatMap((issue, index) => {
         const captionIds = issue.captionIds.filter((id) => existingIds.has(id));
         if (issue.captionIds.length && !captionIds.length) return [];
+        const key = layoutIssueKey(issue);
         return [{ id: `layout:${stale ? 'previous:' : ''}${index}:${captionIds.join(':')}`, severity: stale ? 'advisory' as const : 'blocker' as const,
           title: stale ? t('export.workspace.previousLayout')
             : captionIds.length > 1 ? t('export.workspace.overlapOverflow') : t('export.workspace.layoutAttention'),
           reasons: [issue.message, ...(stale ? [t('export.workspace.previousSnapshot')] : [])],
-          remedy: t('export.workspace.layoutRemedy'),
+          reasonMessages: key ? [{ key }] : undefined,
+          remedy: t(issue.code === 'font-unavailable' ? 'export.workspace.fontRemedy' : 'export.workspace.layoutRemedy'),
           captionIds, repair: 'appearance' as const }];
       }) : [];
     if (checksAppearance && appearanceFontUnavailable) native.unshift({ id: 'font', severity: 'blocker', title: t('export.workspace.fontUnavailable'),
@@ -601,7 +611,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
         actionLabel: appearanceError === 'save' ? t('export.workspace.retryInAppearance') : t('export.workspace.retryAppearanceLoad'),
         onRecover: appearanceError === 'save' ? onEditAppearance : (trigger) => retryAppearanceLoad(trigger, checksHeading.current),
       } : undefined}
-      {...(videoProject && checksAppearance ? { layoutState, layoutMessage, onCheckLayout: () => void checkLayout(), onCancelLayout: cancelLayoutCheck,
+      {...(videoProject && checksAppearance ? { layoutState, layoutMessage, unavailableIssues, onCheckLayout: () => void checkLayout(), onCancelLayout: cancelLayoutCheck,
         layoutDisabled: loadingCapabilities || loadingAppearance || !capabilities?.subtitlesFilter || appearanceSaveBlocked || appearanceFontUnavailable || busy || startingExport
           || (outputMode === 'video' && waitingForVideoSettings) } : {})}/>}
 
@@ -754,11 +764,14 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
         {capabilities.warnings.length > 0 && <div className="export-warnings" aria-label={t('export.workspace.notices')}>{capabilities.warnings.map((warning) => <div key={warning}><TriangleAlert size={14}/><span data-server-text>{warning}</span></div>)}</div>}
 
         <div className="export-source-note"><ShieldCheck size={17}/><span>{t('export.workspace.sourceNote')}</span></div>
-        <div className="export-finalize">
-          <div className="export-summary-line" aria-live="polite">
+        <div className="export-finalize" data-modal-return-fallback tabIndex={-1} role="group" aria-label={t('export.workspace.render')}>
+          {activeExportJob ? <button type="button" className="export-job-link" ref={trackJobLink}
+            aria-description={t('export.workspace.progressComplete', { progress: activeExportJob.progress })} onClick={() => onViewExportJob(activeExportJob.id)}>
+            {t('editor.tools.activity')}<span aria-hidden="true">{activeExportJob.progress}%</span>
+          </button> : <div className="export-summary-line" aria-live="polite">
             <span><Film size={14}/>{tr('export.workspace.videoSummary', { resolution: resolution ? `${resolution.width}×${resolution.height}` : t('export.workspace.source'), settings: videoSummary }, {})}</span>
             <span><HardDrive size={14}/>{tr('export.workspace.diskSummary', { estimate: bytes(estimatedBytes, t), free: bytes(capabilities.availableDiskBytes, t) }, {})}</span>
-          </div>
+          </div>}
           <button className="primary" disabled={exportBlocked} onClick={() => void startExport()}>{startingExport ? <LoaderCircle className="spin" size={16}/> : <Film size={16}/>} {activeExportJob ? t('export.workspace.alreadyRunning') : startingExport ? t('export.workspace.starting') : t('export.workspace.render')}</button>
         </div>
       </>}

@@ -3,9 +3,25 @@ import test from 'node:test';
 import { createElement, Fragment } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DEFAULT_CAPTION_APPEARANCE, type CaptionSegment } from '../packages/shared/src/index.js';
-import { buildExportCaptionIssues } from '../apps/web/src/export-checks.js';
+import { buildExportCaptionIssues, layoutIssueKey } from '../apps/web/src/export-checks.js';
 import { translate, translatePlural, translateRich } from '../apps/web/src/i18n/translate.js';
 import { analyzeCaptions } from '../apps/web/src/review.js';
+
+test('native layout codes have bilingual explanations and unknown diagnostics stay verbatim', () => {
+  for (const [code, ids, key] of [
+    ['no-visible-captions', [], 'noVisible'], ['renderer-unavailable', [], 'rendererUnavailable'],
+    ['font-unavailable', [], 'fontUnavailable'], ['layout-unverified', [], 'unverified'],
+    ['caption-overflow', [], 'projectOverflow'], ['caption-overflow', ['a'], 'oneOverflow'],
+    ['caption-overflow', ['a', 'b'], 'groupOverflow'],
+  ] as const) {
+    const result = layoutIssueKey({ code, captionIds: [...ids], message: 'Native diagnostic' });
+    assert.ok(result);
+    assert.equal(result, 'export.layoutIssue.' + key);
+    assert.match(translate('km', result), /\p{Script=Khmer}/u);
+    assert.doesNotMatch(translate('en', result), /\p{Script=Khmer}/u);
+  }
+  assert.equal(layoutIssueKey({ code: 'future-code', captionIds: [], message: 'Native diagnostic' }), undefined);
+});
 
 test('Export video controls and dynamic copy match the existing English', () => {
   assert.equal(translate('en', 'export.workspace.videoOutput'), 'MP4 · keeps styling');

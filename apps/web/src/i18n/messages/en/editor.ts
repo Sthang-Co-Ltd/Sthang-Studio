@@ -51,6 +51,9 @@ export const editor = {
     title: "Rename project",
   },
   row: {
+    selectedForEditing: "Selected for editing",
+    atPlayhead: "At playhead",
+    selectedAtPlayhead: "Selected for editing, at playhead",
     timingManual: "Timing manually edited",
     timingPrecise: "Timing looks precise",
     timingListen: "Listen to check timing",

@@ -381,6 +381,39 @@ test('long content leaves the desktop decision bar fully visible at scroll zero'
   await expect(decision(page, 'Approve & next')).toBeInViewport({ ratio: 1 });
 });
 
+for (const locale of ['en', 'km'] as const) test(`phone Review entry exposes replay, skip and approval in ${locale}`, async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = await installFixture(page);
+  state.profile.preferences.interfaceLanguage = locale;
+  await openProject(page);
+  await page.locator('[data-stage=review]').click();
+  const heading = page.locator('.workspace-inspector .inspector-heading');
+  await expect(heading).toBeFocused();
+  const card = page.locator('.review-card');
+  await expect.poll(() => card.evaluate((node) => {
+    const targets = node.querySelectorAll('.review-nav-actions button:not(:disabled), .review-approve-next, .review-caption-text');
+    return targets.length >= 4 && [...targets].every((target) => {
+      const box = target.getBoundingClientRect();
+      return target.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    });
+  })).toBe(true);
+  await page.screenshot({ path: info.outputPath('entry.png') });
+});
+
+test('phone keyboard entry keeps the focused Review heading clear of the sticky preview', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installFixture(page);
+  await openProject(page);
+  await page.keyboard.press('Tab');
+  await page.locator('[data-stage=review]').press('Enter');
+  const heading = page.locator('.workspace-inspector .inspector-heading');
+  await expect(heading).toBeFocused();
+  await expect.poll(() => heading.evaluate(node => {
+    const bounds = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+  })).toBe(true);
+});
+
 test('phone content and all card buttons fit without covering the list or preview', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installFixture(page);

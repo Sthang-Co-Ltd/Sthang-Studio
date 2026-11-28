@@ -119,6 +119,8 @@ In this development checkout, arrow through font-search results to preview a
 caption and press Enter or select a font to apply it. Accurate preview
 availability depends on the browser and available font face.
 
+In this development checkout, the returning Home screen on short phones folds secondary tools and uses the compact brand, mobile Review brings **Replay** and **Skip** into reach where space permits, Compare makes the proposal decision primary, Export explains known layout issue codes in the chosen language, and completed Activity jobs keep their status and actions without a full progress bar.
+
 ## Find and reopen projects
 
 Version 0.88 keeps six recent projects on Home and adds **All projects**

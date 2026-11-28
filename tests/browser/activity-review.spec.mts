@@ -31,7 +31,7 @@ test('Activity downloads the backend bytes and exposes location, progress, reada
   await expect(dialog.getByRole('button', { name: 'Close Activity' })).toBeFocused();
   await expect(dialog.getByText('C:\\Synthetic\\exports', { exact: true })).toBeVisible();
   await expect(dialog.locator('.job-completed')).toContainText('Took 2s');
-  await expect(dialog.getByRole('progressbar').nth(1)).toHaveAttribute('aria-valuenow', '55');
+  await expect(dialog.locator('.job-running').getByRole('progressbar')).toHaveAttribute('aria-valuenow', '55');
   const heading = await dialog.locator('.job-modal-heading-copy strong').boundingBox();
   const description = await dialog.locator('.job-modal-heading-copy span').boundingBox();
   expect(description!.y).toBeGreaterThanOrEqual(heading!.y + heading!.height);

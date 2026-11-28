@@ -42,9 +42,10 @@ interface UploadProps {
   disabled?: boolean;
   disabledReason?: string;
   beforeDropzone?: ReactNode;
+  compactBrand?: boolean;
 }
 
-export function Upload({ onUpload, onCheckAttempt, onOpenRecovered, busy, disabled = false, disabledReason = '', beforeDropzone }: UploadProps) {
+export function Upload({ onUpload, onCheckAttempt, onOpenRecovered, busy, disabled = false, disabledReason = '', beforeDropzone, compactBrand = false }: UploadProps) {
   const { t } = useI18n();
   const ref = useRef<HTMLInputElement>(null);
   const originalFile = useRef<HTMLInputElement>(null);
@@ -190,7 +191,7 @@ export function Upload({ onUpload, onCheckAttempt, onOpenRecovered, busy, disabl
     void submit({ file, title: uploadTitle(file.name), id: `upload_${crypto.randomUUID().replaceAll('-', '')}`, details: file, entry: null });
   };
   return <><div className="empty-stage">
-    <StudioBrand variant="hero" moduleLabel="CAPTIONS" moduleDescriptor=""/>
+    <StudioBrand variant={compactBrand ? 'compact' : 'hero'} moduleLabel="CAPTIONS" moduleDescriptor=""/>
     <h1>{t('home.upload.title')}</h1>
     <p className="lead">{t('home.upload.lead')}</p>
     {beforeDropzone}

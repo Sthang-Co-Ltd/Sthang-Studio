@@ -16,6 +16,7 @@ export function useModalFocus(
     const root = dialog.current;
     if (!open || !root) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const fallback = previous?.closest<HTMLElement>('[data-modal-return-fallback]');
     let composingTarget: HTMLElement | null = null;
     const focusable = () => Array.from(root.querySelectorAll<HTMLElement>(
       'button:not(:disabled), summary, [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
@@ -77,6 +78,8 @@ export function useModalFocus(
       } else if (previous?.isConnected) {
         const target = previous.getClientRects().length ? previous : previous.closest('details')?.querySelector('summary');
         target?.focus();
+      } else if (fallback?.isConnected && fallback.getClientRects().length && !document.querySelector('[aria-modal="true"]')) {
+        (fallback.querySelector<HTMLElement>('[data-modal-return-target]') ?? fallback).focus();
       }
     };
   }, [open, dialog, initialFocus]);

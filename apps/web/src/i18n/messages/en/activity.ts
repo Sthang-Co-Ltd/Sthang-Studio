@@ -1,4 +1,5 @@
 export const activityMessages = {
+  finishing: 'Finishing',
   checkingOutput: 'Checking output',
   completionUncertain: 'Completion uncertain',
   waiting: 'Waiting',

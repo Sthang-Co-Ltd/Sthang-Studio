@@ -49,6 +49,60 @@ async function showLibrary(page: Page) {
   await expect(page.getByRole('heading', { name: 'All projects', exact: true })).toBeVisible();
 }
 
+for (const width of [320, 375]) test(`short returning Home exposes recent work and secondary tools at ${width}px`, async ({ page }, info) => {
+  await page.setViewportSize({ width, height: width === 320 ? 568 : 667 });
+  const state = await installFixture(page);
+  state.profile.preferences.interfaceLanguage = 'en';
+  await page.goto('/');
+  const recent = page.locator('.recent-project-list button').first();
+  await expect(recent).toBeInViewport({ ratio: 1 });
+  const tools = page.locator('.home-secondary-tools summary');
+  await tools.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'Guide', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(tools).toBeFocused();
+  await expect(page.locator('.home-secondary-tools')).not.toHaveAttribute('open');
+  await expect(page.locator('.studio-brand-compact .studio-brand-copy')).toBeVisible();
+  await page.screenshot({ path: info.outputPath('home.png') });
+  await tools.press('Enter');
+  await page.getByRole('button', { name: 'Guide', exact: true }).click();
+  const closeGuide = page.getByRole('button', { name: 'Close guide', exact: true });
+  await expect(closeGuide).toBeFocused();
+  await closeGuide.press('Escape');
+  await expect(tools).toBeFocused();
+  await tools.press('Enter');
+  await page.getByRole('button', { name: 'Updates', exact: true }).click();
+  const updates = page.getByRole('dialog', { name: 'Updates' });
+  await expect(updates).toBeVisible();
+  await page.setViewportSize({ width, height: 850 });
+  await expect(tools).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(updates).toBeHidden();
+  const allProjects = page.getByRole('button', { name: 'All projects' });
+  await expect(allProjects).toBeFocused();
+  await page.getByRole('button', { name: 'Guide', exact: true }).focus();
+  await page.setViewportSize({ width, height: 568 });
+  await expect(tools).toBeVisible();
+  await expect(allProjects).toBeFocused();
+});
+
+test('short Khmer Home keeps the first recent visible and the open tools inside the viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const state = await installFixture(page);
+  state.profile.preferences.interfaceLanguage = 'km';
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'km');
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator('.recent-project-list button').first()).toBeInViewport({ ratio: 1 });
+  const tools = page.locator('.home-secondary-tools');
+  await tools.locator('summary').press('Enter');
+  for (const button of await tools.getByRole('button').all()) {
+    await expect(button).toBeInViewport({ ratio: 1 });
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test('Home thumbnail trial uses a visited frame without loading footage on Home', async ({ page }, info) => {
   await installFixture(page);
   const loads: string[] = [];

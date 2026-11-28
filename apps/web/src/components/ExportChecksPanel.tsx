@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useI18n } from '../i18n';
-import type { CaptionSegment } from '@kcs/shared';
+import type { CaptionLayoutCheckResult, CaptionSegment } from '@kcs/shared';
 import { Check, ChevronLeft, ChevronRight, Info, ListChecks, LoaderCircle, TriangleAlert } from 'lucide-react';
-import type { ExportCheckIssue, ExportRepairTarget } from '../export-checks';
+import { layoutIssueKey, type ExportCheckIssue, type ExportRepairTarget } from '../export-checks';
 import { formatTimestamp } from '../timestamp';
 import './export-checks.css';
 
@@ -19,6 +19,7 @@ interface Props {
   appearancePrerequisite?: { message: string; actionLabel: string; onRecover(trigger: HTMLButtonElement): void };
   layoutState?: ExportLayoutState;
   layoutMessage?: string;
+  unavailableIssues?: CaptionLayoutCheckResult['issues'];
   layoutDisabled?: boolean;
   onCheckLayout?(): void;
   onCancelLayout?(): void;
@@ -27,9 +28,17 @@ interface Props {
 
 const PAGE_SIZE = 8;
 
+function LayoutReason({ raw, localized }: { raw: string; localized?: string }) {
+  const { t } = useI18n();
+  if (!localized) return <span data-server-text>{raw}</span>;
+  return <><span>{localized}</span>{raw && raw !== localized && <details className="layout-diagnostic">
+    <summary>{t('activity.details')}</summary><p data-server-text>{raw}</p>
+  </details>}</>;
+}
+
 export function ExportChecksPanel({ captions, issues, onRepair, unsaved, saveBlocked,
   headingRef, appearancePending, appearancePrerequisite,
-  layoutState, layoutMessage, layoutDisabled, onCheckLayout, onCancelLayout, supportAction }: Props) {
+  layoutState, layoutMessage, unavailableIssues, layoutDisabled, onCheckLayout, onCancelLayout, supportAction }: Props) {
   const { t, tn } = useI18n();
   const [page, setPage] = useState(0);
   const [issuesExpanded, setIssuesExpanded] = useState(false);
@@ -97,17 +106,20 @@ export function ExportChecksPanel({ captions, issues, onRepair, unsaved, saveBlo
 
     {onCheckLayout && <div className={`export-layout-check ${layoutState || 'unchecked'}`}
       onBlurCapture={() => { checkTrigger.current = null; }}>
-      <div role="status">
-        <strong>{layoutState === 'passed' ? <><Check size={15}/>{t('export.checks.layoutPassed')}</>
+      <div role={unavailableIssues?.length ? undefined : 'status'}>
+        <strong role={unavailableIssues?.length ? 'status' : undefined}>{layoutState === 'passed' ? <><Check size={15}/>{t('export.checks.layoutPassed')}</>
           : layoutState === 'checking' ? <><LoaderCircle className="spin" size={15}/>{t('export.checks.layoutChecking')}</>
             : layoutState === 'stale' ? t('export.checks.layoutStale')
               : layoutState === 'blocked' ? t('export.checks.layoutBlocked')
                 : layoutState === 'error' ? t('export.checks.layoutError')
                   : t('export.checks.layoutOptional')}</strong>
-        <span data-server-text={layoutState === 'error' && Boolean(layoutMessage) || undefined}>{layoutMessage || (layoutState === 'passed'
+        {unavailableIssues?.length && !layoutMessage ? unavailableIssues.map((issue, index) => {
+          const key = layoutIssueKey(issue);
+          return <div key={index}><LayoutReason raw={issue.message} localized={key && t(key)}/></div>;
+        }) : <span data-server-text={layoutState === 'error' && Boolean(layoutMessage) || undefined}>{layoutMessage || (layoutState === 'passed'
           ? t('export.checks.layoutPassedHelp')
           : layoutState === 'unchecked' || !layoutState ? t('export.checks.layoutUncheckedHelp')
-            : t('export.checks.layoutHelp'))}</span>
+            : t('export.checks.layoutHelp'))}</span>}
       </div>
       {layoutState === 'checking'
         ? <button type="button" onClick={onCancelLayout}>{t('export.checks.cancelCheck')}</button>
@@ -127,7 +139,9 @@ export function ExportChecksPanel({ captions, issues, onRepair, unsaved, saveBlo
               ? <><TriangleAlert size={14} aria-hidden="true"/>{t('export.checks.blocks')}</>
               : <><Info size={14} aria-hidden="true"/>{t('export.checks.suggestion')}</>}</span>
           </div>
-          {issue.visibleReasons.length > 0 && <ul className="export-check-reasons">{issue.visibleReasons.map(({ text, message, index }) => <li key={index} data-server-text={issue.id.startsWith('layout:') && index === 0 || undefined}>{message ? t(message.key, message.params) : text}</li>)}</ul>}
+          {issue.visibleReasons.length > 0 && <ul className="export-check-reasons">{issue.visibleReasons.map(({ text, message, index }) => <li key={index}>{issue.id.startsWith('layout:') && index === 0
+            ? <LayoutReason raw={text} localized={message && t(message.key, message.params)}/>
+            : message ? t(message.key, message.params) : text}</li>)}</ul>}
           <p className="export-check-remedy">{issue.remedyMessage ? t(issue.remedyMessage.key, issue.remedyMessage.params) : issue.remedy}</p>
           {issue.captionIds.length > 1 && <p className="export-check-group">{t('export.checks.group')}</p>}
           {issue.captionIds.map((id) => {

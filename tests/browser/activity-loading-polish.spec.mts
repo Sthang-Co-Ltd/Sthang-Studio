@@ -46,6 +46,7 @@ for (const width of [1440, 390]) test(`Activity keeps true states and recovery v
   await expect(dialog.locator('.job-failed').getByText('The connection was interrupted. Resume to try again.', { exact: true })).toBeVisible();
   await expect(dialog.locator('.job-queued .job-duration')).toHaveText('');
   await expect(dialog.locator('.job-completed .job-duration')).toHaveText(/^Took /);
+  await expect(dialog.locator('.job-completed').getByRole('progressbar')).toHaveCount(0);
   await expect(rows.first().locator('.job-details')).not.toHaveAttribute('open');
   await expect(rows.first().getByText('local alignment', { exact: true })).toBeHidden();
   expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
@@ -77,6 +78,11 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) test('Activity
   const archive = dialog.locator('article').nth(1).locator('.job-completion-mark');
   await expect(mark).toHaveCSS('opacity', '0');
   await expect(archive).toHaveCSS('opacity', '1');
+  state.jobs[0] = { ...state.jobs[0], stage: 'complete', progress: 100, message: 'Captions are ready for review.' };
+  await page.evaluate(() => window.dispatchEvent(new Event('sthang:jobs-updated')));
+  await expect(live.locator('.job-state')).toHaveText('Finishing');
+  await expect(live).not.toContainText('Captions are ready for review.');
+  await expect(live.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
   state.jobs[0] = { ...state.jobs[0], status: 'completed', progress: 100 };
   await page.evaluate(() => window.dispatchEvent(new Event('sthang:jobs-updated')));
   await expect(live.locator('.job-state')).toHaveText('Completed');

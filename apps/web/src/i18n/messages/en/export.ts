@@ -1,4 +1,13 @@
 export const exportMessages = {
+  layoutIssue: {
+    noVisible: "Add caption text with a start and end time before checking layout.",
+    rendererUnavailable: "Layout checking is unavailable on this PC. Run System check and try again.",
+    fontUnavailable: "The selected font or weight is unavailable. Choose an available font in Appearance.",
+    oneOverflow: "This caption extends outside the frame. Reduce Size, increase Max width, or adjust its position.",
+    groupOverflow: "These captions overlap and their combined layout extends outside the frame.",
+    projectOverflow: "Caption layout extends outside the frame. Reduce Size, increase Max width, or adjust position.",
+    unverified: "Layout could not be fully checked. Try reducing Size or the number of overlapping captions, then check again.",
+  },
   workspace: {
     smallerFile: 'Smaller file',
     recommended: 'Recommended',

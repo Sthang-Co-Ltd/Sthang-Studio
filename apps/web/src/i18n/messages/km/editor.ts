@@ -53,6 +53,9 @@ export const editor: KhmerMessages<EnglishMessages['editor']> = {
     title: "ប្ដូរឈ្មោះគម្រោង",
   },
   row: {
+    selectedForEditing: "បានជ្រើសសម្រាប់កែសម្រួល",
+    atPlayhead: "នៅត្រង់ទីតាំងចាក់",
+    selectedAtPlayhead: "បានជ្រើសសម្រាប់កែសម្រួល និងនៅត្រង់ទីតាំងចាក់",
     timingManual: "បានកែពេលវេលាដោយដៃ",
     timingPrecise: "ពេលវេលាមើលទៅត្រឹមត្រូវ",
     timingListen: "ស្ដាប់ពិនិត្យពេល",

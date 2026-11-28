@@ -95,7 +95,10 @@ for (const width of [1440, 390]) test(`resuming Follow during native playback re
   // Current is the distinct, intentional command that *does* select the playhead cue.
   await page.locator('video').evaluate((video: HTMLVideoElement) => video.pause());
   await setPlayhead(page, 2600);
+  await expect(row(page, 0)).toHaveAccessibleDescription('Selected for editing');
+  await expect(row(page, 13)).toHaveAccessibleDescription('At playhead');
   await page.getByRole('button', { name: 'Current', exact: true }).click();
+  await expect(row(page, 13)).toHaveAccessibleDescription('Selected for editing, at playhead');
   await expect(row(page, 13)).toHaveClass(/selected-range/);
   await expectNativeNodes(page);
 });
