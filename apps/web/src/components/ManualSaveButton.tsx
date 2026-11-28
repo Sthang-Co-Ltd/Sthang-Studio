@@ -57,7 +57,10 @@ export function ManualSaveButton({ unfinished, disabled, confirmed, pending, tit
     data-save-confirmed={showConfirmation || undefined} aria-busy={pending || undefined}
     onClick={() => { if (!unavailable) onSave(); }}>
     <span className="save-action-icon" aria-hidden="true"><Save size={16}/><Check size={16}/></span>
-    <span className="save-action-label">{unfinished ? t('editor.save.save') : t('editor.save.saved')}</span>
+    <span className="save-action-label">
+      <bdi>{unfinished ? t('editor.save.save') : t('editor.save.saved')}</bdi>
+      <bdi aria-hidden="true" className="save-label-measure" data-label={unfinished ? t('editor.save.saved') : t('editor.save.save')}/>
+    </span>
     <span className="sr-only" role="status">{showConfirmation ? t('editor.save.confirmed') : ''}</span>
   </button>;
 }

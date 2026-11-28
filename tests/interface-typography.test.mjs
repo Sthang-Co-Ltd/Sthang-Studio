@@ -25,10 +25,12 @@ test('Studio bundles variable interface fonts and form controls inherit Jakarta'
   const battambangWeights = [];
   for (const face of faces) {
     const family = face.match(/font-family:\s*'([^']+)';/)?.[1];
-    if (family === 'Studio Battambang') {
+    if (family === 'Studio Khmer OS Battambang') {
       const weight = Number(face.match(/font-weight:\s*(\d+);/)?.[1]);
       battambangWeights.push(weight);
-      assert.ok(face.includes(`url('@fontsource/battambang/files/battambang-khmer-${weight}-normal.woff2')`));
+      const filename = weight === 400 ? 'KhmerOS_battambang.ttf' : 'KhmerOSBattambang-Bold.ttf';
+      assert.ok(face.includes(`url('/fonts/khmer-os-battambang/${filename}')`));
+      assert.ok(fs.existsSync(new URL(`../public/fonts/khmer-os-battambang/${filename}`, web)));
       assert.match(face, /font-display:\s*swap;/);
       assert.match(face, /unicode-range:\s*U\+1780-17FF/);
       continue;

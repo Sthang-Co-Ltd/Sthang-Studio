@@ -119,6 +119,19 @@ test('project swatches reuse a configured color as one undoable appearance edit'
     await disclosure.press('Enter');
     const options = page.getByRole('group', { name: 'Project colors for ' + label, exact: true });
     await expect(options.getByRole('button', { pressed: true })).toHaveCount(1);
+    if (label === 'Highlight color') {
+      for (const width of [390, 1920]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 1080 });
+        await options.scrollIntoViewIfNeeded();
+        for (const button of await options.getByRole('button').all()) {
+          const box = (await button.boundingBox())!;
+          const chip = (await button.locator('i').boundingBox())!;
+          expect(Math.abs(chip.x + chip.width / 2 - box.x - box.width / 2)).toBeLessThanOrEqual(1);
+          expect(Math.abs(chip.y + chip.height / 2 - box.y - box.height / 2)).toBeLessThanOrEqual(1);
+        }
+        await page.screenshot({ path: info.outputPath(`highlight-colors-${width}.png`) });
+      }
+    }
     await options.getByRole('button', { name: '#EFBC39' }).press('Escape');
     await expect(disclosure).toBeFocused();
   }

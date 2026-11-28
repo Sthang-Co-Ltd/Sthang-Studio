@@ -117,7 +117,7 @@
 
 .returning-launcher {
   display: grid;
-  grid-template-columns: minmax(0, min(54%, 640px)) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1fr);
   align-items: start;
   gap: clamp(24px, 3vw, 48px);
   padding: clamp(24px, 4vh, 44px) 0 48px;
@@ -125,16 +125,44 @@
 
 @media (width > 800px) {
   .returning-home > :is(.home-tools, .returning-launcher) {
-    width: min(1728px, calc(100% - 64px));
+    width: min(1856px, calc(100% - clamp(48px, 8vw, 160px)));
     margin-inline: auto;
   }
 }
 
-/* Share the extra height with the space below the two columns. */
-@media (min-width: 1200px) and (min-height: 920px) {
-  .returning-launcher:not(:has(.first-run-card, .interface-language-prompt)) {
-    margin-block-start: min(80px, calc((100vh - 920px) / 2));
+/* Give one third of the spare desktop height to the gap above the ready
+   launcher. The spacer rows collapse when the content needs to scroll. */
+@media (width > 800px) {
+  .returning-home:not(:has(.first-run-card, .interface-language-prompt, .upload-recovery, .setup-warning)) {
+    min-height: 100svh;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto minmax(0, 2fr);
+    grid-template-columns: minmax(0, 1fr);
   }
+  .returning-home > .home-tools { grid-row: 1; }
+  .returning-launcher { grid-row: 3; }
+  .returning-launcher:not(:has(.first-run-card, .interface-language-prompt, .upload-recovery)) { padding-block: 24px; }
+  .returning-launcher .home-ready-strip { width: 100%; }
+}
+
+@media (min-width: 1200px) {
+  .returning-launcher:not(:has(.first-run-card, .interface-language-prompt, .upload-recovery)) > :is(.recent, .empty-stage) {
+    align-self: center;
+  }
+}
+
+/* The two launcher actions and their navigation share a reading size in both locales. */
+@media (width > 800px) {
+  html main .home-tools :is(button, summary, .interface-language-switch button) {
+    font-size: 16px;
+    line-height: 1.55;
+    height: auto;
+    min-height: 44px;
+  }
+  html .returning-launcher .dropzone strong { font-size: 20px; }
+  html .returning-launcher .empty-stage .lead { font-size: 18px; }
+  html .returning-launcher .empty-stage :is(.dropzone > span, .home-ready-strip strong) { font-size: 15px; }
+  html .returning-launcher .recent button small { font-size: 15px; }
 }
 
 .returning-launcher .empty-stage {
@@ -161,7 +189,7 @@
 }
 .returning-launcher .recent h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: 21px;
   line-height: 1.5;
 }
 .recent-project-list {
@@ -197,13 +225,13 @@
 }
 .returning-launcher .recent button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .returning-launcher .recent button span {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.45;
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.returning-launcher .recent button small { grid-row: 2; font-size: 13px; color: var(--muted); }
+.returning-launcher .recent button small { grid-row: 2; font-size: 14px; color: #aeb7c2; }
 .recent-project-meta {
   display: flex;
   flex-wrap: wrap;

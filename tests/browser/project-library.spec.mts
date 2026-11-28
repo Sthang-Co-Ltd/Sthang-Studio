@@ -221,11 +221,19 @@ test('returning projects form full rows beside Upload on desktop and below it on
   await expect(page.locator('.project-title strong')).toHaveText(state.projects[0].title);
 });
 
-test('wide returning Home aligns its tools with six recent projects and gives their metadata room', async ({ page }, info) => {
-  const state = await fixtureLibrary(page);
-  state.profile.preferences.interfaceLanguage = 'km';
+for (const locale of ['km', 'en'] as const) test(`ready Home lifts the working area and keeps navigation at the upper right in ${locale}`, async ({ page }, info) => {
+  const state = await installFixture(page, { showFirstRun: true });
+  state.projects = createLibraryProjects();
+  state.profile.preferences.interfaceLanguage = locale;
   const title = 'កំណត់ត្រាការកែសម្រួលអក្សររត់ '.repeat(5).trim();
-  state.projects[0].title = title;
+  const project = state.projects[0];
+  project.title = title;
+  state.jobs = [{ id: 'completed', projectId: project.id, projectTitle: title, type: 'transcribe',
+    status: 'completed', stage: 'complete', progress: 100, canResume: false,
+    message: 'Done', createdAt: project.createdAt, updatedAt: project.updatedAt }];
+  state.profile.correctionEvents = [{ id: 'correction', projectId: project.id, projectTitle: title, captionId: 'c1',
+    startMs: 0, endMs: 1000, originalText: 'a', correctedText: 'b', suggestionKind: 'review',
+    suggestedVocabularyLine: 'b', status: 'pending', createdAt: project.updatedAt }];
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto('/');
   const rows = page.locator('.recent-project-list button');
@@ -233,28 +241,30 @@ test('wide returning Home aligns its tools with six recent projects and gives th
   await expect(rows.first().getByText(title, { exact: true })).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
 
-  await page.setViewportSize({ width: 1920, height: 900 });
-  const compactTools = (await page.locator('.home-tools').boundingBox())!;
-  const compactRecent = (await page.locator('.recent').boundingBox())!;
-  expect(compactRecent.y - (compactTools.y + compactTools.height)).toBeLessThanOrEqual(44);
-
-  for (const width of [1920, 2560]) {
-    await page.setViewportSize({ width, height: 1080 });
-    const [tools, upload, recent, name, metadata] = await Promise.all([
-      page.locator('.home-tools').boundingBox(), page.locator('.dropzone').boundingBox(),
-      page.locator('.recent').boundingBox(), rows.first().getByText(title, { exact: true }).boundingBox(),
-      rows.first().locator('.recent-project-meta').boundingBox(),
+  for (const [width, height] of [[1920, 1080], [2560, 1080], [1200, 800], [801, 600]]) {
+    await page.setViewportSize({ width, height });
+    const [tools, left, recent, upload] = await Promise.all([
+      page.locator('.home-tools').boundingBox(), page.locator('.returning-launcher .empty-stage').boundingBox(),
+      page.locator('.recent').boundingBox(), page.locator('.dropzone').boundingBox(),
     ]);
-    expect(Math.abs(tools!.x - upload!.x)).toBeLessThanOrEqual(1);
-    expect(tools!.y).toBe(compactTools.y);
-    expect(recent!.y - compactRecent.y).toBeGreaterThanOrEqual(80);
-    expect(recent!.y - compactRecent.y).toBeLessThanOrEqual(90);
-    expect(Math.abs(tools!.x + tools!.width - recent!.x - recent!.width)).toBeLessThanOrEqual(1);
-    expect(recent!.width).toBeGreaterThan(upload!.width);
-    expect(name!.x + name!.width).toBeLessThanOrEqual(metadata!.x);
-    await expect(rows.last()).toBeInViewport({ ratio: 1 });
+    expect(Math.abs(left!.x - (width - recent!.x - recent!.width))).toBeLessThanOrEqual(1);
+    expect(left!.x + left!.width).toBeLessThan(recent!.x);
+    const languages = (await page.locator('.home-tools .interface-language-switch').boundingBox())!;
+    expect(Math.abs(languages.x + languages.width - recent!.x - recent!.width)).toBeLessThanOrEqual(1);
+    const topSpace = Math.min(left!.y, recent!.y) - tools!.y - tools!.height;
+    const bottomSpace = height - Math.max(left!.y + left!.height, recent!.y + recent!.height);
+    expect(topSpace).toBeGreaterThanOrEqual(23);
+    if (bottomSpace >= 24) expect(Math.abs((topSpace - 24) * 2 - (bottomSpace - 24))).toBeLessThanOrEqual(2);
+    await expect(page.locator('.home-tools > button').first()).toHaveCSS('font-size', '16px');
+    if (width >= 1920) {
+      const name = (await rows.first().getByText(title, { exact: true }).boundingBox())!;
+      const metadata = (await rows.first().locator('.recent-project-meta').boundingBox())!;
+      expect(name.x + name.width).toBeLessThanOrEqual(metadata.x);
+      expect(recent!.width).toBeGreaterThan(upload!.width);
+      await expect(rows.last()).toBeInViewport({ ratio: 1 });
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.screenshot({ path: info.outputPath(`returning-home-${width}.png`) });
+    await page.screenshot({ path: info.outputPath(`returning-home-${locale}-${width}.png`) });
   }
 });
 

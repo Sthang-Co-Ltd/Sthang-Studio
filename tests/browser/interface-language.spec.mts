@@ -230,9 +230,12 @@ test('Khmer typography removes operational uppercase and tracking, sizes chips, 
     await session.send('DOM.enable');
     await session.send('CSS.enable');
     const { root } = await session.send('DOM.getDocument');
-    const { nodeId } = await session.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.empty-stage h1' });
-    const { fonts } = await session.send('CSS.getPlatformFontsForNode', { nodeId });
-    expect(fonts.some(font => font.isCustomFont && font.glyphCount > 0 && /Battambang/.test(font.familyName))).toBe(true);
+    for (const selector of ['.empty-stage h1', '.home-tools > button', '.dropzone strong', '.recent h2', '.recent-project-meta time']) {
+      const { nodeId } = await session.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+      const { fonts } = await session.send('CSS.getPlatformFontsForNode', { nodeId });
+      expect(fonts.filter(font => font.glyphCount && font.isCustomFont).map(font => font.familyName), selector)
+        .toContain('Khmer OS Battambang');
+    }
   } finally {
     await session.detach();
   }

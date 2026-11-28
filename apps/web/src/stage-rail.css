@@ -95,6 +95,12 @@
   .stage-rail > button > svg { display: none; }
 }
 
+@media (width > 900px) {
+  html .workspace .header-actions :is(.stage-rail > button, button.save-action, .workspace-tools-menu > summary) {
+    font-size: 15px;
+  }
+}
+
 @media (max-width: 380px) {
   .header-actions .stage-rail {
     grid-auto-flow: row;

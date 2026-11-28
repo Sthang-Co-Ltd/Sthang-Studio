@@ -126,7 +126,7 @@ for (const width of [1440, 1200, 900, 620, 390, 320]) {
       expect(box.x).toBeGreaterThanOrEqual(0);
       expect(box.right).toBeLessThanOrEqual(width);
       expect(box.fits).toBe(true);
-      expect(box.fontSize).toBe('13px');
+      expect(box.fontSize).toBe(width > 900 ? '15px' : '13px');
       expect(box.iconVisible).toBe(width > 620);
       expect(box.height).toBeGreaterThanOrEqual(width <= 620 ? 44 : 36);
     }
