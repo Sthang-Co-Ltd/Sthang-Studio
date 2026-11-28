@@ -1,6 +1,6 @@
 /* Keep Khmer interface metrics separate from caption rendering and the brand lockup. */
 html:lang(km) :is(
-  .home-tools > button, .interface-language-prompt, .interface-language-field,
+  .home-tools > button, .home-secondary-actions button, .home-secondary-tools > summary, .interface-language-prompt, .interface-language-field,
   .empty-stage h1, .empty-stage .lead, .dropzone, .upload-validation,
   .upload-storage-feedback, .upload-recovery, .upload-earlier-recoveries,
   .home-ready-strip, .first-run-card, .home-ai-setup, .setup-warning,
@@ -9,7 +9,7 @@ html:lang(km) :is(
   .ai-settings-body, .studio-confirm-dialog, .preview-version-badge,
   .profile-modal, .privacy-upgrade-dialog, .contribution-prompt, .media-replacement-dialog
 ) :is(button, summary, a, label, p, span, strong, small, em, dt, dd, legend, h2, [role="alert"]),
-html:lang(km) :is(.home-tools > button, .empty-stage h1, .empty-stage .lead,
+html:lang(km) :is(.home-tools > button, .home-secondary-actions button, .home-secondary-tools > summary, .empty-stage h1, .empty-stage .lead,
   .dropzone, .upload-validation, .upload-storage-feedback, .home-ai-setup, .review-focus-label) {
   letter-spacing: 0;
   text-transform: none;
@@ -171,7 +171,7 @@ html:lang(km) .review-focus-label {
 }
 
 html:lang(km) :is(
-  .home-tools > button, .home-ai-setup, .workspace-tools-menu > summary,
+  .home-tools > button, .home-secondary-actions button, .home-secondary-tools > summary, .home-ai-setup, .workspace-tools-menu > summary,
   .header-actions button, .header-actions a, .caption-panel button,
   .review-card button, .review-card select, .review-actions label, .transcribe-card button,
   .first-watch button, .toast-stack button, .recent button, .project-name-button,
@@ -188,7 +188,7 @@ html:lang(km) :is(.upload-recovery, .upload-earlier-recoveries, .setup-warning) 
 }
 
 html:lang(km) :is(
-  .home-tools > button, .header-actions .stage-rail > button, .header-actions > button, .workspace-tools-menu > summary,
+  .home-tools > button, .home-secondary-actions button, .home-secondary-tools > summary, .header-actions .stage-rail > button, .header-actions > button, .workspace-tools-menu > summary,
   .caption-panel .panel-tool, .review-card button, .review-card select,
   .review-actions label, .first-watch button, .project-name-button, .first-run-card .ai-key-field > div,
   .ai-settings-body .ai-key-field > div, .ai-model-grid input
@@ -259,7 +259,7 @@ html:lang(km) .caption-text-cell textarea {
 }
 
 @media (max-width: 1199px) {
-  html:lang(km) :is(.home-tools > button, .header-actions .stage-rail > button,
+  html:lang(km) :is(.home-tools > button, .home-secondary-actions button, .home-secondary-tools > summary, .header-actions .stage-rail > button,
     .header-actions > button, .workspace-tools-menu > summary, .caption-panel .panel-tool, .review-card button,
     .first-watch button, .project-name-button) {
     min-height: 44px;

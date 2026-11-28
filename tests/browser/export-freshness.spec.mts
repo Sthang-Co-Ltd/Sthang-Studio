@@ -141,6 +141,37 @@ async function renderVideo(page: Page) {
   await expect(page.getByRole('button', { name: 'Render captioned video', exact: true })).toBeEnabled();
 }
 
+for (const completion of ['at footer', 'in Activity'] as const) test('phone Export tracks the running job through completion ' + completion, async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const job: ProcessingJob = { id: 'render-at-footer', type: 'export-video', projectId: state.projects[0].id,
+    projectTitle: state.projects[0].title, status: 'running', stage: 'video-export', progress: 43,
+    message: 'Encoding video.', canResume: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  state.jobs = [job];
+  await openProject(page);
+  await page.locator('[data-stage=export]').click();
+  const footer = page.locator('.export-finalize');
+  const activity = footer.getByRole('button', { name: 'Activity', exact: true });
+  await expect(activity).toContainText('43%');
+  await expect(activity).toHaveAccessibleDescription(/43%/);
+  await expect(footer.getByRole('button', { name: 'Export already running' })).toBeDisabled();
+  await activity.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Activity' });
+  await expect(dialog.getByRole('article')).toBeFocused();
+  await expect(dialog.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '43');
+  await page.keyboard.press('Escape');
+  await expect(activity).toBeFocused();
+  if (completion === 'in Activity') await activity.click();
+  state.jobs[0] = { ...job, status: 'completed', stage: 'complete', progress: 100 };
+  await page.evaluate(() => window.dispatchEvent(new Event('sthang:jobs-updated')));
+  if (completion === 'in Activity') {
+    await expect(dialog.locator('.job-completed')).toBeVisible();
+    await page.keyboard.press('Escape');
+  }
+  await expect(footer).toBeFocused();
+  await expect(footer.getByRole('button', { name: 'Render captioned video' })).toBeEnabled();
+});
+
 test('actual appearance A to B to A compares both Export and Activity against the saved look', async ({ page }) => {
   await installCompletedRenders(page);
   const originalSize = state.projects[0].captionAppearance!.fontSize1080;

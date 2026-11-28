@@ -220,10 +220,17 @@
 @media(max-width:620px){
   .refined-editor .panel-tools .panel-tool{min-height:44px}
   .inspector-content .transcribe-card>.primary,.inspector-content .controls-card button,.editor-toolbar .workspace-tool-strip nav button,.inspector-heading button,.inspector-content .accuracy-actions button{min-height:44px}
+  /* Leave room between the sticky video and the decision bar for the focused
+     heading and playback controls on entry to a pending Review decision. */
+  .editor-workbench:has(.review-active .review-approve-next){--mobile-preview-height:clamp(120px,16dvh,240px)}
   .inspector-content .review-card{padding:4px;gap:8px}
   .inspector-content .review-reasons{max-block-size:64px;overflow:auto;scrollbar-width:thin}
   .inspector-content .review-nav-actions,.inspector-content .review-decision-actions{display:grid}
   .inspector-content .review-autoplay-toggle{grid-column:auto}
+  @container review-controls (min-width: 20rem) {
+    .inspector-content .review-nav-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
+    .inspector-content .review-autoplay-toggle{grid-column:1/-1;justify-self:start;width:auto}
+  }
   .refined-editor>.caption-panel[data-empty] .review-empty{padding-block:12px}
   .editor-workbench .refined-editor{margin:8px}
   .refined-editor .caption-row{grid-template-columns:20px 24px minmax(96px,1fr) 96px;gap:6px}

@@ -42,7 +42,7 @@ function activityLabelKey(job: ProcessingJob) {
   }
   if (job.status === 'queued') return 'activity.waiting';
   if (isStopping(job)) return 'activity.stopping';
-  if (job.status === 'running') return 'activity.working';
+  if (job.status === 'running') return job.stage === 'complete' ? 'activity.finishing' : 'activity.working';
   if (job.status === 'completed') return 'activity.completed';
   if (job.status === 'cancelled') return 'activity.cancelled';
   if (job.status === 'interrupted') return 'activity.interrupted';
@@ -221,6 +221,7 @@ export function JobManager({ open, entryJobId, uncertainProject, jobs, loadState
           const duration = jobDurationMs(job, now);
           const label = t(jobLabelKey(job));
           const status = t(activityLabelKey(job));
+          const waitingForResult = job.status === 'running' && job.stage === 'complete';
           const durationCopy = Number.isFinite(Date.parse(job.startedAt || ''))
             ? job.status === 'completed'
               ? t('activity.durationCompleted', { duration: formatDuration(duration) })
@@ -228,7 +229,7 @@ export function JobManager({ open, entryJobId, uncertainProject, jobs, loadState
             : '';
           const failedAction = actionErrors[job.id];
           const messageKey = activityMessageKey(locale, job.stage, job.canResume);
-          const stageNameKey = activityStageNameKey(job.stage);
+          const stageNameKey = waitingForResult ? 'activity.finishing' : activityStageNameKey(job.stage);
           return <article ref={entryJobId === job.id ? entryCard : undefined} tabIndex={-1} key={job.id} className={`job-${job.status}`} aria-label={t('activity.jobForProject', { job: label, project: job.projectTitle })}>
             <div className="job-status-icon" aria-hidden="true">
               {job.status !== 'completed' && pendingOrStoppedIcon(job)}
@@ -240,11 +241,11 @@ export function JobManager({ open, entryJobId, uncertainProject, jobs, loadState
                 <span className="job-state">{status}</span>
                 <span className="job-duration">{durationCopy}</span>
               </div>
-              <p data-server-text={messageKey ? undefined : true}>{messageKey ? t(messageKey) : job.message}</p>
-              <div className="job-progress-line">
+              {!waitingForResult && <p data-server-text={messageKey ? undefined : true}>{messageKey ? t(messageKey) : job.message}</p>}
+              {job.status !== 'completed' && <div className="job-progress-line">
                 <div className="job-progress" role="progressbar" aria-label={t('activity.progress', { job: label })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress} aria-valuetext={t('activity.progressStatus', { progress: job.progress, status })}><i style={{ width: `${job.progress}%` }}/></div>
                 <span className="job-percent" aria-hidden="true">{job.progress}%</span>
-              </div>
+              </div>}
               {job.status === 'completed' && job.resultExport && <ExportJobFreshness job={job} project={project} appearance={appearanceReconciliation.value}/>}
               <details className="job-details">
                 <summary>{t('activity.details')}</summary>

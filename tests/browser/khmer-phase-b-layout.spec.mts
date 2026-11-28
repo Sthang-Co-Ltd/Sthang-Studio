@@ -84,7 +84,7 @@ async function fixtures(page: Page, viewport: typeof viewports[number]) {
   await page.route('**/regeneration-proposals/' + proposal.id, (route) => route.fulfill({ json: proposal }));
   await page.route('**/api/video-export/*/check-layout', (route) => route.fulfill({ json: {
     status: 'blocked', width: 640, height: 360,
-    issues: [{ code: 'outside-frame', captionIds: [current.id], message: 'Synthetic caption exceeds the picture.' }],
+    issues: [{ code: 'caption-overflow', captionIds: [current.id], message: 'Synthetic caption exceeds the picture.' }],
   } }));
   await page.route('**/api/caption-handoff/*/export-history', (route) => route.fulfill({ json: [
     { version: 1, format: 'srt', preparedAt: isoDate, fingerprint: 'a'.repeat(64) },
@@ -113,6 +113,26 @@ async function enter(page: Page) {
   await expect(page.locator('html')).toHaveAttribute('lang', 'km');
 }
 
+test('unavailable layout explains known codes in Khmer and keeps unfamiliar diagnostics readable', async ({ page }) => {
+  await fixtures(page, { width: 390, height: 844 });
+  await page.route('**/api/video-export/*/check-layout', route => route.fulfill({ json: {
+    status: 'unavailable', width: 640, height: 360, issues: [
+      { code: 'renderer-unavailable', captionIds: [], message: 'Native checker unavailable.' },
+      { code: 'future-renderer-code', captionIds: [], message: 'A future renderer reported this detail.' },
+    ],
+  } }));
+  await enter(page);
+  await page.locator('[data-stage=export]').click();
+  await page.getByRole('button', { name: km.export.checks.checkLayout, exact: true }).click();
+  const result = page.locator('.export-layout-check.error');
+  await expect(result.getByText(km.export.layoutIssue.rendererUnavailable, { exact: true })).toBeVisible();
+  await expect(result.getByText('A future renderer reported this detail.')).toBeVisible();
+  const original = result.getByText('Native checker unavailable.', { exact: true });
+  await expect(original).toBeHidden();
+  await result.locator('.layout-diagnostic > summary').press('Enter');
+  await expect(original).toBeVisible();
+});
+
 for (const viewport of viewports) {
   const size = viewport.width + 'x' + viewport.height;
   test('Khmer Export and Compare at ' + size, async ({ page }) => {
@@ -135,6 +155,8 @@ for (const viewport of viewports) {
     const videoChecks = workspace.locator('.export-check-details');
     await expect(videoChecks.locator('[data-severity="blocker"]')).toHaveCount(1);
     await expect(videoChecks.locator('[data-severity="advisory"]')).toHaveCount(1);
+    await expect(videoChecks.getByText(km.export.layoutIssue.oneOverflow, { exact: true })).toBeVisible();
+    await expect(videoChecks.getByText('Synthetic caption exceeds the picture.', { exact: true })).toBeHidden();
     await capture('export-video-checks', '.export-checks', videoChecks.locator('[data-severity="blocker"]'));
     const history = workspace.locator('.export-history');
     await reveal(history);

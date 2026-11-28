@@ -1,10 +1,22 @@
 import {
   captionFileBlockers, compileHighlightPlan, hasWordTimingEvidence, highlightAttention, resolveCaptionWordTiming, resolveWordExport,
-  type CaptionAppearance, type CaptionFileFormat, type CaptionSegment,
+  type CaptionLayoutCheckResult, type CaptionAppearance, type CaptionFileFormat, type CaptionSegment,
 } from '@kcs/shared';
 import type { ReviewIssue } from './review';
 import { translate } from './i18n/translate';
 import type { MessageKey, MessageParams } from './i18n/types';
+
+export function layoutIssueKey(issue: CaptionLayoutCheckResult['issues'][number]): MessageKey | undefined {
+  switch (issue.code) {
+    case 'no-visible-captions': return 'export.layoutIssue.noVisible';
+    case 'renderer-unavailable': return 'export.layoutIssue.rendererUnavailable';
+    case 'font-unavailable': return 'export.layoutIssue.fontUnavailable';
+    case 'layout-unverified': return 'export.layoutIssue.unverified';
+    case 'caption-overflow':
+      if (issue.captionIds.length === 0) return 'export.layoutIssue.projectOverflow';
+      return issue.captionIds.length === 1 ? 'export.layoutIssue.oneOverflow' : 'export.layoutIssue.groupOverflow';
+  }
+}
 
 export type ExportRepairKind = 'caption' | 'timing' | 'word-timing' | 'appearance';
 

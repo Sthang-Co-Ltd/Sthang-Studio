@@ -25,3 +25,9 @@
   .export-preset-bar select,.export-preset-tools-body input,.export-preset-tools-body select,.export-preset-tools-body button{min-height:44px}
   .export-preset-tools-body button{width:100%}
 }
+
+.export-finalize .export-job-link { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; }
+.export-job-link span { color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (max-width: 620px) {
+  .export-finalize .export-job-link { min-height: 44px; width: auto; }
+}

@@ -62,12 +62,32 @@ test('the default comparison is a choice between two versions', async ({ page })
   const bounds = await footer.getByRole('button').evaluateAll((buttons) => buttons.map((node) => node.getBoundingClientRect().right));
   expect(bounds[2]).toBeGreaterThan(Math.max(bounds[0], bounds[1]));
   await expect(footer.locator('.primary')).toHaveText('Use proposed');
+  await expect(page.locator('[data-stage=export]')).not.toHaveClass(/primary/);
+  await expect(page.locator('[data-stage=export]')).toBeEnabled();
   await expect(dock(page).getByText(/\bpass\b|confidence|locks preserved|unchanged|Change 1 of 1/i)).toHaveCount(0);
   await expect(dock(page).locator('.regen-summary')).toHaveText('1 text change · 1 timing change');
   await expect(dock(page).getByRole('button', { name: /^Play this change, / })).toBeVisible();
   await expect(page.locator('.preview-version-badge')).toHaveText('Proposed');
   await button(page, 'Current').click();
   await expect(page.locator('.preview-version-badge')).toHaveText('Current captions');
+});
+
+test('Export opens saved captions and reopening the same result keeps the local proposal wording', async ({ page }) => {
+  const { state } = await setupComparison(page);
+  await wording(page).fill('A working comparison draft');
+  const exportStage = page.locator('[data-stage=export]');
+  await expect(exportStage).toHaveAttribute('aria-pressed', 'false');
+  await exportStage.click();
+  await expect(dock(page)).toBeHidden();
+  await expect(page.locator('.export-workspace')).toBeVisible();
+  await expect(exportStage).toHaveAttribute('aria-pressed', 'true');
+  await page.getByLabel('Open project tools', { exact: true }).click();
+  await page.getByRole('menuitem', { name: /Processing jobs/ }).click();
+  await page.getByRole('dialog', { name: 'Activity' }).getByRole('button', { name: 'Open result' }).click();
+  await expect(wording(page)).toHaveValue('A working comparison draft');
+  await expect(exportStage).not.toHaveClass(/primary/);
+  await expect(exportStage).toHaveAttribute('aria-pressed', 'false');
+  expect(state.requests.some(request => request.method === 'POST' && request.path.includes('/apply'))).toBe(false);
 });
 
 test('the selected change shows intact Khmer wording and stays independent of the editable draft', async ({ page }, info) => {

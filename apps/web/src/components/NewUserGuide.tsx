@@ -148,16 +148,18 @@ export function NewUserGuide({
   const guide = useRef<HTMLElement | null>(null);
   const closeButton = useRef<HTMLButtonElement | null>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const openerFallback = useRef<HTMLElement | null>(null);
   const foregroundSurface = () => Boolean(document.querySelector('[aria-modal="true"]')) || Array.from(document.querySelectorAll<HTMLElement>('[role="menu"]')).some((node) => node.getClientRects().length && !node.closest('[inert],[hidden],[aria-hidden="true"]'));
   useLayoutEffect(() => {
-    if (!open) { opener.current = null; return; }
+    if (!open) { opener.current = null; openerFallback.current = null; return; }
     const active = document.activeElement;
     opener.current = active instanceof HTMLElement && active !== document.body && !guide.current?.contains(active) ? active : null;
     // The guide is nonmodal. A foreground surface or a newer edit keeps focus.
+    openerFallback.current = opener.current?.closest('.home-tools')?.querySelector('[data-modal-return-target]') ?? null;
     if (!foregroundSurface() && !(active instanceof HTMLElement && active.closest('input,textarea,select,[contenteditable="true"]'))) closeButton.current?.focus({ preventScroll: true });
   }, [open]);
   const restoreOpener = () => {
-    const target = opener.current;
+    const target = opener.current?.isConnected ? opener.current : openerFallback.current;
     if (guide.current?.contains(document.activeElement) && target?.isConnected && target.getClientRects().length && !target.matches(':disabled') && !target.closest('[inert],[hidden],[aria-hidden="true"]')) target.focus({ preventScroll: true });
   };
   const close = () => { restoreOpener(); onClose(); };

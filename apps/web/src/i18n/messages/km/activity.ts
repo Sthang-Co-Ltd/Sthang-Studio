@@ -1,6 +1,7 @@
 import type { EnglishMessages, KhmerMessages } from '../../types';
 
 export const activityMessages: KhmerMessages<EnglishMessages['activity']> = {
+  finishing: 'កំពុងបញ្ចប់',
   checkingOutput: "កំពុងពិនិត្យលទ្ធផល",
   completionUncertain: "មិនទាន់ប្រាកដថាបញ្ចប់",
   waiting: "កំពុងរង់ចាំ",

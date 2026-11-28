@@ -36,3 +36,9 @@
 .export-repair-return p{margin:3px 0 0;color:#a7b58e;font-size:12px}
 .export-repair-return>div:last-child{display:flex;gap:7px;flex-wrap:wrap}
 @media(max-width:620px){.export-layout-check,.export-check-caption,.export-repair-return{align-items:stretch;flex-direction:column}.export-checks button,.export-repair-return button,.export-check-details>summary{min-height:44px}.export-check-pages{flex-wrap:wrap}.export-check-pages>span{text-align:center}.export-check-caption button{align-self:flex-start}.export-repair-return>div:last-child{display:flex;flex-direction:column}.export-check-title{align-items:flex-start;flex-direction:column;gap:2px}}
+
+.layout-diagnostic > summary { width: fit-content; padding-block: 6px; cursor: pointer; color: var(--muted); }
+.layout-diagnostic p { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  .layout-diagnostic > summary { min-height: 44px; align-content: center; }
+}

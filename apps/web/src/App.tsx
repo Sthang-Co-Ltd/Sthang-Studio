@@ -82,6 +82,7 @@ import { ProjectLibrary } from './components/ProjectLibrary';
 import { DEFAULT_PROJECT_LIBRARY_VIEW, normalizeProjectSearch, selectProjectLibrary, type ProjectLibraryView } from './project-library';
 import { canRestore, useProjectBin } from './use-project-bin';
 import { captureProjectCollectionBasis, reconcileProjectCollection } from './project-collection';
+import { HomeToolsDisclosure } from './components/HomeToolsDisclosure';
 import { WorkspaceToolsMenu } from './components/WorkspaceToolsMenu';
 import { UpdatePanel } from './components/UpdatePanel';
 import { isVideoProject, normalizeCaptionAppearance, summarizeProject, hydrateCaptionWordTimings, reconcileCaptionWordTiming, createCaptionData, exportContentBasis } from '@kcs/shared';
@@ -308,6 +309,19 @@ export default function App() {
   // project names or searches outside this tab's existing local project flow.
   const [projectLibraryView, setProjectLibraryView] = useState<ProjectLibraryView>(DEFAULT_PROJECT_LIBRARY_VIEW);
   const homeProjectsButton = useRef<HTMLButtonElement>(null);
+  const [shortPhone, setShortPhone] = useState(() => window.matchMedia('(max-width: 620px) and (max-height: 740px)').matches);
+  useLayoutEffect(() => {
+    const query = window.matchMedia('(max-width: 620px) and (max-height: 740px)');
+    const update = () => {
+      if (document.activeElement?.closest('.returning-home .home-secondary-actions')) {
+        homeProjectsButton.current?.focus({ preventScroll: true });
+      }
+      setShortPhone(query.matches);
+    };
+    query.addEventListener('change', update);
+    update();
+    return () => query.removeEventListener('change', update);
+  }, []);
   const libraryOrigin = useRef<string | null>(null);
   const libraryReturnId = useRef<string | null>(null);
   const releaseLibraryReturn = () => { libraryReturnId.current = null; };
@@ -521,6 +535,14 @@ export default function App() {
   const [proposalLoop, setProposalLoop] = useState(true);
   const [proposalEditedText, setProposalEditedText] = useState('');
   const [proposalAccuracyHint, setProposalAccuracyHint] = useState('');
+  // Export operates on saved captions. Keep the open proposal's local edits
+  // available if its result is reopened from Activity in this project visit.
+  const proposalBeforeExport = useRef<{
+    ticket: ProjectTicket; id: string; wording: string; hint: string; mode: RegenerationPreviewMode; loop: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (proposalBeforeExport.current?.ticket !== viewTicket) proposalBeforeExport.current = null;
+  }, [viewTicket]);
   const proposalViewRevision = useRef(0);
   const currentProposal = useRef(proposal); currentProposal.current = proposal;
   const proposalJobRevisions = useRef(new Map<string, number>());
@@ -590,6 +612,19 @@ export default function App() {
       ? inspector?.querySelector<HTMLElement>('#accuracy-context-description') : inspector?.querySelector<HTMLElement>('.inspector-heading');
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ behavior: 'instant', block: request.fromGuide ? 'nearest' : 'start', inline: 'nearest' });
+    if (request.tool === 'review' && !request.fromGuide && target && inspector && window.matchMedia('(max-width: 620px)').matches) {
+      const workbench = inspector.closest('.editor-workbench');
+      const preview = workbench?.querySelector('.stage-column');
+      const skip = inspector.querySelector('.review-nav-actions [aria-keyshortcuts="S"]');
+      const decisions = inspector.querySelector('.review-decision-actions');
+      if (workbench && preview && skip && decisions) {
+        // Reveal Skip only as far as the focused heading can stay clear of the preview.
+        const roomAbove = target.getBoundingClientRect().top - preview.getBoundingClientRect().bottom - 4;
+        const obscured = skip.getBoundingClientRect().bottom - decisions.getBoundingClientRect().top + 4;
+        const advance = Math.min(roomAbove, obscured);
+        if (advance > 0) workbench.scrollBy({ top: advance, behavior: 'instant' });
+      }
+    }
   }, [showGuide, workspaceTool, viewTicket, proposal]);
   const [showFirstRun, setShowFirstRun] = useState(() => {
     try { return localStorage.getItem(FIRST_RUN_DISMISSED_KEY) !== '1'; } catch { return true; }
@@ -1301,10 +1336,13 @@ export default function App() {
 
   useEffect(() => {
     if (!proposal) return;
-    setProposalPreviewMode('proposed');
-    setProposalLoop(true);
-    setProposalEditedText(captionTextForEditing(proposal.proposedCaptions));
-    setProposalAccuracyHint(proposal.accuracyHint || '');
+    const saved = proposalBeforeExport.current;
+    const resume = saved?.id === proposal.id && projectScope.current.isCurrent(saved.ticket) ? saved : null;
+    proposalBeforeExport.current = null;
+    setProposalPreviewMode(resume?.mode ?? 'proposed');
+    setProposalLoop(resume?.loop ?? true);
+    setProposalEditedText(resume?.wording ?? captionTextForEditing(proposal.proposedCaptions));
+    setProposalAccuracyHint(resume?.hint ?? proposal.accuracyHint ?? '');
     const preRoll = profile?.preferences.reviewPreRollMs ?? 450;
     return schedulePlayback(() => {
       if (!media.current) return;
@@ -2242,7 +2280,13 @@ export default function App() {
     setError('');
     try {
       if (!await saveBeforeSwitch('activity', job.id, () => isCurrentOperation(intent) && pendingJobResult.current === pending)) return;
+      const returning = proposalBeforeExport.current;
       ticket = beginNavigation();
+      // Reopening a result starts a new read epoch even within the same media.
+      if (returning?.ticket === intent.ticket && returning.id === job.proposalId
+        && (job.resultProjectId || job.projectId) === project?.id) {
+        proposalBeforeExport.current = { ...returning, ticket };
+      }
       navigationRevision = operationRevision.current;
       projectOpen.current = pending.request;
       const readRevision = draftEditRevision.current;
@@ -4371,6 +4415,15 @@ export default function App() {
     if (workspaceTool === 'accuracy') restoreInlineAccuracyFocus();
   };
   const selectStage = (next: Stage) => {
+    if (next === 'export' && proposal) {
+      proposalBeforeExport.current = { ticket: viewTicket, id: proposal.id, wording: proposalEditedText,
+        hint: proposalAccuracyHint, mode: proposalPreviewMode, loop: proposalLoop };
+      closeComparison();
+      setReviewMode(false);
+      workspaceEntryFocus.current = { ticket: viewTicket, tool: 'export', previous: document.activeElement };
+      setWorkspaceTool('export');
+      return;
+    }
     if (next === stage) return;
     if (next === 'captions') {
       if (workspaceTool) chooseWorkspaceTool(workspaceTool);
@@ -4730,19 +4783,23 @@ export default function App() {
     Activity: 'home.launcher.activityService',
   };
   const visibleStartupErrors = showAllProjects ? startupErrors.filter((label) => label !== 'Projects') : startupErrors;
-  if (!project) return <LocaleProvider locale={interfaceLanguage}><main className={showAllProjects ? 'project-library-page' : projects.length ? 'returning-home' : undefined}
-    onPointerDownCapture={releaseLibraryReturn} onKeyDownCapture={releaseLibraryReturn} onWheelCapture={releaseLibraryReturn}>
-    <div className="home-tools">
-      {!showAllProjects && <button ref={homeProjectsButton} disabled={!!busy} onClick={() => changeProjectListView(true)}><FolderOpen size={16}/>{t('home.launcher.allProjects')}</button>}
+  const compactHome = !project && !showAllProjects && projects.length > 0 && shortPhone;
+  const homeSecondaryActions = !project && <>
       <button onClick={() => setShowGuide(true)} data-tooltip={t('home.launcher.guideTip')}><HelpCircle size={16}/>{t('home.launcher.guide')}</button>
       {jobs.length > 0 && <button onClick={() => setShowJobs(true)}><ListTodo size={16}/>{t('home.launcher.activityService')}{activeJobs.length > 0 && <b>{activeJobs.length}</b>}</button>}
       {Boolean(profile?.correctionEvents.length) && <button onClick={() => setShowCorrections(true)}><BookOpenCheck size={16}/>{t('home.launcher.correctionInbox')}{pendingCorrections > 0 && <b>{pendingCorrections}</b>}</button>}
       <button onClick={() => setShowUpdates(true)} data-tooltip={t('home.launcher.updatesTip')}><RefreshCw size={16}/>{t('home.launcher.updates')}</button>
       <button className={llmSettings?.configured === false ? 'setup-needed' : ''} data-tooltip={t('home.launcher.settingsTip')} onClick={() => openSettings('ai')}><Settings2 size={16}/>{t('home.launcher.settings')}{llmSettings && <span className={`connection-dot ${llmSettings.configured ? 'ready' : 'missing'}`}/>}</button>
+  </>;
+  if (!project) return <LocaleProvider locale={interfaceLanguage}><main className={showAllProjects ? 'project-library-page' : projects.length ? 'returning-home' : undefined}
+    onPointerDownCapture={releaseLibraryReturn} onKeyDownCapture={releaseLibraryReturn} onWheelCapture={releaseLibraryReturn}>
+    <div className="home-tools" data-modal-return-fallback>
+      {!showAllProjects && <button data-modal-return-target ref={homeProjectsButton} disabled={!!busy} onClick={() => changeProjectListView(true)}><FolderOpen size={16}/>{t('home.launcher.allProjects')}</button>}
+      <div className="home-secondary-actions">{compactHome ? <HomeToolsDisclosure>{homeSecondaryActions}</HomeToolsDisclosure> : homeSecondaryActions}</div>
       {!showAllProjects && <InterfaceLanguageSwitch saving={languageSaving} ready={Boolean(profile)} onChange={setInterfaceLanguage}/>}
     </div>
     <div className={projects.length && !showAllProjects ? 'returning-launcher' : undefined} hidden={showAllProjects} inert={showAllProjects || undefined}>
-      <Upload onUpload={upload} onCheckAttempt={checkUploadAttempt} onOpenRecovered={openRecentProject} busy={busy === 'notices.busy.uploading'} disabled={!!busy || !profile}
+      <Upload compactBrand={compactHome} onUpload={upload} onCheckAttempt={checkUploadAttempt} onOpenRecovered={openRecentProject} busy={busy === 'notices.busy.uploading'} disabled={!!busy || !profile}
         disabledReason={!profile ? startupErrors.includes('Preferences') ? t('home.launcher.preferencesFailed') : t('home.launcher.loadingPreferencesForUpload')
           : busy && busy !== 'notices.busy.uploading' ? t('home.launcher.uploadBusy') : ''}
         beforeDropzone={<>
@@ -4804,7 +4861,7 @@ export default function App() {
           <button type="button" data-stage="captions" aria-pressed={stage === 'captions'} disabled={Boolean(proposal)} onClick={() => selectStage('captions')}><Captions size={16}/><span>{t('editor.header.captions')}</span></button>
           <button type="button" data-stage="review" data-tooltip={t('editor.header.reviewTip')} aria-pressed={stage === 'review'} disabled={!draft.length && !reviewMode} onClick={() => selectStage('review')}><ListChecks size={16}/><span>{t('editor.header.review')}</span>{riskyIds.length > 0 && <b className="tool-badge">{riskyIds.length}</b>}</button>
           {isVideo && <button type="button" data-stage="appearance" aria-pressed={stage === 'appearance'} disabled={!draft.length || Boolean(proposal)} onClick={() => selectStage('appearance')}><Palette size={16}/><span>{t('editor.header.appearance')}</span></button>}
-          <button type="button" className={stage === 'review' ? undefined : 'primary'} data-stage="export" data-workspace-trigger="export" data-tooltip={t('editor.header.exportTip')} aria-pressed={stage === 'export'} disabled={!draft.length || !!busy} onClick={() => selectStage('export')}><FileOutput size={16}/><span>{t('editor.header.export')}</span></button>
+          <button type="button" className={stage === 'review' || proposal ? undefined : 'primary'} data-stage="export" data-workspace-trigger="export" data-tooltip={t('editor.header.exportTip')} aria-pressed={!proposal && stage === 'export'} disabled={!draft.length || !!busy} onClick={() => selectStage('export')}><FileOutput size={16}/><span>{t('editor.header.export')}</span></button>
         </nav>
         <WorkspaceToolsMenu
           activeJobs={activeJobs.length}
@@ -4943,7 +5000,7 @@ export default function App() {
             onCancelCaptionImport={() => setPendingCaptionImport(null)}
             onEditAppearance={() => repairExportIssue({ kind: 'appearance' })}
             onEditWordTiming={(id) => repairExportIssue({ kind: 'word-timing', captionId: id })}
-            onStartVideoExport={startVideoExport}
+            onViewExportJob={(id) => setShowJobs(true, id)} onStartVideoExport={startVideoExport}
           />}
 
           {workspaceTool === 'appearance' && isVideo && draft.length > 0 && <CaptionAppearanceWorkspace key={mediaKey} project={project} captions={draft}

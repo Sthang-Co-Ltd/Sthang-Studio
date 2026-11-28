@@ -67,8 +67,10 @@ export const CaptionRow = memo(function CaptionRow({
   const textRef = useCallback((element: HTMLTextAreaElement | null) => registerText(caption.id, element), [caption.id, registerText]);
   const destructiveLocked = caption.textLocked || caption.timingLocked;
   const send = (event: CaptionRowEvent) => dispatch(caption.id, event);
+  const rowState = selected && active ? t('editor.row.selectedAtPlayhead')
+    : selected ? t('editor.row.selectedForEditing') : active ? t('editor.row.atPlayhead') : undefined;
   return <div
-    ref={rowRef}
+    ref={rowRef} aria-description={rowState}
     data-caption-id={caption.id}
     role="group" tabIndex={-1} aria-label={t('editor.row.label', { number: index + 1 })}
     className={`caption-row ${active ? 'active' : ''} ${selected ? 'selected-range' : ''} ${caption.approved ? 'approved' : ''} ${destructiveLocked ? 'locked' : ''}`}
