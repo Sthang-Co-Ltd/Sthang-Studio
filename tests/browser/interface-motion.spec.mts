@@ -130,7 +130,7 @@ test('press feedback leaves neighboring actions fixed and disabled Save remains 
   await page.mouse.up();
 });
 
-for (const action of ['button', 'keyboard']) test(`manual ${action} save confirms only after acknowledgement and clears on a new edit`, async ({ page }, info) => {
+for (const action of ['button', 'keyboard', 'keyboard with increased letter spacing']) test(`manual ${action} save confirms only after acknowledgement and clears on a new edit`, async ({ page }, info) => {
   const gate = deferred();
   let entered = false;
   await page.route('**/api/projects/landscape/captions', async (route) => {
@@ -147,6 +147,9 @@ for (const action of ['button', 'keyboard']) test(`manual ${action} save confirm
     await page.keyboard.press('Control+s');
     await expect(save(page)).not.toHaveAttribute('data-save-confirmed');
     const field = page.getByLabel('Caption 1 text', { exact: true });
+    if (action === 'keyboard with increased letter spacing') {
+      await page.addStyleTag({ content: '.save-action-label { letter-spacing: 3px; }' });
+    }
     await field.fill('Explicitly saved sample');
     const width = (await save(page).boundingBox())!.width;
     if (action === 'button') await save(page).click(); else await page.keyboard.press('Control+s');
