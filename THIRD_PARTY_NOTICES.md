@@ -46,8 +46,12 @@ font files in the built web assets via `@fontsource-variable/plus-jakarta-sans`
 use the SIL Open Font License 1.1. The authoritative notices are
 [Plus Jakarta Sans OFL](https://github.com/google/fonts/blob/main/ofl/plusjakartasans/OFL.txt)
 and [Noto Sans Khmer OFL](https://github.com/google/fonts/blob/main/ofl/notosanskhmer/OFL.txt).
-The Khmer interface also includes the unmodified Khmer regular and bold subsets
-from `@fontsource/battambang` `5.3.0` under the [Battambang OFL](https://github.com/google/fonts/blob/main/ofl/battambang/OFL.txt).
+The Khmer interface uses unmodified **Khmer OS Battambang** Regular and Bold
+by Danh Hong and the Open Forum of Cambodia. The regular file comes from
+`fonts/v5.0` and the bold file from `additional/macos` in the
+[pinned KhmerOS distribution](https://github.com/KhmerSoftwareInitiative/khmer-unicode-fonts/tree/740d47dd65360e2e614a57a8ca10e2ec31cf6f61).
+Studio ships the original TTF files alongside the [LGPL](apps/web/public/fonts/khmer-os-battambang/COPYING.LESSER.txt)
+and [GPL](apps/web/public/fonts/khmer-os-battambang/COPYING.txt) license texts.
 These faces serve the Studio interface. The caption renderer uses a separate
 font catalog.
 
@@ -59,12 +63,11 @@ This fixture is served only by the owned test frontend and is not included in th
 production web bundle or local caption-renderer font catalog. Creator-selected preview/export fonts remain
 separate. The approved STHANG artwork is unchanged.
 
-### License shipped with the interface fonts
+### SIL Open Font License for Plus Jakarta Sans and Noto Sans Khmer
 
 ```text
 Copyright 2020 The Plus Jakarta Sans Project Authors (https://github.com/tokotype/PlusJakartaSans) PlusJakartaSans-Italic[wght].ttf: Copyright 2020 The Plus Jakarta Sans Project Authors (https://github.com/tokotype/PlusJakartaSans)
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/khmer)
-Copyright 2019 The Battambang Khmer Project Authors (https://github.com/danhhong/Battambang)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

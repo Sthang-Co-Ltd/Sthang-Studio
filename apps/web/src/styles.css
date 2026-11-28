@@ -461,7 +461,7 @@ body{color:var(--text);caret-color:var(--accent)}
 .first-run-heading small,.new-user-guide header small,.guide-workflow button small,.guide-tools small{font-size:12px}
 .first-run-steps b,.guide-workflow :is(button,.guide-step) b,.guide-tools b{font-size:13px}
 .first-run-steps small{font-size:12px}
-.home-tools button{min-height:38px;font-size:10px}
+.home-tools button{min-height:38px;font-size:14px}
 .panel-head{min-height:64px;height:auto;padding-block:8px}
 .panel-head-copy strong{font-size:14px}
 .panel-head span{font-size:12px;line-height:1.4}

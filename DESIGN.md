@@ -20,12 +20,17 @@
 ## Typography
 
 English interface text uses **Plus Jakarta Sans**, with Noto Sans Khmer and system
-sans-serif fallbacks. The Khmer interface uses **Battambang** for Khmer glyphs
+sans-serif fallbacks. The Khmer interface uses **Khmer OS Battambang** for Khmer glyphs
 and Plus Jakarta Sans for Latin. Form controls, including selects, inherit that interface
 family. Caption-content fields keep **Noto Sans Khmer first**; timing values keep
 their monospace stacks. The waveform caption-label fallback follows the same
 Khmer-first order. These UI choices never change the saved caption appearance,
 native preview/export font, or approved brand artwork.
+
+On desktop Home, use 16px toolbar labels and project names, 15px project
+metadata, and a 20px upload action. Align the toolbar with the right edge of
+Recent projects. Center the ready launcher's two columns horizontally and give
+one third of the spare height to the gap above them. Expanded setup starts at the top.
 
 Use a restrained operational scale: 13px controls/body text, 12px helper text,
 11px compact metadata, 10px badges, and 14px section titles. Preserve larger

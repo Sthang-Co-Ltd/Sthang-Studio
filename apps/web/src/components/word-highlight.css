@@ -3,8 +3,8 @@
 .appearance-word-highlight p { margin: 0; color: var(--appearance-group-text, #b7bec8); font-size: 13px; line-height: 1.55; }
 .appearance-word-highlight-head > p { max-width: 42ch; }
 .appearance-word-highlight-head > button { flex: none; min-width: 52px; font-weight: 650; }
-.appearance-word-highlight button { min-height: 36px; padding: 7px 12px; background: #1a1d22; border: 1px solid #444b55; border-radius: 7px; color: #e0e5ec; cursor: pointer; font-size: 13px; }
-.appearance-word-highlight button:hover:not(:disabled) { background: #252a31; border-color: #626c7a; }
+.appearance-word-highlight button:not(:where(.project-color-field *)) { min-height: 36px; padding: 7px 12px; background: #1a1d22; border: 1px solid #444b55; border-radius: 7px; color: #e0e5ec; cursor: pointer; font-size: 13px; }
+.appearance-word-highlight button:not(:where(.project-color-field *)):hover:not(:disabled) { background: #252a31; border-color: #626c7a; }
 .appearance-word-highlight button.selected { color: #d7ff4f; border-color: #9bb642; }
 .appearance-word-highlight button.selected:hover:not(:disabled) { border-color: #d7ff4f; }
 .appearance-word-highlight :is(button,input):focus-visible { outline: 2px solid #d7ff4f; outline-offset: 3px; }

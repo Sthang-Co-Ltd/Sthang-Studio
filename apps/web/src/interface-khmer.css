@@ -245,7 +245,7 @@ html:lang(km) :is(
 }
 
 html:lang(km) .header-actions .save-action {
-  min-width: 118px;
+  min-width: max(118px, 8.5em);
 }
 
 html:lang(km) .caption-text-cell textarea {
@@ -253,6 +253,9 @@ html:lang(km) .caption-text-cell textarea {
 }
 
 @media (min-width: 1200px) and (max-height: 760px) {
+  html:lang(km) .workspace-tools-popover {
+    width: 400px;
+  }
   html:lang(km) .tools-menu-section > button {
     padding-block: 2px;
   }
