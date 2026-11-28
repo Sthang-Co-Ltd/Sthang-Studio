@@ -389,6 +389,11 @@ for (const locale of ['en', 'km'] as const) test(`phone Review entry exposes rep
   await page.locator('[data-stage=review]').click();
   const heading = page.locator('.workspace-inspector .inspector-heading');
   await expect(heading).toBeFocused();
+  await expect.poll(() => heading.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    return [box.top + 2, box.bottom - 2].every(y => node.contains(document.elementFromPoint(x, y)));
+  })).toBe(true);
   const card = page.locator('.review-card');
   await expect.poll(() => card.evaluate((node) => {
     const targets = node.querySelectorAll('.review-nav-actions button:not(:disabled), .review-approve-next, .review-caption-text');

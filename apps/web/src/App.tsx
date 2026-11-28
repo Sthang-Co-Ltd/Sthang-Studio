@@ -610,20 +610,16 @@ export default function App() {
     const inspector = document.querySelector<HTMLElement>('.workspace-inspector:not([hidden])');
     const target = request.fromGuide && request.tool === 'accuracy'
       ? inspector?.querySelector<HTMLElement>('#accuracy-context-description') : inspector?.querySelector<HTMLElement>('.inspector-heading');
-    const keyboardEntry = request.previous?.matches(':focus-visible');
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ behavior: 'instant', block: request.fromGuide ? 'nearest' : 'start', inline: 'nearest' });
     if (request.tool === 'review' && !request.fromGuide && target && inspector && window.matchMedia('(max-width: 620px)').matches) {
       const workbench = inspector.closest('.editor-workbench');
       const preview = workbench?.querySelector('.stage-column');
-      const caption = inspector.querySelector('.review-caption-text');
       const skip = inspector.querySelector('.review-nav-actions [aria-keyshortcuts="S"]');
       const decisions = inspector.querySelector('.review-decision-actions');
-      if (workbench && preview && caption && skip && decisions) {
-        // Reveal the navigation on entry only. Leave the cue readable above it
-        // and keep the sticky decision and Undo lane at their usual positions.
-        const anchor = keyboardEntry ? target : caption;
-        const roomAbove = anchor.getBoundingClientRect().top - preview.getBoundingClientRect().bottom - 4;
+      if (workbench && preview && skip && decisions) {
+        // Reveal Skip only as far as the focused heading can stay clear of the preview.
+        const roomAbove = target.getBoundingClientRect().top - preview.getBoundingClientRect().bottom - 4;
         const obscured = skip.getBoundingClientRect().bottom - decisions.getBoundingClientRect().top + 4;
         const advance = Math.min(roomAbove, obscured);
         if (advance > 0) workbench.scrollBy({ top: advance, behavior: 'instant' });
