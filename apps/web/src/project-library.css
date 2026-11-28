@@ -112,17 +112,29 @@
 .returning-home > .home-tools {
   position: static;
   justify-content: flex-end;
-  padding: 18px clamp(16px, 3vw, 44px) 0;
+  padding-top: 18px;
 }
 
 .returning-launcher {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, min(54%, 640px)) minmax(0, 1fr);
   align-items: start;
-  gap: clamp(28px, 5vw, 76px);
-  width: min(1100px, calc(100% - 64px));
-  margin: 0 auto;
+  gap: clamp(24px, 3vw, 48px);
   padding: clamp(24px, 4vh, 44px) 0 48px;
+}
+
+@media (width > 800px) {
+  .returning-home > :is(.home-tools, .returning-launcher) {
+    width: min(1728px, calc(100% - 64px));
+    margin-inline: auto;
+  }
+}
+
+/* Share the extra height with the space below the two columns. */
+@media (min-width: 1200px) and (min-height: 920px) {
+  .returning-launcher:not(:has(.first-run-card, .interface-language-prompt)) {
+    margin-block-start: min(80px, calc((100vh - 920px) / 2));
+  }
 }
 
 .returning-launcher .empty-stage {
@@ -137,6 +149,7 @@
 .returning-launcher .dropzone { width: 100%; }
 
 .returning-launcher .recent {
+  container: recent-projects / inline-size;
   width: 100%;
   min-width: 0;
   margin: 0;
@@ -203,10 +216,31 @@
 .returning-launcher .recent button svg { grid-column: 2; grid-row: 1 / 3; color: var(--muted); }
 .returning-launcher .recent button:is(:hover, :focus-visible):enabled svg { color: var(--accent); }
 
+/* Keep the edited date in a consistent column when the list has room. */
+@container recent-projects (min-width: 640px) {
+  .returning-launcher .recent button {
+    grid-template-columns: minmax(0, 1fr) fit-content(40%) auto;
+  }
+  .returning-launcher .recent [data-stills] button {
+    grid-template-columns: 46px minmax(0, 1fr) fit-content(40%) auto;
+  }
+  .returning-launcher .recent button > .recent-project-meta,
+  .returning-launcher .recent [data-stills] button > .recent-project-meta {
+    grid-area: 1 / -3;
+    flex-direction: column;
+    align-items: flex-end;
+    text-align: end;
+  }
+  .returning-launcher .recent button > svg,
+  .returning-launcher .recent [data-stills] button > svg { grid-area: 1 / -2; }
+  .returning-launcher .recent button > .recent-still { grid-row: 1; }
+}
+
 @media (max-width: 800px) {
   .returning-home > .home-tools { justify-content: center; padding: 12px 12px 0; }
   .returning-launcher {
     width: min(600px, calc(100% - 32px));
+    margin-inline: auto;
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
     padding: 28px 0 32px;

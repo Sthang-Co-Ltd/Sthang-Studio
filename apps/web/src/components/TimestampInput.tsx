@@ -31,7 +31,7 @@ const errorStyle: CSSProperties = {
   display: 'block',
   marginTop: 5,
   color: '#f0a3a3',
-  fontFamily: "'Plus Jakarta Sans', 'Noto Sans Khmer', sans-serif",
+  fontFamily: 'var(--studio-interface-font)',
   fontSize: 12,
   lineHeight: 1.5,
   whiteSpace: 'normal',

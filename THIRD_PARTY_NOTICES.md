@@ -46,6 +46,8 @@ font files in the built web assets via `@fontsource-variable/plus-jakarta-sans`
 use the SIL Open Font License 1.1. The authoritative notices are
 [Plus Jakarta Sans OFL](https://github.com/google/fonts/blob/main/ofl/plusjakartasans/OFL.txt)
 and [Noto Sans Khmer OFL](https://github.com/google/fonts/blob/main/ofl/notosanskhmer/OFL.txt).
+The Khmer interface also includes the unmodified Khmer regular and bold subsets
+from `@fontsource/battambang` `5.3.0` under the [Battambang OFL](https://github.com/google/fonts/blob/main/ofl/battambang/OFL.txt).
 These faces serve the Studio interface. The caption renderer uses a separate
 font catalog.
 
@@ -62,6 +64,7 @@ separate. The approved STHANG artwork is unchanged.
 ```text
 Copyright 2020 The Plus Jakarta Sans Project Authors (https://github.com/tokotype/PlusJakartaSans) PlusJakartaSans-Italic[wght].ttf: Copyright 2020 The Plus Jakarta Sans Project Authors (https://github.com/tokotype/PlusJakartaSans)
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/khmer)
+Copyright 2019 The Battambang Khmer Project Authors (https://github.com/danhhong/Battambang)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

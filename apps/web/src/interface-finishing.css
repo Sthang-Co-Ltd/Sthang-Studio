@@ -7,7 +7,7 @@
 .toast-slot[data-motion-state=closed]{grid-template-rows:0fr;margin-bottom:-8px;pointer-events:none}
 @starting-style{.toast-slot[data-motion-state=open]{grid-template-rows:0fr;margin-bottom:-8px}}
 
-.studio-tooltip{position:fixed;z-index:120;display:flex;align-items:center;gap:10px;width:max-content;max-width:min(320px,calc(100vw - 16px));padding:8px 11px;border-radius:7px;background:#29323d;color:#f0f3f6;box-shadow:0 6px 20px #0005;font:12px/1.45 'Plus Jakarta Sans','Noto Sans Khmer',sans-serif;overflow-wrap:anywhere;animation:studio-tooltip-in 100ms ease-out;pointer-events:auto}
+.studio-tooltip{position:fixed;z-index:120;display:flex;align-items:center;gap:10px;width:max-content;max-width:min(320px,calc(100vw - 16px));padding:8px 11px;border-radius:7px;background:#29323d;color:#f0f3f6;box-shadow:0 6px 20px #0005;font:12px/1.45 var(--studio-interface-font);overflow-wrap:anywhere;animation:studio-tooltip-in 100ms ease-out;pointer-events:auto}
 .studio-tooltip::before{content:"";position:absolute;inset:-8px 0;z-index:-1}
 .studio-tooltip>span{white-space:pre-line}
 .caption-action-copy{min-width:0}

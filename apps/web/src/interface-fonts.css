@@ -1,5 +1,30 @@
-/* Faces from @fontsource-variable/plus-jakarta-sans 5.3.0 and @fontsource-variable/noto-sans-khmer 5.3.0.
-   The original Studio family names are deliberately preserved. */
+:root {
+  --studio-default-interface-font: 'Plus Jakarta Sans', 'Noto Sans Khmer', system-ui, sans-serif;
+  --studio-khmer-interface-font: 'Studio Battambang', var(--studio-default-interface-font);
+  --studio-interface-font: var(--studio-default-interface-font);
+}
+
+:root:lang(km) { --studio-interface-font: var(--studio-khmer-interface-font); }
+.studio-brand { font-family: var(--studio-default-interface-font); }
+
+/* Isolate the UI face from project-selected caption fonts. Latin uses Jakarta. */
+@font-face {
+  font-family: 'Studio Battambang';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url('@fontsource/battambang/files/battambang-khmer-400-normal.woff2') format('woff2');
+  unicode-range: U+1780-17FF,U+19E0-19FF,U+200C-200D,U+25CC;
+}
+
+@font-face {
+  font-family: 'Studio Battambang';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url('@fontsource/battambang/files/battambang-khmer-700-normal.woff2') format('woff2');
+  unicode-range: U+1780-17FF,U+19E0-19FF,U+200C-200D,U+25CC;
+}
 
 /* plus-jakarta-sans-cyrillic-ext-wght-normal */
 @font-face {
