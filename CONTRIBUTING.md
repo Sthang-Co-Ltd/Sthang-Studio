@@ -109,6 +109,25 @@ access to those repositories.
 
 ## UI and copy
 
+### Desktop visual reviews
+
+Lead with an uncropped landscape capture of the affected workflow and a verdict
+at that size, even when everything fits. Say whether the primary action is
+visible, the text is readable, and anything clips, overlaps or requires scrolling.
+Use the workflow's desktop reference. Returning Home uses **1920 × 1080**.
+For workflows without a specified size, the [Playwright default](playwright.config.ts)
+is **1440 × 1000**. Studio runs in a resizable browser window.
+
+For spacing or resize findings, also check the smallest desktop layout the
+workflow supports. Returning Home's [layout test](tests/browser/project-library.spec.mts)
+checks the two-column boundary at 801 px wide. The [Khmer editor layout suite](tests/browser/khmer-phase-b-layout.spec.mts)
+checks narrow and short desktop windows separately at 1200 × 800 and 1280 × 720.
+
+Label each capture with its viewport in CSS pixels, workflow state, and how it
+was captured (for example, Playwright Chromium with fixture projects, or a live
+Windows browser). Disclose any desktop size or state you could not verify.
+Place mobile evidence after desktop findings unless the request targets mobile.
+
 Routine UI copy should describe what an action does rather than naming internal
 providers, models, aligners, runtimes, or fallback architecture. Keep the main
 upload → generate → review → export path easy to understand.

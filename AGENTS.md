@@ -125,6 +125,8 @@ installation. Preserve all of these rules:
 
 Sthang Studio is an **Operate** interface for a mixed beginner/power-user audience. Read `PRODUCT.md` and `DESIGN.md` before changing the frontend. Consult `UX-AUDIT.md` for historical findings; its scores and validation targets do not describe the current release.
 
+Follow [Desktop visual reviews](CONTRIBUTING.md#desktop-visual-reviews) when reviewing rendered UI or reporting visual changes.
+
 Preserve these rules:
 
 - The persistent core is video/audio evidence plus the caption list.
