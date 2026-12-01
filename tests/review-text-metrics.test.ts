@@ -101,7 +101,7 @@ test('warm single-cue changes in a heavy project resegment only changed text', (
   t.after(() => { Intl.Segmenter.prototype.segment = original; });
   const captions = Array.from({ length: 1500 }, (_, index) => cue(`heavy-${index}`, `សួស្តី កម្ពុជា caption ${index}`, index * 2000, index * 2000 + 1800));
   analyzeCaptions(captions, [], settings, 3_000_000);
-  assert.equal(calls, 3000);
+  assert.ok(calls > 0 && calls <= 4, 'repeated Khmer prefixes share segmentation in the cold pass');
   calls = 0;
   analyzeCaptions(captions, ['Canonical | absent'], { ...settings, maxCps: 18 }, 2_999_000);
   assert.equal(calls, 0);

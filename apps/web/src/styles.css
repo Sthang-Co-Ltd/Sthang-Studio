@@ -622,6 +622,7 @@ body{color:var(--text);caret-color:var(--accent)}
 .find-replace-modal .modal-head>div{flex-direction:row;align-items:center;gap:10px;min-width:0}
 .find-replace-modal .modal-head>div>div{display:flex;flex-direction:column;gap:3px;min-width:0}
 .find-replace-modal .find-grid label{min-width:0}
+.find-preview-copy .find-caption-jump{justify-self:start;font-size:13px;text-decoration:underline;text-underline-offset:3px}
 .find-preview>.find-preview-row{grid-template-columns:52px minmax(0,1fr);align-items:start}
 .find-preview-copy{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;min-width:0}
 .find-preview-copy>div{min-width:0}

@@ -1,6 +1,7 @@
 import type { EnglishMessages, KhmerMessages } from '../../types';
 
 export const findMessages: KhmerMessages<EnglishMessages['find']> = {
+  goToCaption: 'ទៅកាន់ឃ្លានេះ',
   invalidPattern: "ទម្រង់ Regex មិនត្រឹមត្រូវទេ។ សូមពិនិត្យពាក្យស្វែងរកឡើងវិញ។",
   missingQuery: "សូមវាយបញ្ចូលអត្ថបទដែលត្រូវស្វែងរក។",
   updated: {

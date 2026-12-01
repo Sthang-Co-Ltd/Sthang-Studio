@@ -28,7 +28,7 @@ for (const count of [100, 500, 1500, 5000]) test(`${count} synthetic Khmer capti
   project.transcript = null;
   project.captionAppearance = { ...project.captionAppearance!, highlightMode: 'off' };
   const originalCaptions = structuredClone(project.captions);
-  await page.addInitScript(({ count }) => {
+  await page.addInitScript(() => {
     const probe: Probe = window.__captionBench = { openStart: 0, openMs: null, inputs: [], longTasks: [] };
     if (PerformanceObserver.supportedEntryTypes.includes('longtask')) new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) probe.longTasks.push(entry.duration);
@@ -37,7 +37,7 @@ for (const count of [100, 500, 1500, 5000]) test(`${count} synthetic Khmer capti
       if (!(event.target as Element).closest('button')?.textContent?.includes('Audit landscape') || probe.openStart) return;
       probe.openStart = performance.now();
       const observer = new MutationObserver(() => {
-        if (!document.querySelector(`[data-caption-id="bench-${count - 1}"] textarea`)) return;
+        if (!document.querySelector('[data-caption-id="bench-0"] textarea')) return;
         observer.disconnect();
         requestAnimationFrame(() => requestAnimationFrame(() => { probe.openMs = performance.now() - probe.openStart; }));
       });
@@ -48,7 +48,7 @@ for (const count of [100, 500, 1500, 5000]) test(`${count} synthetic Khmer capti
       const start = performance.now();
       requestAnimationFrame(() => requestAnimationFrame(() => probe.inputs.push(performance.now() - start)));
     }, true);
-  }, { count });
+  });
 
   const samples = [];
   for (let repetition = 0; repetition < 5; repetition++) {
@@ -59,7 +59,7 @@ for (const count of [100, 500, 1500, 5000]) test(`${count} synthetic Khmer capti
     });
     await page.getByRole('button', { name: /Audit landscape/ }).click();
     await page.waitForFunction(() => window.__captionBench.openMs !== null);
-    await expect(page.locator('.caption-row')).toHaveCount(count);
+    await expect(page.locator('.caption-panel .panel-head-copy')).toContainText(new RegExp(String(count).split('').join('[, ]?')));
     const textarea = page.getByRole('textbox', { name: 'Caption 1 text', exact: true });
     await textarea.click();
     await textarea.press('ControlOrMeta+End');
@@ -86,7 +86,44 @@ for (const count of [100, 500, 1500, 5000]) test(`${count} synthetic Khmer capti
       rows: document.querySelectorAll('.caption-row').length, longTaskSupported: PerformanceObserver.supportedEntryTypes.includes('longtask') }));
     expect(sample.inputs).toHaveLength(10);
     expect(scroll.distancePx).toBeGreaterThan(0);
-    samples.push({ repetition, ...sample, scroll });
+    let jumpMs: number | null = null;
+    let approveMs: number | null = null;
+    if (count === 5000) {
+      // The four-second fixture cannot seek to hour two. Supply only its clock
+      // reading, then invoke the actual Current command against the full draft.
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.locator('video').evaluate((video: HTMLVideoElement) => {
+        Object.defineProperty(video, 'currentTime', { configurable: true, get: () => 4499 * 2 + 0.1 });
+        video.dispatchEvent(new Event('timeupdate'));
+      });
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      jumpMs = await page.locator('.panel-tool').filter({ hasText: 'Current' }).evaluate(async (button: HTMLButtonElement) => {
+        const start = performance.now();
+        button.click();
+        for (let frame = 0; frame < 120; frame++) {
+          await new Promise(requestAnimationFrame);
+          const row = document.querySelector('.caption-row.selected-range[data-caption-id="bench-4499"]');
+          const list = document.querySelector('.caption-list')!.getBoundingClientRect();
+          if (!row) continue;
+          const rect = row.getBoundingClientRect();
+          if (rect.top < list.top || rect.bottom > list.bottom) continue;
+          await new Promise(requestAnimationFrame);
+          return performance.now() - start;
+        }
+        throw new Error('Current failed to reveal cue 4500');
+      });
+      await page.locator('[data-caption-id="bench-4499"] .row-approve').click();
+      const approve = page.locator('[data-caption-id="bench-4499"] .row-approve');
+      approveMs = await approve.evaluate(async (button: HTMLButtonElement) => {
+        const before = button.getAttribute('aria-pressed');
+        const start = performance.now();
+        button.click();
+        await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
+        if (button.getAttribute('aria-pressed') === before) throw new Error('Approval did not change');
+        return performance.now() - start;
+      });
+    }
+    samples.push({ repetition, ...sample, scroll, jumpMs, approveMs });
     // New document on each repetition; fixture writes stay in synthetic memory.
     await page.goto('/');
     await page.evaluate(() => localStorage.clear());

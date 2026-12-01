@@ -396,7 +396,7 @@ export function createUnfinishedEditRecoveryStore(storageGetter: () => RecoveryS
     } catch { return false; }
   }
 
-  function scan(target: RecoveryStorage, cleanupExpired: boolean) {
+  function scan(target: RecoveryStorage, cleanupExpired: boolean, replacing?: RecoveryEntry) {
     const found: Array<{ key: string; raw: string; entry?: RecoveryEntry }> = [];
     const count = target.length;
     if (!Number.isInteger(count) || count < 0 || count > 1000) throw new Error('Storage inventory is unavailable.');
@@ -404,7 +404,9 @@ export function createUnfinishedEditRecoveryStore(storageGetter: () => RecoveryS
     const timestamp = now();
     for (const key of keys) {
       const raw = target.getItem(key);
-      if (raw === null) continue;
+      // The exact snapshot being replaced is excluded from admission. Read
+      // its bytes first so a changed entry still goes through full validation.
+      if (raw === null || key === replacing?.key && raw === replacing.raw) continue;
       const entry = parseEntry(key, raw, timestamp);
       if (!entry && cleanupExpired) {
         const expired = parseEntry(key, raw, timestamp, false);
@@ -434,7 +436,11 @@ export function createUnfinishedEditRecoveryStore(storageGetter: () => RecoveryS
         const ownerKey = ownKey(input.project.id, mediaKey);
         const captions = input.captions?.map(editableCaption);
         const changedCaptions = captions !== undefined && (input.keepUnchangedCaptions
-          || JSON.stringify(captions) !== JSON.stringify(input.project.captions.map(editableCaption))) ? captions : undefined;
+          || captions.length !== input.project.captions.length || captions.some((cue, i) => {
+            const saved = input.project.captions[i];
+            return cue.id !== saved.id || cue.text !== saved.text || cue.startMs !== saved.startMs || cue.endMs !== saved.endMs
+              || cue.textLocked !== Boolean(saved.textLocked) || cue.timingLocked !== Boolean(saved.timingLocked);
+          })) ? captions : undefined;
         if (input.appearance !== undefined && (!validAppearance(input.appearance) || !validAppearance(input.appearanceBasis))
           || input.appearance === undefined && input.appearanceBasis !== undefined) return { status: 'unavailable' };
         if (changedCaptions === undefined && input.accuracy === undefined && input.appearance === undefined) {
@@ -466,7 +472,7 @@ export function createUnfinishedEditRecoveryStore(storageGetter: () => RecoveryS
         const entry = parseEntry(key, raw, now());
         if (!entry) return { status: 'unavailable' };
         const previous = owned.get(ownerKey);
-        const retained = scan(target, true).filter((item) => !previous || item.key !== previous.key || item.raw !== previous.raw);
+        const retained = scan(target, true, previous);
         // Fresh copies in other tabs are never evicted to make room. Aggregate limits are
         // admission checks; each immutable entry remains bounded across concurrent writers.
         if (retained.length >= limits.maxEntries

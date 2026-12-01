@@ -31,6 +31,8 @@ if (result.status !== 0) { process.exitCode = result.status ?? 1; } else {
   const summary = metrics.map((item) => ({ captions: item.count, rows: item.samples.map((s) => s.rows), domNodes: item.samples.map((s) => s.domNodes),
     openToSecondRaf: stats(item.samples.map((s) => s.openMs)), inputToSecondRaf: stats(item.samples.flatMap((s) => s.inputs)),
     scrollFrameGaps: stats(item.samples.flatMap((s) => s.scroll.gapsMs)), scrollGapsOver33ms: item.samples.flatMap((s) => s.scroll.gapsMs).filter((ms) => ms > 33.4).length,
+    jumpTo4500: stats(item.samples.flatMap((s) => s.jumpMs === null ? [] : [s.jumpMs])),
+    approve4500: stats(item.samples.flatMap((s) => s.approveMs === null ? [] : [s.approveMs])),
     longTasks: stats(item.samples.flatMap((s) => s.longTasks)), longTaskSupported: item.samples.every((s) => s.longTaskSupported) }));
   const assets = {};
   for (const file of ['index.html', 'studio-web-identity.json', ...(await fs.readdir(path.join(repo, 'apps/web/dist/assets'))).map((name) => `assets/${name}`)]) {

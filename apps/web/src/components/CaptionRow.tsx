@@ -4,7 +4,7 @@ import type { CaptionSegment } from '@kcs/shared';
 import { AudioLines, CheckCircle2, CircleAlert, Clock3, LockKeyhole, MoreHorizontal, PencilLine } from 'lucide-react';
 import type { ReviewSeverity } from '../review';
 import { MIN_CAPTION_MS } from '../timing-edit';
-import { TimestampInput } from './TimestampInput';
+import { TimestampInput, type InvalidTimestampDrafts } from './TimestampInput';
 
 export type CaptionRowEvent =
   | { type: 'focus'; target: EventTarget | null }
@@ -37,6 +37,7 @@ interface Props {
   thirdReason: string | undefined;
   menuOpen: boolean;
   menu: ReactNode;
+  timestampDrafts: { start: InvalidTimestampDrafts; end: InvalidTimestampDrafts };
   registerRow(id: string, element: HTMLDivElement | null): void;
   registerText(id: string, element: HTMLTextAreaElement | null): void;
   dispatch(id: string, event: CaptionRowEvent): boolean | void;
@@ -57,7 +58,7 @@ const qualityTitleKey = (caption: CaptionSegment) => caption.timingSource === 'm
 export const CaptionRow = memo(function CaptionRow({
   caption, index, active, selected, reviewMode, lower, upper, wordNeedsReview,
   issueSeverity, firstReason, secondReason, thirdReason, menuOpen, menu,
-  registerRow, registerText, dispatch,
+  registerRow, registerText, dispatch, timestampDrafts,
 }: Props) {
   const { t } = useI18n();
   if (typeof window !== 'undefined' && import.meta.env?.DEV) {
@@ -80,11 +81,11 @@ export const CaptionRow = memo(function CaptionRow({
     <span className={`quality-dot quality-${caption.timingSource === 'manual' ? 'manual' : caption.timingQuality || 'medium'}`} role="img" aria-label={t(qualityTitleKey(caption))} title={t(qualityTitleKey(caption))}>{qualityIcon(caption)}</span>
     <span className="row-index">{index + 1}</span>
     <div className="time-stack">
-      <TimestampInput valueMs={caption.startMs} label={t('editor.row.start', { number: index + 1 })}
+      <TimestampInput drafts={timestampDrafts.start} captionId={caption.id} valueMs={caption.startMs} label={t('editor.row.start', { number: index + 1 })}
         minMs={lower} maxMs={caption.endMs - MIN_CAPTION_MS} disabled={caption.timingLocked}
         onFocus={() => send({ type: 'timeFocus' })} onEditingChange={(editing) => send({ type: 'editing', editing })}
         onCommit={(value) => send({ type: 'timeCommit', edge: 'start', value })}/>
-      <TimestampInput valueMs={caption.endMs} label={t('editor.row.end', { number: index + 1 })}
+      <TimestampInput drafts={timestampDrafts.end} captionId={caption.id} valueMs={caption.endMs} label={t('editor.row.end', { number: index + 1 })}
         minMs={caption.startMs + MIN_CAPTION_MS} maxMs={upper} disabled={caption.timingLocked}
         onFocus={() => send({ type: 'timeFocus' })} onEditingChange={(editing) => send({ type: 'editing', editing })}
         onCommit={(value) => send({ type: 'timeCommit', edge: 'end', value })}/>

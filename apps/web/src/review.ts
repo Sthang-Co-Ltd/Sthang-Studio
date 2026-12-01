@@ -96,7 +96,28 @@ const hasKhmer = (value: string) => /\p{Script=Khmer}/u.test(value);
 const hasLatin = (value: string) => /[A-Za-z]/.test(value);
 // Initialize on first use, not at module import; empty projects need no segmenter.
 let graphemes: Intl.Segmenter | undefined;
-const graphemeLength = (value: string) => [...(graphemes ??= new Intl.Segmenter('km', { granularity: 'grapheme' })).segment(value)].length;
+// Printable ASCII has one grapheme per character. Leave the first character
+// of a trailing ASCII run to ICU: it can still join a preceding Unicode Prepend.
+function graphemeLength(value: string, counts: Map<string, number>) {
+  let tail = value.length;
+  while (tail > 0) {
+    const code = value.charCodeAt(tail - 1);
+    if (code < 32 || code > 126) break;
+    tail--;
+  }
+  if (!tail) return value.length;
+  const end = Math.min(tail + 1, value.length);
+  const prefix = value.slice(0, end);
+  let length = counts.get(prefix);
+  if (length === undefined) {
+    length = 0;
+    for (const _ of (graphemes ??= new Intl.Segmenter('km', { granularity: 'grapheme' })).segment(prefix)) length++;
+    // One analysis pass can share repeated lines without retaining project text.
+    if (counts.size >= 512) counts.clear();
+    counts.set(prefix, length);
+  }
+  return length + value.length - end;
+}
 
 interface CaptionTextMetrics {
   text: string;
@@ -109,14 +130,14 @@ interface CaptionTextMetrics {
 // Weak ownership releases private text with its caption, and the text comparison
 // also protects callers that deliberately mutate an existing object in place.
 const captionTextMetrics = new WeakMap<CaptionSegment, CaptionTextMetrics>();
-function textMetrics(caption: CaptionSegment): CaptionTextMetrics {
+function textMetrics(caption: CaptionSegment, counts: Map<string, number>): CaptionTextMetrics {
   const known = captionTextMetrics.get(caption);
   if (known?.text === caption.text) return known;
   const lines = caption.text.split(/\r?\n/);
   const metrics = {
     text: caption.text,
-    compactLength: graphemeLength(caption.text.trim().replace(/\s+/g, '')),
-    longestLine: Math.max(0, ...lines.map((line) => graphemeLength(line))),
+    compactLength: graphemeLength(caption.text.trim().replace(/\s+/g, ''), counts),
+    longestLine: Math.max(0, ...lines.map((line) => graphemeLength(line, counts))),
     lineCount: lines.length,
   };
   captionTextMetrics.set(caption, metrics);
@@ -162,6 +183,7 @@ export function analyzeCaptions(
   const issues = new Map<string, ReviewFinding>();
   const firstIndex = new Map<string, number>();
   const aliases = vocabularyAliases(vocabularyLines);
+  const counts = new Map<string, number>();
 
   captions.forEach((caption, index) => {
     // Keep findIndex's first-occurrence ordering even for duplicate IDs.
@@ -169,7 +191,7 @@ export function analyzeCaptions(
     const text = caption.text.trim();
     const durationMs = caption.endMs - caption.startMs;
     const durationSeconds = Math.max(0.05, durationMs / 1000);
-    const metrics = textMetrics(caption);
+    const metrics = textMetrics(caption, counts);
     const cps = metrics.compactLength / durationSeconds;
     const longestLine = metrics.longestLine;
 

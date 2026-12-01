@@ -14,6 +14,7 @@ interface FindReplacePanelProps {
   selectedIds: string[];
   initialSearch?: string;
   onClose(): void;
+  onJump?(caption: CaptionSegment): void;
   onApply(captions: CaptionSegment[], message: string): void;
   onRemember(line: string, scope: 'project' | 'global'): Promise<boolean>;
 }
@@ -21,7 +22,7 @@ interface FindReplacePanelProps {
 type Scope = 'project' | 'selection';
 type GlossaryReceipt = { line: string; scope: 'project' | 'global'; changed: number; status: 'saving' | 'failed' | 'saved' };
 
-export function FindReplacePanel({ open, captions, selectedIds, initialSearch, onClose, onApply, onRemember }: FindReplacePanelProps) {
+export function FindReplacePanel({ open, captions, selectedIds, initialSearch, onClose, onJump, onApply, onRemember }: FindReplacePanelProps) {
   const { t, tn, tr } = useI18n();
   const [query, setQuery] = useState('');
   const [replacement, setReplacement] = useState('');
@@ -56,7 +57,12 @@ export function FindReplacePanel({ open, captions, selectedIds, initialSearch, o
     if (!saving.current) setGlossary(null);
     onClose();
   };
-  useModalFocus(open, dialog, close, find);
+  const jumpTarget = useRef<string | null>(null);
+  useModalFocus(open, dialog, close, find, () => {
+    const id = jumpTarget.current;
+    jumpTarget.current = null;
+    return id ? document.querySelector<HTMLElement>(`.caption-row[data-caption-id="${CSS.escape(id)}"]`) : null;
+  });
   useEffect(() => () => { request.current = null; }, []);
 
   useEffect(() => {
@@ -177,6 +183,11 @@ export function FindReplacePanel({ open, captions, selectedIds, initialSearch, o
                 ? <ins key={index} className="find-preview-added">{span.text}</ins> : span.text)}</p>
               {!after && <em className="find-preview-empty">{t('find.emptyCaption')}</em>}
             </div>
+            {onJump && <button type="button" className="find-caption-jump" onClick={() => {
+              jumpTarget.current = caption.id;
+              onJump(caption);
+              close();
+            }}>{t('find.goToCaption')}</button>}
           </div>
         </div>)}
         {!preview.entries.length && <div className="review-empty" id={preview.error ? patternErrorId : undefined} role={preview.error ? 'alert' : undefined}>{preview.errorKey ? t(preview.errorKey) : query ? t('find.noMatches') : t('find.queryHelp')}</div>}

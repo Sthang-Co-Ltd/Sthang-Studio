@@ -14,6 +14,28 @@ export function playbackSelectionIndex(captions: CaptionSegment[], timeMs: numbe
   return index >= 0 ? index : captions.length - 1;
 }
 
+// Prefix maxima find the first cue whose end is past the clock, including
+// nested overlaps. Older unsorted projects retain their array-order authority.
+export function captionClockIndex(captions: CaptionSegment[]) {
+  const ends = new Float64Array(captions.length);
+  let chronological = true;
+  for (let i = 0; i < captions.length; i++) {
+    if (i && captions[i].startMs < captions[i - 1].startMs) chronological = false;
+    ends[i] = Math.max(i ? ends[i - 1] : -Infinity, captions[i].endMs);
+  }
+  return (timeMs: number) => {
+    let low = 0, high = ends.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (ends[mid] > timeMs) high = mid; else low = mid + 1;
+    }
+    const cue = captions[low];
+    const active = cue && cue.startMs <= timeMs ? cue : chronological ? null
+      : captions.find(caption => caption.startMs <= timeMs && timeMs < caption.endMs) ?? null;
+    return { active, fallback: Math.min(low, captions.length - 1) };
+  };
+}
+
 export function selectedCaptionRange(captions: CaptionSegment[], first: number, last: number) {
   const selected = captions.length ? captions.slice(Math.min(first, last), Math.max(first, last) + 1) : [];
   return {

@@ -139,12 +139,34 @@ export function captionMotionContextIndices(
   return [...selected].sort((a, b) => a - b);
 }
 
+// A chronological, non-overlapping timeline has exactly one state per cue
+// plus its gaps. Overlaps and effects still use the general boundary sweep.
+function plainCaptionStates(captions: CaptionSegment[]): CaptionRenderState[] | undefined {
+  const states: CaptionRenderState[] = [];
+  for (let index = 0; index < captions.length; index++) {
+    const caption = captions[index];
+    const timing = captionMotionTiming(caption, index, undefined);
+    if (!timing) continue;
+    const previous = states.at(-1);
+    if (previous && timing.startMs < previous.endMs) return undefined;
+    if (previous && timing.startMs > previous.endMs) {
+      states.push({ atMs: previous.endMs, endMs: timing.startMs, key: '', text: '' });
+    }
+    states.push({ atMs: timing.startMs, endMs: timing.endMs, key: String(index), text: caption.text });
+  }
+  return states;
+}
+
 /** Sweep caption/word/effect boundaries once, not the entire project at every playback frame. */
 export function planCaptionRenderStates(
   captions: CaptionSegment[],
   highlightWords = false,
   appearance?: Pick<CaptionAppearance, 'motionPreset' | 'motionDurationMs'>,
 ): CaptionRenderState[] {
+  if (!highlightWords && (!appearance?.motionPreset || appearance.motionPreset === 'none')) {
+    const plain = plainCaptionStates(captions);
+    if (plain) return plain;
+  }
   const events = new Map<number, { starts: number[]; ends: number[] }>();
   const boundary = (time: number) => {
     let value = events.get(time);

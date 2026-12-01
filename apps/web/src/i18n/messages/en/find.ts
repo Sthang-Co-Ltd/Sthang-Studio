@@ -1,4 +1,5 @@
 export const findMessages = {
+  goToCaption: 'Go to caption',
   invalidPattern: 'Invalid regular expression. Check the Find pattern.',
   missingQuery: 'Enter text to find.',
   updated: { one: 'Updated {count} caption.', other: 'Updated {count} captions.' },

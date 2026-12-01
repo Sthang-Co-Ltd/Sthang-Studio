@@ -1,3 +1,4 @@
+import { expectCaptionWindow, scrollToCaption } from './caption-window.mjs';
 import { test as base, expect, type Page } from '@playwright/test';
 import { cleanFixtures, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';
 import { closeOwnedBrowserContext } from './owned-browser-routes.mjs';
@@ -53,14 +54,15 @@ async function save(page: Page) {
 }
 const row = (page: Page, id: string) => page.locator(`.caption-row[data-caption-id="${id}"]`);
 
-test('a thousand mounted caption fields skip unchanged playback renders and keep the typing caret', async ({ page }) => {
+test('a thousand logical caption fields skip unchanged playback renders and keep the typing caret', async ({ page }) => {
   await openProject(page);
-  await expect(page.locator('.caption-row')).toHaveCount(1000);
+  await expectCaptionWindow(page, 1000);
   await clock(page, .25);
   await resetRenders(page);
   for (const time of [.27, .30, .34]) await clock(page, time);
   expect(await renders(page)).toEqual([]);
 
+  await scrollToCaption(page, 501);
   const field = page.getByLabel('Caption 501 text', { exact: true });
   await field.focus();
   await settle(page);
@@ -83,7 +85,7 @@ test('a thousand mounted caption fields skip unchanged playback renders and keep
   expect(await renders(page)).toEqual([]);
   expect(await page.evaluate(() => (window as any).__ux17Evidence.every((node: Element, index: number) =>
     node === (index === 0 ? document.querySelector('video') : index === 1 ? document.querySelector('.caption-list') : document.querySelector('[aria-label="Caption 501 text"]'))))).toBe(true);
-  await expect(page.locator('.caption-row')).toHaveCount(1000);
+  await expectCaptionWindow(page, 1000);
 });
 
 test('latest timing and approval actions compose without losing another native field draft in a heavy list', async ({ page }) => {
@@ -103,12 +105,13 @@ test('latest timing and approval actions compose without losing another native f
   await expect(start).toHaveValue('unfinished timestamp');
   await expect(start).toHaveAttribute('aria-invalid', 'true');
   await expect(row(page, 'heavy-2').locator('.row-approve')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('.caption-row')).toHaveCount(1000);
+  await expectCaptionWindow(page, 1000);
 });
 
 test('a heavy-list row menu reopened after another cue edit keeps both current changes', async ({ page }) => {
   await openProject(page);
   const middle = row(page, 'heavy-500');
+  await scrollToCaption(page, 501);
   await middle.getByRole('button', { name: 'More actions for caption 501', exact: true }).click();
   const menu = page.getByRole('menu', { name: 'Caption 501 actions', exact: true });
   await expect(menu).toBeVisible();
@@ -117,12 +120,17 @@ test('a heavy-list row menu reopened after another cue edit keeps both current c
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   const otherText = 'កម្ពុជា caption 0 — newer independent edit';
+  await scrollToCaption(page, 1);
   await page.getByLabel('Caption 1 text', { exact: true }).fill(otherText);
+  await scrollToCaption(page, 501);
   await middle.getByRole('button', { name: 'More actions for caption 501', exact: true }).click();
   await expect(menu).toBeVisible();
   await menu.getByRole('menuitem', { name: 'Lock text', exact: true }).click();
+  await scrollToCaption(page, 1);
   await expect(page.getByLabel('Caption 1 text', { exact: true })).toHaveValue(otherText);
+  await scrollToCaption(page, 501);
   await expect(middle.getByLabel('Caption 501 text', { exact: true })).toHaveAttribute('readonly', '');
+  await scrollToCaption(page, 501);
   await middle.getByRole('button', { name: 'More actions for caption 501', exact: true }).click();
   await expect(menu.getByRole('menuitem', { name: 'Unlock text', exact: true })).toBeVisible();
   await menu.getByRole('menuitem', { name: 'Unlock text', exact: true }).click();
@@ -131,5 +139,5 @@ test('a heavy-list row menu reopened after another cue edit keeps both current c
   expect(state.projects[0].captions[0].text).toBe(otherText);
   expect(state.projects[0].captions[500].textLocked).toBe(false);
   expect(state.projects[0].captions[499].textLocked).not.toBe(true);
-  await expect(page.locator('.caption-row')).toHaveCount(1000);
+  await expectCaptionWindow(page, 1000);
 });

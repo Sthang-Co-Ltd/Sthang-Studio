@@ -1,3 +1,4 @@
+import { expectCaptionWindow, scrollToCaption } from './caption-window.mjs';
 import { test as base, expect, type Page } from '@playwright/test';
 import { cleanFixtures, installFixture, openProject, prepareFixtures } from './fixtures.mjs';
 import { closeOwnedBrowserContext } from './owned-browser-routes.mjs';
@@ -36,11 +37,11 @@ async function tick(page: Page, time: number) {
 async function reset(page: Page) { await page.evaluate(() => { (window as any).__captionListBuilds = []; }); }
 const builds = (page: Page) => page.evaluate(() => (window as any).__captionListBuilds as number[]);
 
-test('unchanged clock ticks reuse the thousand-row element list, including an open menu', async ({ page }) => {
+test('unchanged clock ticks reuse the visible caption elements, including an open menu', async ({ page }) => {
   await openProject(page);
-  await expect(page.locator('.caption-row')).toHaveCount(1000);
+  await expectCaptionWindow(page, 1000);
   await tick(page, .25);
-  expect((await builds(page)).some((count) => count === 1000)).toBe(true);
+  expect((await builds(page)).some((count) => count > 0 && count < 48)).toBe(true);
   await reset(page);
   for (const time of [.27, .30, .33]) await tick(page, time);
   expect(await builds(page)).toEqual([]);
@@ -64,22 +65,27 @@ test('unchanged clock ticks reuse the thousand-row element list, including an op
 test('cached-list menu actions retain a newer independent draft and their current row revision', async ({ page }) => {
   await openProject(page);
   await tick(page, .25);
+  await scrollToCaption(page, 501);
   const field = page.getByLabel('Caption 501 text', { exact: true });
   const text = 'កម្ពុជា current independent draft';
   await field.fill(text);
   const more = page.getByRole('button', { name: 'More actions for caption 1', exact: true });
+  await scrollToCaption(page, 1);
   await more.click();
   const menu = page.getByRole('menu', { name: 'Caption 1 actions', exact: true });
   await expect(menu).toBeVisible();
   await tick(page, .3);
   await menu.getByRole('menuitem', { name: 'Lock timing', exact: true }).click();
   await expect(page.getByLabel('Caption 1 start time', { exact: true })).toBeDisabled();
+  await scrollToCaption(page, 501);
   await expect(field).toHaveValue(text);
+  await scrollToCaption(page, 1);
   await more.click();
   await menu.getByRole('menuitem', { name: 'Unlock timing', exact: true }).click();
   await expect(page.getByLabel('Caption 1 start time', { exact: true })).toBeEnabled();
+  await scrollToCaption(page, 501);
   await expect(field).toHaveValue(text);
-  await expect(page.locator('.caption-row')).toHaveCount(1000);
+  await expectCaptionWindow(page, 1000);
 });
 
 test.describe('with marked word timings', () => {
@@ -87,8 +93,9 @@ test.describe('with marked word timings', () => {
 
   test('editing one caption only rerenders the edited row', async ({ page }) => {
     await openProject(page);
-    await expect(page.locator('.caption-row')).toHaveCount(1000);
+    await expectCaptionWindow(page, 1000);
     await tick(page, .25);
+    await scrollToCaption(page, 501);
     const field = page.getByLabel('Caption 501 text', { exact: true });
     await field.focus();
     await page.evaluate(() => { (window as any).__captionRowRenders = []; });

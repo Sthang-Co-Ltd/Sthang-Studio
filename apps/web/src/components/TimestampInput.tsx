@@ -2,7 +2,10 @@ import { translate, useI18n } from '../i18n';
 import { useEffect, useId, useRef, useState, type CSSProperties, type ChangeEvent, type KeyboardEvent } from 'react';
 import { formatTimestamp, normalizeTimestampInput, parseTimestamp, validateTimestamp } from '../timestamp';
 
+export type InvalidTimestampDrafts = Map<string, { valueMs: number; text: string; error: string }>;
 export interface TimestampInputProps {
+  drafts?: InvalidTimestampDrafts;
+  captionId?: string;
   valueMs: number;
   label: string;
   minMs?: number;
@@ -44,6 +47,7 @@ export function TimestampInput({
   minMs,
   maxMs,
   roundingMs = 1,
+  drafts, captionId,
   disabled = false,
   describedBy,
   onCommit,
@@ -52,16 +56,24 @@ export function TimestampInput({
   className,
 }: TimestampInputProps) {
   const { t } = useI18n();
-  const [text, setText] = useState(() => formatTimestamp(valueMs));
-  const [error, setError] = useState<string | null>(null);
+  const saved = captionId ? drafts?.get(captionId) : undefined;
+  const [text, setText] = useState(() => saved?.valueMs === valueMs ? saved.text : formatTimestamp(valueMs));
+  const [error, setError] = useState<string | null>(() => saved?.valueMs === valueMs ? saved.error : null);
   const currentValue = useRef(valueMs);
   const errorId = useId();
 
   useEffect(() => {
     currentValue.current = valueMs;
-    setText(formatTimestamp(valueMs));
-    setError(null);
-  }, [valueMs]);
+    const draft = captionId ? drafts?.get(captionId) : undefined;
+    if (draft?.valueMs === valueMs) {
+      setText(draft.text);
+      setError(draft.error);
+    } else {
+      if (captionId) drafts?.delete(captionId);
+      setText(formatTimestamp(valueMs));
+      setError(null);
+    }
+  }, [valueMs, captionId, drafts]);
 
   const validate = (candidate: string) => validateTimestamp(normalizeTimestampInput(candidate), { minMs, maxMs });
   const errorCopy = (error: string) => {
@@ -72,6 +84,13 @@ export function TimestampInput({
         : error;
   };
   const commit = (candidate: string) => {
+    if (captionId) drafts?.delete(captionId);
+    const reject = (message: string) => {
+      const error = errorCopy(message);
+      if (captionId) drafts?.set(captionId, { valueMs, text: candidate, error });
+      setError(error);
+      return false;
+    };
     const parsed = parseTimestamp(normalizeTimestampInput(candidate));
     if (parsed !== null && parsed === currentValue.current) {
       setError(null);
@@ -80,14 +99,11 @@ export function TimestampInput({
     }
 
     let result = validate(candidate);
-    if (!result.ok) {
-      setError(errorCopy(result.error));
-      return false;
-    }
+    if (!result.ok) return reject(result.error);
     const precision = Number.isFinite(roundingMs) && roundingMs >= 1 ? roundingMs : 1;
     if (precision > 1) {
       result = validate(formatTimestamp(Math.round(result.valueMs / precision) * precision));
-      if (!result.ok) { setError(errorCopy(result.error)); return false; }
+      if (!result.ok) return reject(result.error);
       if (result.valueMs === currentValue.current) { setText(formatTimestamp(result.valueMs)); setError(null); return false; }
     }
 
@@ -123,6 +139,7 @@ export function TimestampInput({
       return;
     }
     if (event.key === 'Escape') {
+      if (captionId) drafts?.delete(captionId);
       event.preventDefault();
       event.stopPropagation();
       setText(formatTimestamp(currentValue.current));

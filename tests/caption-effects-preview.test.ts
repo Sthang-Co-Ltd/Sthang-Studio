@@ -69,3 +69,14 @@ for (const preset of ['rise', 'soft-pop'] as const) {
     assert.ok(continuation.length <= 8 && continuation.every((state) => !keys.has(captionPreviewPaintKey(state))));
   });
 }
+
+test('plain chronological states agree with the boundary sweep for gaps, ties, empty text and overlaps', () => {
+  for (const intervals of [
+    [[12,98], [140,210], [210,350]], [[98,102], [0,30]], [[10,60], [20,30], [10,60]],
+    [[90,150], [0,40]], [[0,10]], [],
+  ]) {
+    const captions = intervals.map(([startMs,endMs],i) => ({id:String(i), startMs, endMs, text:i === 1 ? ' ' : 'ឃ្លា'}));
+    // No words are timed, so enabling the general word sweep adds no paint.
+    assert.deepEqual(planCaptionRenderStates(captions), planCaptionRenderStates(captions, true));
+  }
+});
