@@ -42,3 +42,22 @@ test('cancelled peak preparation stops after the next yield without publishing a
   assert.equal(yields, 2);
   assert.equal(result, null);
 });
+
+test('default task scheduling lets independent builds cancel and complete separately', async () => {
+  const controller = new AbortController();
+  const replaced = buildWaveformPeaks(new Float32Array(16_000 * 300), () => controller.signal.aborted);
+  const samples = Float32Array.of(1, -1);
+  const current = buildWaveformPeaks(samples);
+  // Input and timers arrive in separate tasks. A microtask-only yield would
+  // finish the old build before the timer can cancel it.
+  setTimeout(() => controller.abort(), 0);
+  assert.equal(await replaced, null);
+  assert.equal((await current)?.samples, samples);
+});
+
+test('already cancelled preparation schedules no work, including for empty PCM', async () => {
+  for (const length of [0, 65_537]) {
+    const result = await buildWaveformPeaks(new Float32Array(length), () => true, async () => assert.fail('unexpected yield'));
+    assert.equal(result, null);
+  }
+});

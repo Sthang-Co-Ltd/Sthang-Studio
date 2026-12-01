@@ -210,6 +210,25 @@ test('legacy hydration requires the whole current caption wording to still equal
   assert.equal(hydrated.captions[1].wordTiming, undefined);
 });
 
+test('legacy hydration preserves inclusive padded endpoints, ambiguous repeats and unordered transcript clocks', () => {
+  for (const intervals of [
+    [[0, 500], [1700, 1850], [2500, 2550], [4000, 4050]],
+    [[100, 2500], [120, 240], [100, 800], [700, 900]],
+    [[100, 300], [135, 135], [400, 1100], [1200, NaN]],
+    [[0, 500], [1700, 1850], [2000, 2400], [2500, Infinity]],
+  ]) {
+    const tokens = intervals.map(([startMs, endMs], i) => token({ id: String(i), text: ['ខ្មែរ', 'one', 'ខ្មែរ', 'two'][i],
+      startMs, endMs, spaceBefore: true }));
+    const captions = tokens.map(({ text }, i) => caption({ id: 'c' + i, text, startMs: 1000 + i * 500, endMs: 1500 + i * 500 }));
+    const project: CaptionProject = { id: 'old', title: '', createdAt: '', updatedAt: '', mode: 'word', captions,
+      media: { filename: '', originalName: '', url: '', size: 0, mimeType: '' },
+      transcript: { language: 'km', fullText: '', segments: captions, tokens } };
+    const actual = hydrateCaptionWordTimings(project);
+    assert.deepEqual(actual.captions.map(c => c.wordTiming), captions.map(c => buildCaptionWordTiming(c, tokens)));
+    assert.ok(captions.every(c => !c.wordTiming));
+  }
+});
+
 test('legacy hydration fills every unchanged caption slice when project wording still exactly matches canonical tokens', () => {
   const tokens: TimedToken[] = [
     token({ id: 'alpha', text: 'alpha', startMs: 100, endMs: 300, spaceBefore: false }),
