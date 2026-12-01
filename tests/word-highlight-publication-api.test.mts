@@ -19,6 +19,7 @@ process.env.STHANG_CONTRIBUTION_ENDPOINT = '';
 process.env.STHANG_ANALYTICS_ENDPOINT = '';
 
 const { default: projectsRouter, createWordHighlightHandler } = await import('../apps/server/src/routes/projects.js');
+const { default: projectBinRouter } = await import('../apps/server/src/routes/project-bin.js');
 const { store } = await import('../apps/server/src/services/store.js');
 const { historyStore } = await import('../apps/server/src/services/history-store.js');
 const { config } = await import('../apps/server/src/config.js');
@@ -68,6 +69,7 @@ app.use('/api/projects/:id/caption-word-timing/batch-apply', (req, res, next) =>
   next();
 });
 app.use('/api/projects', projectsRouter);
+app.use('/api/project-bin', projectBinRouter);
 const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/projects`;
@@ -567,7 +569,7 @@ test('prepared publication accepts more than 1,000 references and its guarded in
   assert.deepEqual(result.project.captions, captions);
 });
 
-test('history restore clears follow even when the selected snapshot was armed, and deletion expires prepared keys', async () => {
+test('history restore clears follow even when the selected snapshot was armed, and permanent deletion expires prepared keys', async () => {
   const { project, epoch } = await setup('restore-delete', [cue('word')], { word: [120, 160] });
   const [entry] = await prepare(project, ['word']);
   await ok(await publish(project, epoch, [entry.preparedKey]));
@@ -577,9 +579,16 @@ test('history restore clears follow even when the selected snapshot was armed, a
   assert.equal(restored.wordHighlightFollow, undefined);
   await rejectsUnchanged(project, () => publish(project, epoch, [entry.preparedKey]), intentChanged);
   await arm(project);
-  assert.equal((await api(project, '', 'DELETE')).status, 204);
+  const [fresh] = await prepare(project, ['word']);
+  assert.ok(wordHighlightCandidateStore.get(fresh.preparedKey));
+  const { instanceId } = await ok(await api(project, '', 'DELETE'));
   assert.equal(await store.get(project.id), null);
-  assert.equal(wordHighlightCandidateStore.get(entry.preparedKey), undefined);
+  const endpoint = new URL('/api/project-bin/' + encodeURIComponent(project.id), base);
+  const purged = await fetch(endpoint, {
+    method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ instanceId }),
+  });
+  assert.equal(purged.status, 204);
+  assert.equal(wordHighlightCandidateStore.get(fresh.preparedKey), undefined);
 });
 
 test('same original name and size on replacement still change media identity and clear follow', async () => {
