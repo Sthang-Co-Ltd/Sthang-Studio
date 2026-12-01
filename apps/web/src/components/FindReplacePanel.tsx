@@ -89,6 +89,7 @@ export function FindReplacePanel({ open, captions, selectedIds, initialSearch, o
   }, [open, scope, selectedIds]);
   // Selection in the editor is ID-based. Legacy duplicate IDs still support
   // Find/Replace by object identity, but cannot identify a single jump target.
+  // Empty IDs are also loadable, but cannot carry a focus/selection destination.
   const ambiguousIds = useMemo(() => {
     const repeated = new Set<string>();
     if (open) {
@@ -196,7 +197,7 @@ export function FindReplacePanel({ open, captions, selectedIds, initialSearch, o
                 ? <ins key={index} className="find-preview-added">{span.text}</ins> : span.text)}</p>
               {!after && <em className="find-preview-empty">{t('find.emptyCaption')}</em>}
             </div>
-            {onJump && !ambiguousIds.has(caption.id) && <button type="button" className="find-caption-jump" onClick={() => {
+            {onJump && caption.id && !ambiguousIds.has(caption.id) && <button type="button" className="find-caption-jump" onClick={() => {
               jumpTarget.current = caption.id;
               onJump(caption);
               close();

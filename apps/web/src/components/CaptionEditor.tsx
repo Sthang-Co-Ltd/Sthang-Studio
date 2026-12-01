@@ -161,16 +161,25 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     fallback?.focus({ preventScroll: true });
   }, [openMenuId, selectedIds, visible]);
   const captionIndexMap = useMemo(() => captionIndices(captions), [captions]);
+  // A legacy duplicate has no stable logical identity through filtering or reordering.
+  // Keep its invalid text in the mounted field only; never restore it to a twin.
+  const duplicateCaptionIds = useMemo(() => {
+    const duplicate = new Set<string>();
+    if (captionIndexMap.size < captions.length) {
+      captions.forEach(({ id }, i) => { if (captionIndexMap.get(id) !== i) duplicate.add(id); });
+    }
+    return duplicate;
+  }, [captions, captionIndexMap]);
 
   useEffect(() => {
     for (const edge of ['start', 'end'] as const) {
       const drafts = timestampDrafts[edge];
       for (const [id, draft] of drafts) {
         const i = captionIndexMap.get(id);
-        if (i === undefined || captions[i][edge === 'start' ? 'startMs' : 'endMs'] !== draft.valueMs) drafts.delete(id);
+        if (i === undefined || duplicateCaptionIds.has(id) || captions[i][edge === 'start' ? 'startMs' : 'endMs'] !== draft.valueMs) drafts.delete(id);
       }
     }
-  }, [captions, captionIndexMap, timestampDrafts]);
+  }, [captions, captionIndexMap, duplicateCaptionIds, timestampDrafts]);
 
   useEffect(() => {
     let resetTimer: number | undefined;
@@ -709,7 +718,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
         return <Fragment key={rowKey}>
           {gap > 0 && <div role="presentation" aria-hidden="true" style={{ height: gap }}/>}
           <div role="listitem" data-row-key={rowKey} aria-posinset={i + 1} aria-setsize={visible.length}>
-          <CaptionRow rowKey={rowKey} timestampDrafts={timestampDrafts} caption={caption} index={index}
+          <CaptionRow rowKey={rowKey} timestampDrafts={duplicateCaptionIds.has(caption.id) ? undefined : timestampDrafts} caption={caption} index={index}
           active={active === caption.id} selected={selected.has(caption.id)} reviewMode={reviewMode}
           lower={neighborLimits.get(caption.id)?.lower ?? 0} upper={neighborLimits.get(caption.id)?.upper ?? durationMs}
           wordNeedsReview={Boolean(highlightEnabled && selected.has(caption.id) && highlightAttention(caption) === 'needs-attention')}
@@ -738,7 +747,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
       });
   }, [captions, visible, captionIndexMap, issueMap, active, selected, reviewMode, neighborLimits, durationMs, highlightEnabled, layout,
     openMenuId, menuPresence.present, menuPresence.value, menuPresence.open, menuPlacement.up, menuPlacement.height,
-    timestampDrafts, hasWordTiming, registerRow, registerText, dispatchRowAction, t]);
+    timestampDrafts, duplicateCaptionIds, hasWordTiming, registerRow, registerText, dispatchRowAction, t]);
 
   return <div className="caption-panel" data-empty={captions.length === 0 || undefined}>
     <div className="panel-head">

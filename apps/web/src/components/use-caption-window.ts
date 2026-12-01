@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
+import { revealFocusedCaptionRow } from '../caption-field-viewport';
 import { CaptionHeightIndex, remapCaptionTop } from './caption-height-index';
 
 const emptyMeasurements = new Map<string, number>();
@@ -22,7 +23,7 @@ export function useCaptionWindow(
   const padding = useRef(0);
   const compensated = useRef<number | null>(null);
   const rounding = useRef(0);
-  const landing = useRef<{ key: string; top: number; offset: number } | null>(null);
+  const landing = useRef<{ key: string; top: number; offset: number; nativeFocus: boolean } | null>(null);
   const nativeDestination = useRef<string | null>(null);
   const readViewport = useCallback(() => {
     const node = list.current;
@@ -58,7 +59,8 @@ export function useCaptionWindow(
       // On a far seek the destination was mounted among estimated gaps.
       // Refine against that cue when its newly visible neighbors report sizes.
       const jump = landing.current;
-      const destination = jump && jump.top === originalTop ? mounted.current.get(jump.key) : null;
+      const mountedDestination = jump && jump.top === originalTop ? mounted.current.get(jump.key) : null;
+      const destination = jump?.nativeFocus && mountedDestination !== document.activeElement ? null : mountedDestination;
       const first = index.rowAt(originalTop - padding.current);
       let shift = 0, changed = false;
       for (const entry of entries) {
@@ -94,6 +96,21 @@ export function useCaptionWindow(
         compensated.current = applied;
         if (destination && jump) jump.top = applied;
       }
+      if (jump?.nativeFocus && destination) {
+        const workbench = node.closest<HTMLElement>('.editor-workbench');
+        if (workbench) {
+          // Native modal return lands before distant row estimates settle. Its
+          // raw list offset may now be under the narrow layout's sticky preview.
+          // Complete the focus reveal after the virtual spacers are committed.
+          const before = node.scrollTop;
+          revealFocusedCaptionRow(destination, node, workbench);
+          if (node.scrollTop !== before) {
+            jump.top = compensated.current = node.scrollTop;
+            jump.offset = destination.getBoundingClientRect().top - node.getBoundingClientRect().top;
+            rounding.current = 0;
+          }
+        }
+      }
       readViewport();
     });
     observer.current = resize;
@@ -101,10 +118,10 @@ export function useCaptionWindow(
     for (const row of mounted.current.values()) resize.observe(row, { box: 'border-box' });
     return () => { resize.disconnect(); observer.current = null; };
   }, [index, review, virtual, list, readViewport]);
-  const landed = (row: HTMLElement) => {
+  const landed = (row: HTMLElement, nativeFocus = false) => {
     const key = row.parentElement?.dataset.rowKey, node = list.current;
     if (!node || !key) return;
-    landing.current = { key, top: node.scrollTop, offset: row.getBoundingClientRect().top - node.getBoundingClientRect().top };
+    landing.current = { key, top: node.scrollTop, offset: row.getBoundingClientRect().top - node.getBoundingClientRect().top, nativeFocus };
     readViewport();
   };
   const onScroll = () => {
@@ -114,7 +131,7 @@ export function useCaptionWindow(
     nativeDestination.current = null;
     const row = key === null ? undefined : mounted.current.get(key);
     const nativeLanding = !!row && row === document.activeElement;
-    if (nativeLanding) landed(row);
+    if (nativeLanding) landed(row, true);
     else if (virtual) readViewport();
     const own = compensated.current !== null && compensated.current === list.current?.scrollTop;
     if (!own) rounding.current = 0;

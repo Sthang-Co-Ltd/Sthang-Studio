@@ -190,3 +190,57 @@ test('a scrollbar drag immediately after an upward playback jump owns the viewpo
   await video.evaluate((node: HTMLVideoElement) => { node.currentTime = 2.2; });
   await expect(page.locator('.caption-row.active[data-caption-id="4999"]')).not.toBeInViewport();
 });
+
+
+for (const sameTiming of [true, false]) test(`evicting legacy duplicate IDs does not share an invalid timestamp (same timing: ${sameTiming})`, async ({ page }) => {
+  const state = await installFixture(page);
+  const project = state.projects[0];
+  project.captions = Array.from({ length: 100 }, (_, i) => ({
+    id: String(i), text: phrase, startMs: i * 1000, endMs: i * 1000 + 900, timingSource: 'manual',
+  }));
+  const captions = project.captions;
+  captions[5] = { ...(sameTiming ? captions[4] : captions[5]), id: captions[4].id };
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openProject(page);
+  const first = page.locator('[data-row-key="0:4"] input').first();
+  const twin = page.locator('[data-row-key="1:4"] input').first();
+  await first.fill('unfinished');
+  await page.getByLabel('Caption 4 text', { exact: true }).focus();
+  await expect(first).toHaveAttribute('aria-invalid', 'true');
+  await expect(twin).not.toHaveAttribute('aria-invalid', 'true');
+  await scrollToCaption(page, 90);
+  await page.getByLabel('Caption 90 text', { exact: true }).focus();
+  await expect(first).toHaveCount(0);
+  await expect(twin).toHaveCount(0);
+  await scrollToCaption(page, 5);
+  // Ambiguous IDs cannot safely own persisted drafts across remounts.
+  await expect(first).toHaveValue('00:04.000');
+  await expect(twin).toHaveValue(sameTiming ? '00:04.000' : '00:05.000');
+  await expect(twin).not.toHaveAttribute('aria-invalid', 'true');
+});
+
+test('Find focuses a distant cue with Follow off without offering an unaddressable cue jump', async ({ page }) => {
+  const state = await installFixture(page);
+  const project = state.projects[0];
+  project.captions = Array.from({ length: 500 }, (_, i) => ({
+    id: i === 448 ? '' : String(i), text: i === 448 || i === 449 ? 'Needle' : phrase,
+    startMs: i < 449 ? 0 : 2000 + (i - 449) * 1000,
+    endMs: i < 449 ? 800 : 2850 + (i - 449) * 1000, timingSource: 'manual',
+  }));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openProject(page);
+  await page.locator('.caption-list').dispatchEvent('wheel', { deltaY: 100 });
+  const follow = page.locator('.panel-tool[aria-pressed]');
+  await expect(follow).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('Control+f');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Find', { exact: true }).fill('Needle');
+  await expect(dialog.locator('.find-preview-row')).toHaveCount(2);
+  await expect(dialog.getByRole('button', { name: 'Go to caption 449', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Go to caption 450', exact: true }).press('Enter');
+  const row = page.locator('.caption-row[data-caption-id="449"]');
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport();
+  await expect(follow).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(() => page.locator('video').evaluate((video: HTMLVideoElement) => video.currentTime)).toBeCloseTo(2, 1);
+});
