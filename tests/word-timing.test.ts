@@ -312,6 +312,67 @@ test('exact-text builder keeps English spelling literal and refuses lexical mism
   ]), undefined);
 });
 
+test('exact-text builder maps the same words with or without leading punctuation tokens', () => {
+  const text = '… “$25 today.”';
+  const source = caption({ text, startMs: 1_000, endMs: 2_200 });
+  const amount = token({ id: 'amount', text: '25', startMs: 1_100, endMs: 1_400, spaceBefore: false });
+  const today = token({ id: 'today', text: 'today.”', startMs: 1_500, endMs: 1_800, spaceBefore: true });
+  const prefix = { ...amount, id: 'prefix', text: '… “$', startMs: 1_000, endMs: 1_060 };
+  for (const leading of [[amount], [{ ...amount, text: '… “$25' }], [prefix, amount]]) {
+    const timing = buildCaptionWordTimingForExactText(source, [...leading, today]);
+    assert.ok(timing);
+    assert.equal(timing.text, text);
+    assert.equal(resolveCaptionWordTiming({ ...source, wordTiming: timing }).state, 'ready');
+    assert.deepEqual(timing.words.map(({ startOffset, endOffset }) => text.slice(startOffset, endOffset)), ['25', 'today.”']);
+    assert.equal(timing.words[0].startMs, amount.startMs);
+  }
+
+  for (const first of [{ ...amount, text: '26' }, { ...amount, text: '… “€25' }]) {
+    assert.equal(buildCaptionWordTimingForExactText(source, [first, today]), undefined);
+  }
+  assert.equal(buildCaptionWordTimingForExactText(source, [today]), undefined);
+  assert.equal(buildCaptionWordTimingForExactText(source, [amount, { ...today, text: 'today' }]), undefined);
+  assert.equal(buildCaptionWordTimingForExactText(source, [{ ...prefix, id: amount.id }, amount, today]), undefined);
+});
+
+test('exact-text builder preserves guillemets and minus signs in the caption and checks supplied symbols literally', () => {
+  const source = caption({ text: '«−5»' });
+  const amount = token({ id: 'amount', text: '5»', startMs: 1_100, endMs: 1_400, spaceBefore: false });
+  for (const text of ['5»', '«−5»']) {
+    const timing = buildCaptionWordTimingForExactText(source, [{ ...amount, text }]);
+    assert.ok(timing);
+    assert.equal(timing.text, source.text);
+    assert.deepEqual(timing.words.map(({ startOffset, endOffset }) => [startOffset, endOffset]), [[2, 4]]);
+  }
+  for (const text of ['«+5»', '«-5»', '‹−5»', '«5»', '5', '6»']) {
+    assert.equal(buildCaptionWordTimingForExactText(source, [{ ...amount, text }]), undefined);
+  }
+  assert.equal(buildCaptionWordTimingForExactText(source, [{ ...amount, id: 'quote', text: '«' }, amount]), undefined);
+  assert.equal(buildCaptionWordTimingForExactText(caption({ text: '«−»' }), [{ ...amount, text: '«−»' }]), undefined);
+});
+
+test('exact-text prefix mapping keeps UTF-16 offsets and Khmer graphemes across zero-width spaces', () => {
+  const text = '💲\u200Bកា\u200Bខ្មែរ';
+  const source = caption({ text });
+  const timing = buildCaptionWordTimingForExactText(source, [
+    token({ id: 'ka', text: 'ក', startMs: 1_000, endMs: 1_150, spaceBefore: false }),
+    token({ id: 'vowel', text: 'ា', startMs: 1_150, endMs: 1_300, spaceBefore: false }),
+    token({ id: 'khmer', text: 'ខ្មែរ', startMs: 1_400, endMs: 1_700, spaceBefore: false }),
+  ]);
+  assert.ok(timing);
+  assert.deepEqual(timing.words.map(({ startOffset, endOffset }) => [startOffset, endOffset]), [[3, 5], [6, text.length]]);
+  assert.equal(resolveCaptionWordTiming({ ...source, wordTiming: timing }).state, 'ready');
+});
+
+test('exact-text prefix trimming never cuts a symbol away from its variation selector', () => {
+  const source = caption({ text: '… 🏷️25' });
+  const amount = token({ id: 'amount', text: source.text, startMs: 1_100, endMs: 1_400, spaceBefore: false });
+  const timing = buildCaptionWordTimingForExactText(source, [amount]);
+  assert.ok(timing);
+  assert.deepEqual(timing.words.map(({ startOffset, endOffset }) => source.text.slice(startOffset, endOffset)), ['🏷️25']);
+  assert.equal(buildCaptionWordTimingForExactText(source, [{ ...amount, text: '\uFE0F25' }]), undefined);
+});
+
 test('persisted spans do not depend on ICU reproducing the same Khmer word partition', () => {
   // Keep the token split on a stable grapheme boundary while deliberately using
   // a contiguous Khmer+Latin string that ICU treats as one word-like segment.
