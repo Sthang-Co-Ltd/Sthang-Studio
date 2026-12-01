@@ -622,7 +622,7 @@ body{color:var(--text);caret-color:var(--accent)}
 .find-replace-modal .modal-head>div{flex-direction:row;align-items:center;gap:10px;min-width:0}
 .find-replace-modal .modal-head>div>div{display:flex;flex-direction:column;gap:3px;min-width:0}
 .find-replace-modal .find-grid label{min-width:0}
-.find-preview-copy .find-caption-jump{justify-self:start;font-size:13px;text-decoration:underline;text-underline-offset:3px}
+.find-preview-copy .find-caption-jump{grid-column:1/-1;justify-self:start;background:transparent;border:0;color:var(--accent);padding:4px;font-size:13px;text-align:start;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .find-preview>.find-preview-row{grid-template-columns:52px minmax(0,1fr);align-items:start}
 .find-preview-copy{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;min-width:0}
 .find-preview-copy>div{min-width:0}
@@ -643,6 +643,7 @@ body{color:var(--text);caret-color:var(--accent)}
   .find-replace-modal .modal-head>button{width:44px;height:44px;flex:none}
   .find-replace-modal .find-grid input,.find-replace-modal .find-grid select,.find-replace-modal .replace-memory select{min-height:44px}
   .find-replace-modal .modal-actions button{min-height:44px;font-size:13px}
+  .find-preview-copy .find-caption-jump{min-height:44px}
   .regeneration-dock .regen-close{width:44px;height:44px}
   .regeneration-dock .regen-change-focus{min-height:44px}
   .regeneration-dock .regen-preview-switch{height:auto}

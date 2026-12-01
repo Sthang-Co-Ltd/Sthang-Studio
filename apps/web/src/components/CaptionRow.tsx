@@ -23,6 +23,7 @@ export type CaptionRowEvent =
   | { type: 'toggleMenu'; trigger: HTMLButtonElement };
 
 interface Props {
+  rowKey: string;
   caption: CaptionSegment;
   index: number;
   active: boolean;
@@ -38,7 +39,7 @@ interface Props {
   menuOpen: boolean;
   menu: ReactNode;
   timestampDrafts: { start: InvalidTimestampDrafts; end: InvalidTimestampDrafts };
-  registerRow(id: string, element: HTMLDivElement | null): void;
+  registerRow(id: string, key: string, element: HTMLDivElement | null): void;
   registerText(id: string, element: HTMLTextAreaElement | null): void;
   dispatch(id: string, event: CaptionRowEvent): boolean | void;
 }
@@ -58,14 +59,16 @@ const qualityTitleKey = (caption: CaptionSegment) => caption.timingSource === 'm
 export const CaptionRow = memo(function CaptionRow({
   caption, index, active, selected, reviewMode, lower, upper, wordNeedsReview,
   issueSeverity, firstReason, secondReason, thirdReason, menuOpen, menu,
-  registerRow, registerText, dispatch, timestampDrafts,
+  registerRow, registerText, dispatch, timestampDrafts, rowKey,
 }: Props) {
   const { t } = useI18n();
   if (typeof window !== 'undefined' && import.meta.env?.DEV) {
     (window as unknown as { __STHANG_TEST_HOOKS__?: { onCaptionRowRender?: (id: string) => void } }).__STHANG_TEST_HOOKS__?.onCaptionRowRender?.(caption.id);
   }
-  const rowRef = useCallback((element: HTMLDivElement | null) => registerRow(caption.id, element), [caption.id, registerRow]);
-  const textRef = useCallback((element: HTMLTextAreaElement | null) => registerText(caption.id, element), [caption.id, registerText]);
+  const rowRef = useCallback((element: HTMLDivElement | null) => registerRow(caption.id, rowKey, element), [caption.id, rowKey, registerRow]);
+  const textRef = useCallback((element: HTMLTextAreaElement | null) => {
+    if (rowKey.startsWith('0:')) registerText(caption.id, element);
+  }, [caption.id, rowKey, registerText]);
   const destructiveLocked = caption.textLocked || caption.timingLocked;
   const send = (event: CaptionRowEvent) => dispatch(caption.id, event);
   const rowState = selected && active ? t('editor.row.selectedAtPlayhead')

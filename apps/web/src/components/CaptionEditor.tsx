@@ -102,8 +102,8 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   const rows = useRef<Record<string, HTMLDivElement | null>>(Object.create(null));
   const textareas = useRef<Record<string, HTMLTextAreaElement | null>>(Object.create(null));
   const [timestampDrafts] = useState(() => ({ start: new Map() as InvalidTimestampDrafts, end: new Map() as InvalidTimestampDrafts }));
-  const focusText = useRef<Record<string, string>>({});
-  const focusTimingBasis = useRef<Record<string, CaptionSegment>>({});
+  const focusText = useRef<Record<string, string>>(Object.create(null));
+  const focusTimingBasis = useRef<Record<string, CaptionSegment>>(Object.create(null));
   const pointerActionFocus = useRef<HTMLButtonElement | null>(null);
   const pendingAddFocus = useRef<{ id: string; from: HTMLButtonElement } | null>(null);
   const pendingViewportRestore = useRef<PendingViewportRestore | null>(null);
@@ -144,9 +144,11 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   );
   const windowed = useCaptionWindow(list, visible, reviewMode, focusedRow, menuPresence.value, selectedIds[0], destination);
   const { layout, observeRow } = windowed;
-  const registerRow = useCallback((id: string, element: HTMLDivElement | null) => {
-    if (element) rows.current[id] = element; else delete rows.current[id];
-    observeRow(id, element);
+  const registerRow = useCallback((id: string, key: string, element: HTMLDivElement | null) => {
+    if (key.startsWith('0:')) {
+      if (element) rows.current[id] = element; else delete rows.current[id];
+    }
+    observeRow(key, element);
   }, [observeRow]);
   useLayoutEffect(() => {
     if (openMenuId || !menuActionTrigger.current) return;
@@ -161,10 +163,14 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   const captionIndexMap = useMemo(() => captionIndices(captions), [captions]);
 
   useEffect(() => {
-    for (const drafts of [timestampDrafts.start, timestampDrafts.end]) {
-      for (const id of drafts.keys()) if (!captionIndexMap.has(id)) drafts.delete(id);
+    for (const edge of ['start', 'end'] as const) {
+      const drafts = timestampDrafts[edge];
+      for (const [id, draft] of drafts) {
+        const i = captionIndexMap.get(id);
+        if (i === undefined || captions[i][edge === 'start' ? 'startMs' : 'endMs'] !== draft.valueMs) drafts.delete(id);
+      }
     }
-  }, [captionIndexMap, timestampDrafts]);
+  }, [captions, captionIndexMap, timestampDrafts]);
 
   useEffect(() => {
     let resetTimer: number | undefined;
@@ -300,7 +306,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     if (!openMenuId) return;
     const close = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
-      if (!target?.closest(`[data-caption-menu="${openMenuId}"]`)) setOpenMenuId(null);
+      if (target?.closest<HTMLElement>('[data-caption-menu]')?.dataset.captionMenu !== openMenuId) setOpenMenuId(null);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 && !event.getModifierState('AltGraph')
@@ -357,9 +363,10 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
         requestedBehavior: behavior, reducedMotion,
       });
       if (!planned) return;
-      autoScrollingUntil.current = performance.now() + (planned.behavior === 'smooth' ? 1200 : 180);
+      autoScrollingUntil.current = planned.behavior === 'smooth' ? performance.now() + 1200 : 0;
       container.scrollTo(planned);
-      if (distant) windowed.landed(id);
+      if (planned.behavior !== 'smooth') windowed.recordInstantScroll();
+      if (distant) windowed.landed(row);
       return;
     }
     const trackingTop = containerRect.top + Math.max(54, containerRect.height * 0.22);
@@ -368,9 +375,10 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     if (!forceCenter && insideTrackingBand) return;
     const top = container.scrollTop + rowRect.top - containerRect.top - container.clientHeight * 0.43 + rowRect.height / 2;
     const actualBehavior = reducedMotion && behavior === 'smooth' ? 'instant' : behavior;
-    autoScrollingUntil.current = performance.now() + (actualBehavior === 'smooth' ? 1200 : 180);
+    autoScrollingUntil.current = actualBehavior === 'smooth' ? performance.now() + 1200 : 0;
     container.scrollTo({ top: Math.max(0, top), behavior: actualBehavior });
-    if (distant) windowed.landed(id);
+    if (actualBehavior !== 'smooth') windowed.recordInstantScroll();
+    if (distant) windowed.landed(row);
   };
 
   useLayoutEffect(() => {
@@ -484,9 +492,13 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     }
   }, [captions, reviewMode, visible, selectedIds]);
 
-  const pauseFollowForBrowsing = () => {
+  const cancelAutoScroll = () => {
+    autoScrollingUntil.current = 0;
     pendingReveal.current = null;
     windowed.cancelLanding();
+  };
+  const pauseFollowForBrowsing = () => {
+    cancelAutoScroll();
     setFollowPlayback(false);
   };
   const preserveViewport = (beforeAnchorId: string | null, afterAnchorId: string | null, mutate: () => void) => {
@@ -693,10 +705,11 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
         const hiddenNeighbor = reviewMode && nextCaption && !reviewIncludes(nextCaption);
         const nextLocked = captions[index + 1]?.textLocked || captions[index + 1]?.timingLocked;
         const mergeHint = hiddenNeighbor ? t('editor.captions.showAllToMerge', { number: index + 2 }) : destructiveLocked && nextLocked ? t('editor.captions.unlockBoth') : destructiveLocked ? t('editor.captions.unlockThis') : nextLocked ? t('editor.captions.unlockNext') : '';
-        return <Fragment key={caption.id}>
+        const rowKey = windowed.index.rowKey(i);
+        return <Fragment key={rowKey}>
           {gap > 0 && <div role="presentation" aria-hidden="true" style={{ height: gap }}/>}
-          <div role="listitem" aria-posinset={i + 1} aria-setsize={visible.length}>
-          <CaptionRow timestampDrafts={timestampDrafts} caption={caption} index={index}
+          <div role="listitem" data-row-key={rowKey} aria-posinset={i + 1} aria-setsize={visible.length}>
+          <CaptionRow rowKey={rowKey} timestampDrafts={timestampDrafts} caption={caption} index={index}
           active={active === caption.id} selected={selected.has(caption.id)} reviewMode={reviewMode}
           lower={neighborLimits.get(caption.id)?.lower ?? 0} upper={neighborLimits.get(caption.id)?.upper ?? durationMs}
           wordNeedsReview={Boolean(highlightEnabled && selected.has(caption.id) && highlightAttention(caption) === 'needs-attention')}
@@ -746,13 +759,13 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
       onFocusCapture={(event) => {
         const row = event.target.closest<HTMLElement>('.caption-row');
         if (row === event.target && !isFocusPreservingCaptionViewport(row)) windowed.expectNativeReveal(row);
-        setFocusedRow(row?.dataset.captionId ?? null);
+        setFocusedRow(row?.parentElement?.dataset.rowKey ?? null);
       }}
       onBlurCapture={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setFocusedRow(null);
       }}
-      onPointerDownCapture={windowed.cancelLanding}
-      onKeyDownCapture={windowed.cancelLanding}
+      onPointerDownCapture={cancelAutoScroll}
+      onKeyDownCapture={cancelAutoScroll}
       onWheelCapture={pauseFollowForBrowsing}
       onTouchMove={pauseFollowForBrowsing}
       onScroll={() => { const corrected = windowed.onScroll(); snapshotReviewViewport(); if (!corrected && performance.now() > autoScrollingUntil.current) pauseFollowForBrowsing(); }}

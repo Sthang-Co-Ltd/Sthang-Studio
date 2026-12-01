@@ -567,8 +567,10 @@ Correct everywhere shows each matching caption's original text and exact propose
 replacement before Apply. Locked matches stay unchanged and are labeled; no-op
 and empty-text results are explicit. The preview and Apply use the same plan for
 literal, case-insensitive and regex modes and the chosen project/selection scope.
-Every match is reachable through bounded pages. **Go to caption** closes the
-preview and selects that match in the editor. Cancel changes no captions.
+Every match is reachable through bounded pages. **Go to caption** shows the
+caption number, closes the preview and selects that caption in the editor.
+Legacy matches that share an ID remain available for preview and replacement.
+Cancel changes no captions.
 Existing timing, locks, undo and save protections remain authoritative.
 
 1. **Evidence stays visible.** Audio/video remains playable during any decision about text, timing, or caption appearance.

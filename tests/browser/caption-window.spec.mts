@@ -105,6 +105,9 @@ test('an invalid timestamp survives eviction and Tab from a pinned field follows
   await page.keyboard.press('Tab');
   await expect(page.getByLabel('Caption 4 start time', { exact:true })).toBeFocused();
   await scrollToCaption(page, 450);
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByRole('button', {name:'More actions for caption 3', exact:true})).toBeFocused();
+  await scrollToCaption(page, 450);
   await page.getByLabel('Caption 450 text', {exact:true}).focus();
   await expect(invalid).toHaveCount(0);
   await scrollToCaption(page, 2);
@@ -112,4 +115,78 @@ test('an invalid timestamp survives eviction and Tab from a pinned field follows
   await expect(invalid).toHaveAttribute('aria-invalid', 'true');
   await invalid.press('Escape');
   await expect(invalid).not.toHaveAttribute('aria-invalid', 'true');
+});
+
+test('an evicted invalid time uses the current neighbor bounds when it returns', async ({ page }) => {
+  const state = await installFixture(page);
+  state.projects[0].captions = Array.from({ length: 100 }, (_, i) => ({
+    id: String(i), text: phrase, startMs: i * 1000, endMs: i * 1000 + 900, timingSource: 'manual',
+  }));
+  await openProject(page);
+  const start = page.getByLabel('Caption 2 start time', { exact: true });
+  await start.fill('0.850');
+  const end = page.getByLabel('Caption 1 end time', { exact: true });
+  await end.focus();
+  await expect(start).toHaveAttribute('aria-invalid', 'true');
+  await end.fill('0.800');
+  await end.press('Enter');
+  await scrollToCaption(page, 90);
+  await page.getByLabel('Caption 90 text', { exact: true }).focus();
+  await expect(start).toHaveCount(0);
+  await scrollToCaption(page, 2);
+  await expect(start).toHaveValue('0.850');
+  await expect(start).not.toHaveAttribute('aria-invalid', 'true');
+  expect(state.projects[0].captions[1].startMs).toBe(1000);
+  await start.press('Enter');
+  await expect(start).toHaveValue('00:00.850');
+});
+
+test('Find offers numbered jumps only for unambiguous matches and a quoted ID supports outside menu dismissal', async ({ page }) => {
+  const state = await installFixture(page);
+  const captions = state.projects[0].captions;
+  captions[0].id = captions[1].id = 'repeated';
+  captions[2].id = 'quoted"]';
+  for (const cue of captions) cue.text = phrase;
+  await openProject(page);
+  await page.keyboard.press('Control+f');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Find', { exact: true }).fill(phrase);
+  await expect(dialog.locator('.find-preview-row')).toHaveCount(3);
+  await expect(dialog.locator('.find-caption-jump')).toHaveCount(1);
+  await dialog.getByRole('button', { name: 'Go to caption 3', exact: true }).press('Enter');
+  const trigger = page.getByRole('button', { name: 'More actions for caption 3', exact: true });
+  await trigger.click();
+  await expect(page.getByRole('menu')).toBeVisible();
+  await page.getByLabel('Caption 3 text', { exact: true }).click();
+  await expect(page.getByRole('menu')).toBeHidden();
+});
+
+test('a scrollbar drag immediately after an upward playback jump owns the viewport', async ({ page }) => {
+  const state = await installFixture(page);
+  state.projects[0].transcript = null;
+  state.projects[0].captions = Array.from({ length: 5000 }, (_, i) => ({
+    id: String(i), text: phrase, approved: true, timingSource: 'manual',
+    startMs: i < 4999 ? 0 : 2000, endMs: i < 4999 ? 800 : 2800,
+  }));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openProject(page);
+  const follow = page.locator('.panel-tool[aria-pressed]');
+  const video = page.locator('video');
+  await video.evaluate((node: HTMLVideoElement) => { node.currentTime = 2.2; });
+  await expect(page.locator('.caption-row.active[data-caption-id="4999"]')).toBeInViewport();
+  // Intervene on the very first scroll event of the reverse jump, before
+  // Playwright actionability waits or ResizeObserver can hide the race.
+  await page.locator('.caption-list').evaluate((list: HTMLElement) => {
+    list.addEventListener('scroll', function drag() {
+      if (list.scrollTop > 1000) return;
+      list.removeEventListener('scroll', drag);
+      list.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      list.scrollTop = 5000;
+      list.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    });
+  });
+  await video.evaluate((node: HTMLVideoElement) => { node.currentTime = 0.4; });
+  await expect(follow).toHaveAttribute('aria-pressed', 'false');
+  await video.evaluate((node: HTMLVideoElement) => { node.currentTime = 2.2; });
+  await expect(page.locator('.caption-row.active[data-caption-id="4999"]')).not.toBeInViewport();
 });

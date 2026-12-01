@@ -4,7 +4,7 @@ export type MatchMode = 'literal' | 'case-insensitive' | 'regex';
 
 /** One plan supplies both the displayed proposal and the applied edit. */
 export function planReplacement(captions: CaptionSegment[], query: string, replacement: string, mode: MatchMode, targetIds: Set<string> | null = null) {
-  const entries: Array<{ caption: CaptionSegment; after: string; changed: boolean }> = [];
+  const entries: Array<{ caption: CaptionSegment; position: number; after: string; changed: boolean }> = [];
   let count = 0;
   let locked = 0;
   let changed = 0;
@@ -16,7 +16,7 @@ export function planReplacement(captions: CaptionSegment[], query: string, repla
   } catch {
     return { entries, count, locked, changed, error: 'Invalid regular expression. Check the Find pattern.', errorKey: 'find.invalidPattern' as const };
   }
-  for (const caption of captions) {
+  for (const [index, caption] of captions.entries()) {
     if (targetIds && !targetIds.has(caption.id)) continue;
     regex.lastIndex = 0;
     const hits = [...caption.text.matchAll(regex)].length;
@@ -27,7 +27,7 @@ export function planReplacement(captions: CaptionSegment[], query: string, repla
     const after = caption.textLocked ? caption.text : caption.text.replace(regex, replacement);
     const isChanged = after !== caption.text;
     if (isChanged) changed++;
-    entries.push({ caption, after, changed: isChanged });
+    entries.push({ caption, position: index + 1, after, changed: isChanged });
   }
   return { entries, count, locked, changed, error: '' };
 }

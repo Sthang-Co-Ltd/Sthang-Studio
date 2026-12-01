@@ -87,6 +87,19 @@ export function FindReplacePanel({ open, captions, selectedIds, initialSearch, o
     if (!open || scope !== 'selection') return null;
     return new Set(selectedIds);
   }, [open, scope, selectedIds]);
+  // Selection in the editor is ID-based. Legacy duplicate IDs still support
+  // Find/Replace by object identity, but cannot identify a single jump target.
+  const ambiguousIds = useMemo(() => {
+    const repeated = new Set<string>();
+    if (open) {
+      const seen = new Set<string>();
+      for (const { id } of captions) {
+        if (seen.has(id)) repeated.add(id);
+        seen.add(id);
+      }
+    }
+    return repeated;
+  }, [open, captions]);
   const preview = useMemo(() => {
     if (open && query && import.meta.env.DEV) {
       (window as unknown as { __STHANG_TEST_HOOKS__?: { onFindReplaceScan?: (captionCount: number) => void } }).__STHANG_TEST_HOOKS__?.onFindReplaceScan?.(captions.length);
@@ -172,7 +185,7 @@ export function FindReplacePanel({ open, captions, selectedIds, initialSearch, o
       <div className="find-summary" aria-live="polite">{tr(summaryKey, { matches: preview.count, captions: preview.entries.length, changed: preview.changed }, {})
         .map((part, index) => typeof part === 'string' ? (part && <span key={index}>{part}</span>) : part)}{preview.locked > 0 && <em>{t('find.lockedMatches', { count: preview.locked })}</em>}</div>
       <div ref={previewList} className="find-preview">
-        {visibleEntries.map(({ caption, after, changed, diff }, index) => <div key={caption.id} className="find-preview-row" tabIndex={-1} role="group" aria-label={t('find.captionPreview', { index: currentPage * 30 + index + 1, count: preview.entries.length })}>
+        {visibleEntries.map(({ caption, position, after, changed, diff }, index) => <div key={position} className="find-preview-row" tabIndex={-1} role="group" aria-label={t('find.captionPreview', { index: currentPage * 30 + index + 1, count: preview.entries.length })}>
           <time>{formatTimestamp(caption.startMs)}</time>
           <div className="find-preview-copy">
             <div><b>{t('find.before')}</b><p className="find-before">{diff.before.map((span, index) => span.changed
@@ -183,11 +196,11 @@ export function FindReplacePanel({ open, captions, selectedIds, initialSearch, o
                 ? <ins key={index} className="find-preview-added">{span.text}</ins> : span.text)}</p>
               {!after && <em className="find-preview-empty">{t('find.emptyCaption')}</em>}
             </div>
-            {onJump && <button type="button" className="find-caption-jump" onClick={() => {
+            {onJump && !ambiguousIds.has(caption.id) && <button type="button" className="find-caption-jump" onClick={() => {
               jumpTarget.current = caption.id;
               onJump(caption);
               close();
-            }}>{t('find.goToCaption')}</button>}
+            }}>{t('find.goToCaption', { position })}</button>}
           </div>
         </div>)}
         {!preview.entries.length && <div className="review-empty" id={preview.error ? patternErrorId : undefined} role={preview.error ? 'alert' : undefined}>{preview.errorKey ? t(preview.errorKey) : query ? t('find.noMatches') : t('find.queryHelp')}</div>}

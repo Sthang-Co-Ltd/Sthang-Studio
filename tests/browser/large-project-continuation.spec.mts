@@ -223,7 +223,9 @@ test('5,000 rows retain distant Find, menu and timing changes through failed sav
   await expect(findDialog).toBeVisible();
   await findDialog.getByLabel('Find', { exact: true }).fill('UNIQUE-5000');
   await expect(findDialog.locator('.find-summary')).toContainText(/^1\s*match in 1 caption\b/);
-  await findDialog.getByRole('button', { name: 'Go to caption' }).click();
+  const jump = findDialog.getByRole('button', { name: 'Go to caption 5000', exact: true });
+  await jump.focus();
+  await jump.press('Enter');
   await expect(findDialog).toBeHidden();
   const foundRow = page.locator('[data-caption-id="scale-4999"]');
   await expect(foundRow).toBeFocused();

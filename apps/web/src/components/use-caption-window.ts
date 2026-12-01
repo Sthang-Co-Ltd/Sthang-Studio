@@ -22,7 +22,7 @@ export function useCaptionWindow(
   const padding = useRef(0);
   const compensated = useRef<number | null>(null);
   const rounding = useRef(0);
-  const landing = useRef<{ id: string; top: number; offset: number } | null>(null);
+  const landing = useRef<{ key: string; top: number; offset: number } | null>(null);
   const nativeDestination = useRef<string | null>(null);
   const readViewport = useCallback(() => {
     const node = list.current;
@@ -58,14 +58,16 @@ export function useCaptionWindow(
       // On a far seek the destination was mounted among estimated gaps.
       // Refine against that cue when its newly visible neighbors report sizes.
       const jump = landing.current;
-      const destination = jump && jump.top === originalTop ? mounted.current.get(jump.id) : null;
+      const destination = jump && jump.top === originalTop ? mounted.current.get(jump.key) : null;
       const first = index.rowAt(originalTop - padding.current);
       let shift = 0, changed = false;
       for (const entry of entries) {
         if (entry.target === node) continue;
         const row = entry.target as HTMLElement;
-        const i = index.position(row.dataset.captionId);
-        if (i === undefined || mounted.current.get(row.dataset.captionId!) !== row) continue;
+        const key = row.parentElement?.dataset.rowKey;
+        if (key === undefined || mounted.current.get(key) !== row) continue;
+        const i = index.rowPosition(key);
+        if (i === undefined) continue;
         const height = entry.borderBoxSize[0]?.blockSize ?? row.getBoundingClientRect().height;
         const delta = index.measure(i, height);
         if (delta) {
@@ -99,19 +101,20 @@ export function useCaptionWindow(
     for (const row of mounted.current.values()) resize.observe(row, { box: 'border-box' });
     return () => { resize.disconnect(); observer.current = null; };
   }, [index, review, virtual, list, readViewport]);
-  const landed = (id: string) => {
-    const row = mounted.current.get(id), node = list.current;
-    if (!node || !row) return;
-    landing.current = { id, top: node.scrollTop, offset: row.getBoundingClientRect().top - node.getBoundingClientRect().top };
+  const landed = (row: HTMLElement) => {
+    const key = row.parentElement?.dataset.rowKey, node = list.current;
+    if (!node || !key) return;
+    landing.current = { key, top: node.scrollTop, offset: row.getBoundingClientRect().top - node.getBoundingClientRect().top };
     readViewport();
   };
   const onScroll = () => {
     // Modal return focus uses native scrollIntoView after focusing the row.
     // Capture its actual landing before replacing the old window with neighbors.
-    const id = nativeDestination.current;
+    const key = nativeDestination.current;
     nativeDestination.current = null;
-    const nativeLanding = id !== null && mounted.current.get(id) === document.activeElement;
-    if (nativeLanding) landed(id);
+    const row = key === null ? undefined : mounted.current.get(key);
+    const nativeLanding = !!row && row === document.activeElement;
+    if (nativeLanding) landed(row);
     else if (virtual) readViewport();
     const own = compensated.current !== null && compensated.current === list.current?.scrollTop;
     if (!own) rounding.current = 0;
@@ -133,8 +136,9 @@ export function useCaptionWindow(
     const node = list.current;
     if (!virtual || !node) return;
     const bounds = node.getBoundingClientRect(), target = row.getBoundingClientRect();
-    if (target.bottom <= bounds.top || target.top >= bounds.bottom) nativeDestination.current = row.dataset.captionId ?? null;
+    if (target.bottom <= bounds.top || target.top >= bounds.bottom) nativeDestination.current = row.parentElement?.dataset.rowKey ?? null;
   };
   const cancelLanding = () => { landing.current = null; nativeDestination.current = null; };
-  return { layout, observeRow, onScroll, index, virtual, landed, expectNativeReveal, cancelLanding };
+  const recordInstantScroll = () => { compensated.current = list.current?.scrollTop ?? null; };
+  return { layout, observeRow, onScroll, index, virtual, landed, expectNativeReveal, cancelLanding, recordInstantScroll };
 }
