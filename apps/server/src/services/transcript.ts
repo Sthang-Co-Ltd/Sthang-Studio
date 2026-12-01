@@ -2,11 +2,11 @@ import type { TimedToken, TimingDiagnostics } from '@kcs/shared';
 import { joinTokens } from './tokenizer.js';
 
 export function offsetTokens(tokens: TimedToken[], offsetMs: number, maxDurationMs: number) {
-  return tokens.map((token) => ({
-    ...token,
-    startMs: Math.max(0, Math.min(maxDurationMs, token.startMs + offsetMs)),
-    endMs: Math.max(35, Math.min(maxDurationMs, token.endMs + offsetMs)),
-  }));
+  return tokens.map((token) => {
+    const startMs = Math.max(0, Math.min(maxDurationMs, token.startMs + offsetMs));
+    const endMs = Math.max(startMs, Math.min(maxDurationMs, token.endMs + offsetMs));
+    return { ...token, startMs, endMs };
+  });
 }
 
 export function replaceTimedRange(
@@ -36,7 +36,7 @@ export function replaceTimedRange(
     const prev = merged[i - 1];
     const current = merged[i];
     if (current.startMs < prev.startMs) current.startMs = prev.startMs;
-    if (current.endMs <= current.startMs) current.endMs = current.startMs + 35;
+    if (current.endMs < current.startMs) current.endMs = current.startMs;
   }
   return { tokens: merged, inserted: selected };
 }

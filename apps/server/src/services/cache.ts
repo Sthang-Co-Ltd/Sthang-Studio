@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { CaptionProject } from '@kcs/shared';
 import { atomicJobWrite } from './job-persistence.js';
 import { config } from '../config.js';
-import { normalizeAudioFile, probeDurationMs, waveDurationMs } from './media.js';
+import { normalizeAudioFile, probeDefaultAudioOrdinal, probeDurationMs, waveDurationMs } from './media.js';
 import { invalidateWindowTimingAudio } from './local-timing.js';
 import { wordHighlightCandidateStore } from './word-highlight-candidate-store.js';
 import { wordHighlightPublicationReceipts } from './word-highlight-publication-receipts.js';
@@ -16,6 +16,7 @@ interface AudioCacheMeta {
   mediaFingerprint: string;
   durationMs: number;
   cachedAt: string;
+  audioOrdinal?: number;
 }
 
 interface StageCacheEnvelope<T> {
@@ -24,7 +25,15 @@ interface StageCacheEnvelope<T> {
   value: T;
 }
 
-type NormalizedAudioResult = Awaited<ReturnType<typeof ensureNormalizedAudioInternal>>;
+export interface NormalizedAudioResult {
+  dir: string;
+  outputPath: string;
+  durationMs: number;
+  fingerprint: string;
+  audioOrdinal?: number;
+  cacheHit: boolean;
+  cachedAt: string;
+}
 const normalizedAudioInFlight = new Map<string, { fingerprint: string; promise: Promise<NormalizedAudioResult> }>();
 
 export function mediaFingerprint(project: ProjectMedia) {
@@ -70,19 +79,45 @@ async function ensureNormalizedAudioInternal(project: ProjectMedia, options: { f
   }
 
   const sameMedia = meta?.mediaFingerprint === fingerprint;
+  let audioOrdinalMismatch = false;
   if (!options.force && sameMedia && meta && meta.durationMs > 0) {
     const verifiedDuration = await validatedWaveDuration(outputPath);
     if (verifiedDuration) {
-      if (Math.abs(verifiedDuration - meta.durationMs) > 250) {
-        meta.durationMs = verifiedDuration;
-        await fs.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+      let audioOrdinal = typeof meta.audioOrdinal === 'number' && Number.isInteger(meta.audioOrdinal) && meta.audioOrdinal >= 0
+        ? meta.audioOrdinal
+        : undefined;
+      let metaDirty = false;
+      if (audioOrdinal === undefined) {
+        const probed = await probeDefaultAudioOrdinal(path.join(config.uploadDir, project.media.filename)).catch(() => 0);
+        if (probed !== null && probed !== 0) {
+          audioOrdinalMismatch = true;
+          console.warn(`[audio cache] Legacy normalized WAV for project ${project.id} used track 0:a:0 instead of default track 0:a:${probed}; rebuilding it.`);
+        } else {
+          audioOrdinal = 0;
+          meta.audioOrdinal = 0;
+          metaDirty = true;
+        }
       }
-      return { dir, outputPath, durationMs: verifiedDuration, fingerprint, cacheHit: true, cachedAt: meta.cachedAt };
+      if (!audioOrdinalMismatch) {
+        if (Math.abs(verifiedDuration - meta.durationMs) > 250) {
+          meta.durationMs = verifiedDuration;
+          metaDirty = true;
+        }
+        if (metaDirty) {
+          await fs.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+        }
+        return { dir, outputPath, durationMs: verifiedDuration, fingerprint, audioOrdinal: audioOrdinal ?? 0, cacheHit: true, cachedAt: meta.cachedAt };
+      }
+    } else {
+      console.warn(`[audio cache] Invalid normalized WAV for project ${project.id}; rebuilding it.`);
     }
-    console.warn(`[audio cache] Invalid normalized WAV for project ${project.id}; rebuilding it.`);
   }
 
-  if (!sameMedia) {
+  if (!sameMedia || audioOrdinalMismatch) {
+    if (audioOrdinalMismatch) {
+      wordHighlightCandidateStore.invalidateProject(project.id);
+      await invalidateWindowTimingAudio(outputPath, project.id);
+    }
     await fs.rm(dir, { recursive: true, force: true });
   } else {
     await fs.mkdir(dir, { recursive: true });
@@ -99,12 +134,13 @@ async function ensureNormalizedAudioInternal(project: ProjectMedia, options: { f
     mediaFingerprint: fingerprint,
     durationMs: verifiedDuration,
     cachedAt: new Date().toISOString(),
+    audioOrdinal: normalized.audioOrdinal,
   };
   await fs.writeFile(metaPath, JSON.stringify(nextMeta, null, 2), 'utf8');
-  return { dir, outputPath, durationMs: verifiedDuration, fingerprint, cacheHit: false, cachedAt: nextMeta.cachedAt };
+  return { dir, outputPath, durationMs: verifiedDuration, fingerprint, audioOrdinal: normalized.audioOrdinal, cacheHit: false, cachedAt: nextMeta.cachedAt };
 }
 
-export async function ensureNormalizedAudio(project: ProjectMedia, options: { force?: boolean } = {}) {
+export async function ensureNormalizedAudio(project: ProjectMedia, options: { force?: boolean } = {}): Promise<NormalizedAudioResult> {
   const fingerprint = mediaFingerprint(project);
   const existing = normalizedAudioInFlight.get(project.id);
   if (existing) {

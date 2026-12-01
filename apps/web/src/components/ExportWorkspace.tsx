@@ -351,9 +351,13 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
   const layoutMessage = currentLayout?.error || (layoutState === 'stale' && layoutCheck?.result?.status === 'blocked'
       ? t('export.workspace.staleLayoutHelp') : undefined);
 
-  // Match the handoff serializer's persisted duration authority. The editor's
-  // actual playback-duration QA remains separate advisory evidence.
-  const fileDurationMs = project.transcript?.timing?.audioDurationMs;
+  // Match the handoff serializer's persisted duration authority, including
+  // full video timeline duration so valid outro captions are not falsely blocked.
+  const fileDurationMs = Math.max(
+    project.transcript?.timing?.audioDurationMs ?? 0,
+    source?.durationMs ?? 0,
+    'durationMs' in project.media && typeof project.media.durationMs === 'number' ? project.media.durationMs : 0,
+  ) || undefined;
   const captionIssues = useMemo(() => buildExportCaptionIssues({ captions: project.captions, reviewIssues, format: selectedFormat,
     appearance, durationMs: fileDurationMs }), [project.captions, reviewIssues, selectedFormat, appearance, fileDurationMs]);
   const invalidCaptionFiles = useMemo(() => buildExportCaptionIssues({ captions: project.captions, reviewIssues: [], format: 'srt',

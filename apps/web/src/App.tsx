@@ -2022,7 +2022,14 @@ export default function App() {
               const changes = response.applied;
               if (changes.length) {
                 applied = true;
-                if (intent === 'apply') setWordBatchUndo({ ticket, applied: changes });
+                if (intent === 'apply') {
+                  if ((response.publicationNumber ?? 1) > 1) {
+                    setWordBatchUndo(null);
+                    setNotice(t('notices.wordTiming.savedRestoreFromHistory'));
+                  } else {
+                    setWordBatchUndo({ ticket, applied: changes });
+                  }
+                }
               }
               publishWordBatchMutation(response.project, ticket, editRevision, changes,
                 changes.length ? wordHighlightBatchSaveBasis(basis, changes) : basis,

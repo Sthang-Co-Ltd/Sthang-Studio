@@ -12,10 +12,18 @@ export interface ExportEvidence {
 }
 
 /** Canonical content basis, shared by local server receipts and browser comparisons. */
-export function exportContentBasis(project: CaptionProject, format: ExportEvidenceFormat): string {
+export function exportContentBasis(project: CaptionProject, format: ExportEvidenceFormat, durationMs?: number): string {
   const hydrated = hydrateCaptionWordTimings(project);
   const appearance = normalizeCaptionAppearance(project.captionAppearance);
-  const input = { captions: hydrated.captions, appearance, durationMs: project.transcript?.timing?.audioDurationMs };
+  const audioMs = project.transcript?.timing?.audioDurationMs;
+  const mediaMs = 'durationMs' in project.media && typeof project.media.durationMs === 'number' ? project.media.durationMs : undefined;
+  const resolvedDurationMs = durationMs
+    ?? (Math.max(
+      typeof audioMs === 'number' && Number.isFinite(audioMs) ? audioMs : 0,
+      typeof mediaMs === 'number' && Number.isFinite(mediaMs) ? mediaMs : 0,
+      0,
+    ) || undefined);
+  const input = { captions: hydrated.captions, appearance, durationMs: resolvedDurationMs };
   let content: unknown;
   if (['srt', 'vtt', 'ttml', 'word-srt', 'word-vtt', 'data'].includes(format)) {
     content = serializeCaptionFile(input, format as Exclude<CaptionFileFormat, 'ass' | 'bundle'>).text;

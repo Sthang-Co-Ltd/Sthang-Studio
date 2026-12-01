@@ -18,7 +18,7 @@ import { config } from '../config.js';
 import { store } from './store.js';
 import { profileStore } from './profile-store.js';
 import { transcribeTextWithGemini, type GeminiTranscript, type GeminiTranscriptionGuidance } from './gemini.js';
-import { alignTimingLocally } from './local-timing.js';
+import { alignTimingLocally, canReuseLocalTimingResult, localTimingCacheSettings } from './local-timing.js';
 import { alignGeminiToTiming } from './alignment.js';
 import { makeAudioChunk, removeWorkingDir } from './media.js';
 import { ensureNormalizedAudio, readStageCache, stageSignature, writeStageCache } from './cache.js';
@@ -163,25 +163,25 @@ export async function transcribeProject(
 
   await progress('alignment', 52, 'Force-aligning exact words with local Khmer timing…');
   const timingSignature = stageSignature({
-    // v4 invalidates both the original derived word partitions and the early
-    // Phase 2 fuzzy-deduplicated direct KFA anchors. Acoustic emissions remain
-    // reusable; old normalized timing must not bypass the final cleanup rules.
-    version: 4,
+    // v5 binds the stage cache to the full local-timing settings (device,
+    // compute type, beam size, VAD, KFA/Whisper flags) and selected audio track.
+    version: 5,
     mediaFingerprint: normalized.fingerprint,
+    audioOrdinal: normalized.audioOrdinal ?? 0,
     alignmentText: gemini.alignmentText,
-    kfaEnabled: config.localKfaEnabled,
-    whisperFallbackEnabled: config.localWhisperFallbackEnabled,
-    whisperModel: config.localWhisperModel,
-    whisperLanguage: config.localWhisperLanguage,
+    timingSettings: localTimingCacheSettings(),
   });
-  const cachedTiming = force ? null : await readStageCache<TimingResult>(project.id, 'timing', timingSignature);
+  const rawCachedTiming = force ? null : await readStageCache<TimingResult>(project.id, 'timing', timingSignature);
+  const cachedTiming = rawCachedTiming && canReuseLocalTimingResult(rawCachedTiming.value) ? rawCachedTiming : null;
   const timing = cachedTiming?.value || await alignTimingLocally(normalized.outputPath, normalized.dir, gemini.alignmentText);
   if (cachedTiming) {
     await progress('alignment', 74, 'Resumed from saved local timing checkpoint.');
     project.pipelineCache.timingStageCachedAt = cachedTiming.createdAt;
-  } else {
+  } else if (canReuseLocalTimingResult(timing)) {
     const saved = await writeStageCache(project.id, 'timing', timingSignature, timing);
     project.pipelineCache.timingStageCachedAt = saved?.createdAt;
+  } else {
+    project.pipelineCache.timingStageCachedAt = undefined;
   }
 
   await progress('grouping', 82, 'Combining wording, timing and reviewed locks…');

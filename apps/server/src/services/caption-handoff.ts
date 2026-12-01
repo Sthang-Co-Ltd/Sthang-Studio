@@ -498,8 +498,8 @@ export function createCaptionHandoffService(dependencies: CaptionHandoffDependen
     const sourceMs = await sourceDurations.read(key, () => dependencies.mediaDuration(project)).catch(() => 0);
     return Number.isFinite(sourceMs) ? Math.max(recorded, sourceMs) : recorded;
   }
-  const withEvidence = async (project: CaptionProject, format: CaptionFileFormat, result: CaptionHandoffExportResult) => {
-    const recorded = await dependencies.withProjectWrite(project.id, async (current) => current ? recordExportEvidence(project, format) : false).catch(() => false);
+  const withEvidence = async (project: CaptionProject, format: CaptionFileFormat, result: CaptionHandoffExportResult, durationMs?: number) => {
+    const recorded = await dependencies.withProjectWrite(project.id, async (current) => current ? recordExportEvidence(project, format, durationMs) : false).catch(() => false);
     return recorded ? result : { ...result, warnings: [...result.warnings, 'The file is ready, but its export history could not be saved. Freshness will be unknown.'] };
   };
   const loadCurrent = async (projectId: string, media: ExpectedMedia, revision: string) => {
@@ -591,12 +591,12 @@ export function createCaptionHandoffService(dependencies: CaptionHandoffDependen
       if (request.format === 'bundle') {
         const result = await bundle(project, durationMs, signal);
         await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
-        return withEvidence(project, request.format, { ...result, contentType: contentTypes.bundle, filename: fixedFilenames.bundle, revision });
+        return withEvidence(project, request.format, { ...result, contentType: contentTypes.bundle, filename: fixedFilenames.bundle, revision }, durationMs);
       }
       if (request.format === 'ass') {
         const contents = assertTextPayload(await assDocument(project, dependencies, durationMs, signal), 'Styled ASS');
         await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
-        return withEvidence(project, request.format, { body: Buffer.from(contents, 'utf8'), contentType: contentTypes.ass, filename: fixedFilenames.ass, warnings: [], revision });
+        return withEvidence(project, request.format, { body: Buffer.from(contents, 'utf8'), contentType: contentTypes.ass, filename: fixedFilenames.ass, warnings: [], revision }, durationMs);
       }
       if (request.format === 'word-srt' || request.format === 'word-vtt') {
         const readiness = wordReadiness(project.captions);
@@ -604,7 +604,7 @@ export function createCaptionHandoffService(dependencies: CaptionHandoffDependen
       }
       const contents = serialize(project, request.format, durationMs);
       await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
-      return withEvidence(project, request.format, { body: Buffer.from(contents.text, 'utf8'), contentType: contents.mimeType, filename: fixedFilenames[request.format], warnings: contents.warnings, revision });
+      return withEvidence(project, request.format, { body: Buffer.from(contents.text, 'utf8'), contentType: contents.mimeType, filename: fixedFilenames[request.format], warnings: contents.warnings, revision }, durationMs);
     },
 
     async restorePreview(projectId: string, request: CaptionRestorePreviewRequest): Promise<CaptionRestorePreview> {
