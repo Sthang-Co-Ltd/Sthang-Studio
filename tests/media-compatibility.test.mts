@@ -50,6 +50,12 @@ function ffmpeg(args: string[]) {
 const signal = speechLike();
 const original = await wav('source.wav', signal);
 const captions = [{ startMs: 100, endMs: 1500 }, { startMs: 1800, endMs: 3900 }];
+function videoWithAudioFilter(name: string, filter: string, color = 'blue') {
+  const file = path.join(root, name);
+  ffmpeg(['-f', 'lavfi', '-i', `color=c=${color}:s=160x90:r=25:d=4`, '-i', original,
+    '-af', filter, '-c:v', 'libx264', '-threads', '1', '-c:a', 'pcm_s16le', file]);
+  return file;
+}
 async function rejectsAudio(file: string, expectedCode?: string) {
   await assert.rejects(verifyReplacementAudio(original, file, { captions, expectedDurationMs: 4000 }), (error: any) => {
     assert.ok(error instanceof MediaCompatibilityError);
@@ -177,6 +183,67 @@ test('original frame timestamp gaps are rejected before any resampling repair', 
   ffmpeg(['-f', 'lavfi', '-i', 'color=s=160x90:r=25:d=4', '-i', original, '-c:v', 'libx264', '-threads', '1', '-c:a', 'pcm_s16le', '-t', '4', normal]);
   ffmpeg(['-f', 'lavfi', '-i', 'color=s=160x90:r=25:d=4', '-i', original, '-af', "asetpts=PTS+if(between(T\\,1\\,2)\\,0.01/TB\\,0)", '-c:v', 'libx264', '-threads', '1', '-c:a', 'pcm_s16le', '-t', '4', gap]);
   await assert.rejects(verifyReplacementAudio(normal, gap), { code: 'MEDIA_TIMELINE_MISMATCH' });
+});
+
+test('a visual edit can keep captions when the original audio and its short gap are identical', async () => {
+  function withGap(name: string, color: string, start: number, gain = 1) {
+    return videoWithAudioFilter(name, `volume=${gain},asetpts='PTS+gte(T,${start})*0.066667/TB'`, color);
+  }
+  const old = withGap('shared-gap-old.mkv', 'blue', 1);
+  const visualEdit = withGap('shared-gap-visual-edit.mkv', 'red', 1);
+  const movedGap = withGap('shared-gap-moved.mkv', 'red', 2);
+  const changedAudio = withGap('shared-gap-changed-audio.mkv', 'red', 1, 1.01);
+  const changedMix = withGap('shared-gap-changed-mix.mkv', 'red', 1, 0.5);
+  const options = { captions, expectedDurationMs: 4000 };
+  const verified = await verifyReplacementAudio(old, visualEdit, options);
+  assert.equal(verified.audioMatches, true);
+  assert.equal(verified.audioDurationMs, 4000);
+  assert.ok(verified.durationMs - verified.audioDurationMs > 40);
+  for (const unsafe of [movedGap, changedAudio, changedMix]) {
+    for (const allowAudioChanges of [false, true]) {
+      await assert.rejects(verifyReplacementAudio(old, unsafe, { ...options, allowAudioChanges }),
+        { code: 'MEDIA_TIMELINE_MISMATCH', audioChangeEvidence: undefined });
+    }
+  }
+  for (const expectedDurationMs of [3999, 4001]) {
+    assert.equal((await verifyReplacementAudio(old, visualEdit, { captions, expectedDurationMs })).audioDurationMs, 4000);
+  }
+  for (const expectedDurationMs of [undefined, verified.durationMs, 3975]) {
+    await assert.rejects(verifyReplacementAudio(old, visualEdit, { captions, expectedDurationMs }), { code: 'MEDIA_TIMELINE_MISMATCH' });
+  }
+});
+
+test('a shared 100 ms gap retains the audio start offset in the saved normalized duration', async () => {
+  const filter = "asetnsamples=n=960:p=0,asetpts='PTS+(30+100*gte(T,1))/(1000*TB)'";
+  const old = videoWithAudioFilter('late-audio.mkv', filter);
+  const edit = videoWithAudioFilter('late-audio-edit.mkv', filter, 'red');
+  const { normalizeAudioFile } = await import('../apps/server/src/services/media.js');
+  const { durationMs: savedMs } = await normalizeAudioFile(old, path.join(root, 'late-normalized.wav'));
+  assert.equal(savedMs, 4030);
+  for (const expectedDurationMs of [savedMs, savedMs - 1, savedMs + 1]) {
+    const evidence = await verifyReplacementAudio(old, edit, { captions, expectedDurationMs });
+    assert.equal(evidence.durationMs, 4130);
+    assert.equal(evidence.audioDurationMs, savedMs);
+    assert.equal(evidence.audioMatches, true);
+  }
+  for (const expectedDurationMs of [4000, savedMs - 2, savedMs + 2]) {
+    await assert.rejects(verifyReplacementAudio(old, edit, { captions, expectedDurationMs, allowAudioChanges: true }),
+      { code: 'MEDIA_TIMELINE_MISMATCH', audioChangeEvidence: undefined });
+  }
+});
+
+test('identical PCM and frames cannot excuse excessive, repeated, backward or drifting timestamps', async () => {
+  for (const [name, offsetMs] of [
+    ['over-limit', '101*gte(T,1)'],
+    ['two-gaps', '40*gte(T,1)+25*gte(T,2)'],
+    ['backward', '66*gte(T,1)-10*gte(T,2)'],
+    // The first 40 frames drift 1 ms at a time and recover before the real gap.
+    ['drift', '66*gte(T,1)+max(0,20-abs(N/960-20))'],
+  ]) {
+    const file = videoWithAudioFilter(`shared-${name}.mkv`, `asetnsamples=n=960:p=0,asetpts='PTS+(${offsetMs})/(1000*TB)'`);
+    await assert.rejects(verifyReplacementAudio(file, file, { captions, expectedDurationMs: 4000, allowAudioChanges: true }),
+      { code: 'MEDIA_TIMELINE_MISMATCH', audioChangeEvidence: undefined }, name);
+  }
 });
 
 test('matching short audio under a longer video is not treated as a full timeline match', async () => {

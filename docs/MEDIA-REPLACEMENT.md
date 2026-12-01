@@ -112,6 +112,16 @@ windows at 48 kHz must meet a 6% residual ceiling and correlation of at least
 not prove that every audio sample is identical. Tiny sub-threshold edits can be
 indistinguishable from that noise.
 
+On this development branch, a visual edit can retain a single pre-existing
+forward audio gap of up to 100 ms. Both files must have identical 48 kHz
+comparison PCM and identical decoded frame timestamps, sample rates and sample
+counts. After accounting for the gap, each frame must stay within 2 ms of its
+position on the sample clock. The audio presentation endpoint must match each
+file's media duration within 40 ms. The saved project audio duration must agree
+within 1 ms with both the comparison PCM length and the duration calculated from
+the source samples, including any leading audio offset. These checks also apply
+when the creator accepts audio changes.
+
 Detailed thresholds are defined alongside `full-timeline-pcm-v1` in
 `apps/server/src/services/media-compatibility.ts` and exercised with generated
 media in `tests/media-compatibility.test.mts`. Keep acceptance claims tied to those

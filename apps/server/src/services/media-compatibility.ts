@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { config } from '../config.js';
 
 /**
@@ -51,6 +52,8 @@ const MAX_CONCURRENT = 2;
 const DURATION_TOLERANCE_MS = 40;
 const ORIGIN_TOLERANCE_MS = 2;
 const PADDING_TOLERANCE_MS = 32;
+const MAX_SHARED_AUDIO_GAP_MS = 100;
+const SAVED_AUDIO_ROUNDING_MS = 1;
 const QUIET_RMS = 0.001; // -60 dBFS; quiet differences cannot be normalized away.
 const INFORMATIVE_RMS = 0.004;
 const INPUT_FORMATS = 'mov,matroska,webm,avi,mpeg,mpegts,flv,ogg,asf,wav,mp3,flac,aac';
@@ -210,10 +213,11 @@ function validateTimeline(previous: Probe, replacement: Probe, options: MediaCom
     && Math.abs(previous.videoDurationMs - replacement.videoDurationMs) > DURATION_TOLERANCE_MS) {
     throw timeline('The replacement video timeline length has changed. Use a full caption reset for this file.');
   }
-  if (options.expectedDurationMs !== undefined
-    && (!Number.isFinite(options.expectedDurationMs) || options.expectedDurationMs <= 0
-      || Math.abs(previous.durationMs - options.expectedDurationMs) > DURATION_TOLERANCE_MS)) {
-    throw timeline('The saved project duration does not match its source. The reviewed timeline cannot be verified safely.');
+  if (options.expectedDurationMs !== undefined) {
+    // Even one admissible gap cannot explain a larger discrepancy. Reject it
+    // before starting two full decodes; the exact clock is checked afterwards.
+    const maxDifferenceMs = DURATION_TOLERANCE_MS + MAX_SHARED_AUDIO_GAP_MS + ORIGIN_TOLERANCE_MS + SAVED_AUDIO_ROUNDING_MS;
+    checkSavedDuration(options.expectedDurationMs, previous.durationMs, maxDifferenceMs);
   }
   const end = Math.min(previous.durationMs, replacement.durationMs);
   for (const caption of options.captions ?? []) {
@@ -222,6 +226,16 @@ function validateTimeline(previous: Probe, replacement: Probe, options: MediaCom
       throw timeline('A reviewed caption falls outside the verified media timeline. The current media has not been replaced.');
     }
   }
+}
+
+function checkSavedDuration(savedMs: number | undefined, measuredMs: number, toleranceMs: number) {
+  if (savedMs === undefined || !Number.isFinite(savedMs) || savedMs <= 0 || Math.abs(measuredMs - savedMs) > toleranceMs) {
+    throw timeline('The saved project duration does not match its source. The reviewed timeline cannot be verified safely.');
+  }
+}
+
+function audioClockMismatch() {
+  return timeline('The audio contains a timestamp gap or discontinuity. Its reviewed timeline cannot be verified safely.');
 }
 
 async function* windows(chunks: AsyncIterable<Buffer>, bytesPerWindow: number) {
@@ -284,26 +298,53 @@ function quietPadding(bytes: Buffer) {
   return !bytes.length || Math.sqrt(energy / (bytes.length / 2)) <= QUIET_RMS;
 }
 
-/** Check original decoded frame PTS before resampling can conceal a gap. */
+/** Record the original decoded frame clock before resampling can conceal a gap. */
 function frameClock(info: Probe) {
-  let frames = 0;
-  let expectedMs = info.audioStartMs;
+  const signature = createHash('sha256');
+  let expectedPts = info.audioStartMs * SAMPLE_RATE / 1000;
+  let gapMs = 0;
+  let drifted = false;
+  let rateStartMs = 0;
+  let sampleRate = 0;
+  let samplesAtRate = 0;
+  // Count integer samples between rate changes so whole-ms rounding boundaries
+  // do not depend on how the decoder splits samples into frames.
+  const sampleEndMs = () => rateStartMs + samplesAtRate * 1000 / sampleRate;
   return {
     inspect(line: string) {
       if (!line.includes('Parsed_ashowinfo_')) return;
       const match = /pts:(-?\d+) pts_time:.*?rate:(\d+) nb_samples:(\d+)/.exec(line);
       if (!match) throw unverifiable('The source audio timestamps could not be verified.');
-      const milliseconds = Number(match[1]) * 1000 / SAMPLE_RATE;
+      const pts = Number(match[1]);
+      const milliseconds = pts * 1000 / SAMPLE_RATE;
       const rate = Number(match[2]);
       const samples = Number(match[3]);
-      if (!Number.isFinite(milliseconds) || rate < 8000 || rate > 192000 || samples <= 0
-        || Math.abs(milliseconds - expectedMs) > ORIGIN_TOLERANCE_MS) {
-        throw timeline('The audio contains a timestamp gap or discontinuity. Its reviewed timeline cannot be verified safely.');
+      if (!Number.isSafeInteger(pts) || rate < 8000 || rate > 192000 || !Number.isSafeInteger(samples) || samples <= 0) {
+        throw audioClockMismatch();
       }
-      expectedMs = milliseconds + samples * 1000 / rate;
-      frames++;
+      const differenceMs = (pts - expectedPts) * 1000 / SAMPLE_RATE;
+      if (Math.abs(differenceMs) > ORIGIN_TOLERANCE_MS) {
+        if (!sampleRate || gapMs || differenceMs < 0 || differenceMs > MAX_SHARED_AUDIO_GAP_MS) throw audioClockMismatch();
+        gapMs = differenceMs;
+      }
+      if (rate !== sampleRate) {
+        // first_pts=0 includes a leading audio offset in Studio's normalized PCM.
+        rateStartMs = sampleRate ? sampleEndMs() : milliseconds;
+        sampleRate = rate;
+        samplesAtRate = 0;
+      }
+      // Individually tolerable timestamp steps can accumulate and even cancel
+      // again. A shared gap must be the only jump on the sample clock.
+      drifted ||= Math.abs(milliseconds - (sampleEndMs() + gapMs)) > ORIGIN_TOLERANCE_MS;
+      samplesAtRate += samples;
+      expectedPts = pts + samples * SAMPLE_RATE / rate;
+      signature.update(`${pts}:${rate}:${samples}\n`);
     },
-    finish() { if (!frames) throw unverifiable('The source audio timestamps could not be verified.'); },
+    finish() {
+      if (!sampleRate) throw unverifiable('The source audio timestamps could not be verified.');
+      if (gapMs && drifted) throw audioClockMismatch();
+      return { hasGap: gapMs > 0, signature: signature.digest('hex'), endMs: expectedPts * 1000 / SAMPLE_RATE, sampleEndMs: sampleEndMs() };
+    },
   };
 }
 
@@ -338,6 +379,7 @@ export async function verifyReplacementAudio(currentPath: string, replacementPat
     const newWindows = windows(newProcess.output, WINDOW_SAMPLES * channels * 2);
     let oldSamples = 0; let newSamples = 0; let comparedSamples = 0;
     let informativeSamples = 0; let checkedWindows = 0; let paddingSamples = 0; let audioMatches = true;
+    let pcmIdentical = true;
     try {
       for (;;) {
         const [a, b] = await Promise.all([oldWindows.next(), newWindows.next()]);
@@ -346,6 +388,7 @@ export async function verifyReplacementAudio(currentPath: string, replacementPat
         const right = b.done ? Buffer.alloc(0) : b.value;
         oldSamples += left.length / (2 * channels);
         newSamples += right.length / (2 * channels);
+        pcmIdentical &&= left.equals(right);
         const commonLength = Math.min(left.length, right.length);
         if (commonLength) {
           const checked = compareWindow(left.subarray(0, commonLength), right.subarray(0, commonLength), channels);
@@ -364,14 +407,27 @@ export async function verifyReplacementAudio(currentPath: string, replacementPat
         }
       }
       await Promise.all([oldProcess.completion, newProcess.completion]);
-      oldClock.finish(); newClock.finish();
-      for (const [info, samples] of [[previous, oldSamples], [replacement, newSamples]] as const) {
+      const previousClock = oldClock.finish();
+      const replacementClock = newClock.finish();
+      const sharedGap = previousClock.hasGap || replacementClock.hasGap;
+      if (sharedGap) {
+        // A visual export can carry a small gap already present in the reviewed
+        // source. Require exact decoded audio and clocks, including the gap itself.
+        // The audio-change confirmation must never override this requirement.
+        if (!pcmIdentical || previousClock.signature !== replacementClock.signature) throw audioClockMismatch();
+        checkSavedDuration(options.expectedDurationMs, oldSamples * 1000 / SAMPLE_RATE, SAVED_AUDIO_ROUNDING_MS);
+        checkSavedDuration(options.expectedDurationMs, previousClock.sampleEndMs, SAVED_AUDIO_ROUNDING_MS);
+      } else if (options.expectedDurationMs !== undefined) {
+        checkSavedDuration(options.expectedDurationMs, previous.durationMs, DURATION_TOLERANCE_MS);
+      }
+      for (const [info, samples, clock] of [[previous, oldSamples, previousClock], [replacement, newSamples, replacementClock]] as const) {
         const decodedDuration = samples * 1000 / SAMPLE_RATE;
-        // A container claiming a long video over a shorter audio track is not a
-        // complete-timeline match. Do not pad or truncate to make it appear one.
-        if (Math.abs(decodedDuration - info.durationMs) > DURATION_TOLERANCE_MS
+        // Match each media endpoint. For an identical gap, use the verified
+        // presentation endpoint while the saved timing uses decoded samples.
+        const timelineEnd = sharedGap ? clock.endMs : decodedDuration;
+        if (Math.abs(timelineEnd - info.durationMs) > DURATION_TOLERANCE_MS
           || (info.audioDurationMs !== undefined
-            && Math.abs(decodedDuration - (info.audioDurationMs + info.audioStartMs)) > DURATION_TOLERANCE_MS)) {
+            && Math.abs(timelineEnd - (info.audioDurationMs + info.audioStartMs)) > DURATION_TOLERANCE_MS)) {
           throw unverifiable('The full audio timeline could not be verified. Keep the current media or use a full caption reset.');
         }
       }
