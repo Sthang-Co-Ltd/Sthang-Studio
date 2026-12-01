@@ -50,6 +50,15 @@ function deferred() {
   return { promise, resolve };
 }
 
+test('a saved caption that collapses on the ASS clock is rejected before queuing', async () => {
+  const saved = await project('collapsed-cue');
+  await store.upsert({ ...saved, captions: [{ ...saved.captions[0], startMs: 100, endMs: 103 }] });
+  const response = await post(saved.id, settings('recommended'), saved.media);
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /Caption 1 collapses on the 10 ms ASS timing grid/);
+  assert.equal((await jobStore.list(saved.id)).length, 0);
+});
+
 function settings(quality: VideoExportSettings['quality']): VideoExportSettings {
   return { resolution: 'source', frameRate: 'source', quality, codec: 'h264', encoder: 'auto' };
 }

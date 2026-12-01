@@ -123,6 +123,28 @@ test('font inspection accepts shaped Khmer faces and identifies family/weight', 
   assert.deepEqual(latinOnly, []);
 });
 
+test('a locked superseded font warns on replacement and a retry selects the requested bytes', async (t) => {
+  const family = 'Locked Replacement Fixture Khmer';
+  const first = syntheticFont({ family });
+  const second = Buffer.concat([first, Buffer.from([1])]);
+  const add = (buffer: Buffer) => fontLibrary.importCaptionFonts([{ originalName: 'replacement.ttf', buffer }]);
+  await add(first);
+  const selected = async () => (await fontLibrary.discoverCaptionFonts()).find((font) => font.name === family)!;
+  const oldPath = (await selected()).regularPath;
+  const unlink = fs.unlink;
+  const lock = t.mock.method(fs, 'unlink', async (file: Parameters<typeof unlink>[0]) => {
+    if (file === oldPath) throw Object.assign(new Error('Fixture lock'), { code: 'EPERM' });
+    return unlink(file);
+  });
+  const result = await add(second);
+  assert.deepEqual(result.imported, []);
+  assert.match(result.warnings.join(' '), /previous font.*import it again/i);
+  lock.mock.restore();
+  assert.deepEqual((await add(second)).imported, [family]);
+  assert.deepEqual(await fs.readFile((await selected()).regularPath), second);
+  await fontLibrary.removeImportedCaptionFont((await selected()).id!);
+});
+
 test('user font import is local, groups regular/bold, and removes only Studio copies', async () => {
   const family = 'Studio Import Fixture Khmer';
   const result = await fontLibrary.importCaptionFonts([

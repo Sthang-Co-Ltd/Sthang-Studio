@@ -46,6 +46,8 @@ export class MediaReplacementError extends Error {
   }
 }
 const MAX_RECOVERIES = 5;
+const PREPARING_GRACE_MS = 24 * 60 * 60 * 1000;
+const activeCaptures = new Set<string>();
 const CONFIRMATION_LIFETIME_MS = 10 * 60 * 1000;
 // Restart invalidates pending confirmations; accepted provenance lives in the project.
 const confirmationSecret = crypto.randomBytes(32);
@@ -162,10 +164,22 @@ async function readSnapshot(projectId: string, id: string, strict = false) {
   return snapshot;
 }
 async function snapshots(projectId: string, strict = false) {
-  const names = await fs.readdir(recoveryRoot(projectId)).catch((error: NodeJS.ErrnoException) => {
+  const root = recoveryRoot(projectId);
+  const names = await fs.readdir(root).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [] as string[];
     throw error;
   });
+  const stages = names.filter((name) => /^[A-Za-z0-9_-]{18}\.preparing$/.test(name));
+  if (stages.length && (await fs.lstat(root).catch(() => null))?.isDirectory()
+    && (await fs.lstat(path.dirname(root)).catch(() => null))?.isDirectory()) {
+    for (const name of stages) {
+      const stage = path.join(root, name);
+      const stat = await fs.lstat(stage).catch(() => null);
+      if (stat?.isDirectory() && !activeCaptures.has(stage) && Date.now() - stat.mtimeMs > PREPARING_GRACE_MS) {
+        await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }
   const values = await Promise.all(names.filter((name) => /^[A-Za-z0-9_-]{1,100}$/.test(name)).map((id) => readSnapshot(projectId, id, strict)));
   return values.filter((value): value is RecoverySnapshot => Boolean(value)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
@@ -184,6 +198,7 @@ export function createMediaReplacementService(overrides: Partial<MediaReplacemen
     const temporary = `${directory}.preparing`;
     const currentSource = sourcePath(project.media.filename);
     const stat = await regularFile(currentSource, project.media.size);
+    activeCaptures.add(temporary);
     try {
       await fs.mkdir(temporary, { recursive: true });
       const beforeHash = await hashFile(currentSource, signal);
@@ -212,6 +227,8 @@ export function createMediaReplacementService(overrides: Partial<MediaReplacemen
       await fs.rm(temporary, { recursive: true, force: true }).catch(() => {});
       await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
       throw error;
+    } finally {
+      activeCaptures.delete(temporary);
     }
   }
 

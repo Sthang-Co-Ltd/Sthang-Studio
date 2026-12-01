@@ -3,7 +3,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
 import {
-  captionRenderTime,
   createCaptionData,
   hydrateCaptionWordTimings,
   isVideoProject,
@@ -26,8 +25,9 @@ import { config } from '../config.js';
 import { historyStore } from './history-store.js';
 import { jobStore } from './job-store.js';
 import { runCommand } from './media.js';
+import { createPrerequisiteCache } from './prerequisite-cache.js';
 import { store } from './store.js';
-import { probeVideoExportCapabilities } from './video-export.js';
+import { probeVideoExportCapabilities, validateStyledCaptionTiming } from './video-export.js';
 import { recordExportEvidence } from './export-evidence.js';
 
 export type CaptionHandoffFormat = CaptionFileFormat;
@@ -150,16 +150,16 @@ function sha256(value: unknown) {
   return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-function portableSnapshot(project: CaptionProject) {
-  return createCaptionData(interchangeInput(hydrateCaptionWordTimings(project)));
+function portableSnapshot(project: CaptionProject, durationMs?: number) {
+  return createCaptionData(interchangeInput(hydrateCaptionWordTimings(project), durationMs));
 }
 
 export function captionHandoffCaptionDigest(captions: CaptionSegment[]) {
   return sha256(createCaptionData({ captions }).captions);
 }
 
-export function captionHandoffRevision(project: CaptionProject) {
-  const snapshot = portableSnapshot(project);
+export function captionHandoffRevision(project: CaptionProject, durationMs = recordedDurationMs(project)) {
+  const snapshot = portableSnapshot(project, durationMs);
   return sha256({
     version: 1,
     media: {
@@ -182,11 +182,12 @@ function mediaMatches(project: CaptionProject, expected: ExpectedMedia) {
   return project.media.filename === expected.filename && project.media.size === expected.size;
 }
 
-function projectDurationMs(project: CaptionProject) {
-  const transcriptDuration = project.transcript?.timing?.audioDurationMs;
-  return typeof transcriptDuration === 'number' && Number.isFinite(transcriptDuration) && transcriptDuration > 0
-    ? transcriptDuration
-    : undefined;
+function recordedDurationMs(project: CaptionProject) {
+  const audioMs = project.transcript?.timing?.audioDurationMs;
+  // A verified replacement can already carry its full media duration.
+  const mediaMs = 'durationMs' in project.media ? project.media.durationMs : undefined;
+  return Math.max(typeof audioMs === 'number' && Number.isFinite(audioMs) ? audioMs : 0,
+    typeof mediaMs === 'number' && Number.isFinite(mediaMs) ? mediaMs : 0, 0) || undefined;
 }
 
 function wordReadiness(captions: CaptionSegment[]) {
@@ -198,17 +199,17 @@ function wordReadiness(captions: CaptionSegment[]) {
   };
 }
 
-function summaryForProject(project: CaptionProject): CaptionHandoffSummary {
+function summaryForProject(project: CaptionProject, durationMs?: number): CaptionHandoffSummary {
   const readiness = wordReadiness(project.captions);
-  const snapshot = portableSnapshot(project);
+  const snapshot = portableSnapshot(project, durationMs);
   return {
-    revision: captionHandoffRevision(project),
+    revision: captionHandoffRevision(project, durationMs),
     captionDigest: sha256(snapshot.captions),
     snapshot,
     captionCount: project.captions.length,
     readyWordCaptionCount: readiness.readyWordCaptionCount,
     unresolvedCaptionIds: readiness.unresolvedCaptionIds,
-    ...(projectDurationMs(project) ? { durationMs: projectDurationMs(project) } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
     media: expectedMedia(project),
     formats: {
       plain: ['srt', 'vtt', 'ttml', 'data'],
@@ -219,10 +220,10 @@ function summaryForProject(project: CaptionProject): CaptionHandoffSummary {
   };
 }
 
-function requireCurrentSnapshot(project: CaptionProject, expected: ExpectedMedia, revision: string) {
+function requireCurrentSnapshot(project: CaptionProject, expected: ExpectedMedia, revision: string, durationMs?: number) {
   let currentRevision: string;
   try {
-    currentRevision = captionHandoffRevision(project);
+    currentRevision = captionHandoffRevision(project, durationMs);
   } catch {
     throw new CaptionHandoffError('The saved captions are invalid or changed. Refresh the handoff summary before exporting.', 409);
   }
@@ -231,11 +232,11 @@ function requireCurrentSnapshot(project: CaptionProject, expected: ExpectedMedia
   }
 }
 
-function interchangeInput(project: CaptionProject): CaptionInterchangeInput {
+function interchangeInput(project: CaptionProject, durationMs?: number): CaptionInterchangeInput {
   return {
     captions: structuredClone(project.captions),
     appearance: normalizeCaptionAppearance(project.captionAppearance),
-    ...(projectDurationMs(project) ? { durationMs: projectDurationMs(project) } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
   };
 }
 
@@ -245,19 +246,12 @@ function assertTextPayload(value: string, label: string) {
   return value;
 }
 
-async function assDocument(project: CaptionProject, dependencies: CaptionHandoffDependencies, signal?: AbortSignal) {
+async function assDocument(project: CaptionProject, dependencies: CaptionHandoffDependencies, durationMs?: number, signal?: AbortSignal) {
   if (!isVideoProject(project)) throw new CaptionHandoffError('Styled ASS export requires a video source with readable frame geometry.', 400);
-  let snapshot: CaptionDataDocument;
   try {
-    snapshot = portableSnapshot(project);
+    validateStyledCaptionTiming(portableSnapshot(project, durationMs).captions);
   } catch (error) {
     throw new CaptionHandoffError(error instanceof Error ? error.message : 'Saved captions are invalid for styled ASS export.', 400);
-  }
-  for (let index = 0; index < snapshot.captions.length; index += 1) {
-    const cue = snapshot.captions[index];
-    if (captionRenderTime(cue.endMs) <= captionRenderTime(cue.startMs)) {
-      throw new CaptionHandoffError(`Caption ${index + 1} collapses on the 10 ms ASS timing grid. Adjust its timing before styled export.`, 400);
-    }
   }
   const geometry = await dependencies.geometry(project).catch(() => null);
   if (!geometry?.width || !geometry.height) throw new CaptionHandoffError('Styled ASS export could not read this video frame geometry.', 400);
@@ -468,7 +462,7 @@ function changeCounts(current: CaptionSegment[], imported: CaptionDataCue[]) {
   return { added, removed, changed };
 }
 
-function restorePreview(project: CaptionProject, parsed: CaptionDataDocument, options: { orderNormalized: boolean; mediaDurationMs: number }) {
+function restorePreview(project: CaptionProject, parsed: CaptionDataDocument, options: { orderNormalized: boolean; mediaDurationMs: number; revision: string }) {
   assertNoExistingLocks(project.captions);
   const materialized = materializeCaptionData(parsed);
   const readiness = wordReadiness(materialized);
@@ -480,7 +474,7 @@ function restorePreview(project: CaptionProject, parsed: CaptionDataDocument, op
   if (parsed.appearance) warnings.push('Saved caption appearance is included in the portable data but will not be restored by this captions-only import.');
   warnings.push('Imported captions will be marked unapproved so you can review them before final export.');
   return {
-    revision: captionHandoffRevision(project),
+    revision: options.revision,
     candidateDigest: candidateDigest(parsed),
     candidate: parsed,
     captionCount: parsed.captions.length,
@@ -494,6 +488,16 @@ function restorePreview(project: CaptionProject, parsed: CaptionDataDocument, op
 }
 
 export function createCaptionHandoffService(dependencies: CaptionHandoffDependencies) {
+  const sourceDurations = createPrerequisiteCache<string, number>({ maxEntries: 32, ttlMs: 30_000 });
+  async function projectDurationMs(project: CaptionProject) {
+    const recorded = recordedDurationMs(project);
+    // Preserve duration-less portable documents. When there is a recorded
+    // bound, include the full video timeline even if only speech was timed.
+    if (recorded === undefined || !isVideoProject(project)) return recorded;
+    const key = JSON.stringify([project.id, project.media.filename, project.media.size]);
+    const sourceMs = await sourceDurations.read(key, () => dependencies.mediaDuration(project)).catch(() => 0);
+    return Number.isFinite(sourceMs) ? Math.max(recorded, sourceMs) : recorded;
+  }
   const withEvidence = async (project: CaptionProject, format: CaptionFileFormat, result: CaptionHandoffExportResult) => {
     const recorded = await dependencies.withProjectWrite(project.id, async (current) => current ? recordExportEvidence(project, format) : false).catch(() => false);
     return recorded ? result : { ...result, warnings: [...result.warnings, 'The file is ready, but its export history could not be saved. Freshness will be unknown.'] };
@@ -501,13 +505,14 @@ export function createCaptionHandoffService(dependencies: CaptionHandoffDependen
   const loadCurrent = async (projectId: string, media: ExpectedMedia, revision: string) => {
     const project = await dependencies.getProject(projectId);
     if (!project) throw new CaptionHandoffError('Project not found.', 404);
-    requireCurrentSnapshot(project, media, revision);
-    return hydrateCaptionWordTimings(project);
+    const durationMs = await projectDurationMs(project);
+    requireCurrentSnapshot(project, media, revision, durationMs);
+    return { project: hydrateCaptionWordTimings(project), durationMs };
   };
 
-  const serialize = (project: CaptionProject, format: SharedCaptionFileFormat) => {
+  const serialize = (project: CaptionProject, format: SharedCaptionFileFormat, durationMs?: number) => {
     try {
-      const serialized = serializeCaptionFile(interchangeInput(project), format);
+      const serialized = serializeCaptionFile(interchangeInput(project, durationMs), format);
       return {
         ...serialized,
         text: assertTextPayload(serialized.text, fixedFilenames[format]),
@@ -519,11 +524,11 @@ export function createCaptionHandoffService(dependencies: CaptionHandoffDependen
     }
   };
 
-  const bundle = async (project: CaptionProject, signal?: AbortSignal) => {
-    const srt = serialize(project, 'srt');
-    const vtt = serialize(project, 'vtt');
-    const ttml = serialize(project, 'ttml');
-    const data = serialize(project, 'data');
+  const bundle = async (project: CaptionProject, durationMs?: number, signal?: AbortSignal) => {
+    const srt = serialize(project, 'srt', durationMs);
+    const vtt = serialize(project, 'vtt', durationMs);
+    const ttml = serialize(project, 'ttml', durationMs);
+    const data = serialize(project, 'data', durationMs);
     const entries: Array<{ name: string; contents: string | Buffer }> = [
       { name: 'captions.srt', contents: srt.text },
       { name: 'captions.vtt', contents: vtt.text },
@@ -534,8 +539,8 @@ export function createCaptionHandoffService(dependencies: CaptionHandoffDependen
     const warnings: string[] = [];
     const readiness = wordReadiness(project.captions);
     if (readiness.allReady) {
-      const wordSrt = serialize(project, 'word-srt');
-      const wordVtt = serialize(project, 'word-vtt');
+      const wordSrt = serialize(project, 'word-srt', durationMs);
+      const wordVtt = serialize(project, 'word-vtt', durationMs);
       entries.push(
         { name: 'captions-word-by-word.srt', contents: wordSrt.text },
         { name: 'captions-word-by-word.vtt', contents: wordVtt.text },
@@ -548,7 +553,7 @@ export function createCaptionHandoffService(dependencies: CaptionHandoffDependen
 
     let assIncluded = false;
     try {
-      entries.push({ name: 'captions-styled.ass', contents: assertTextPayload(await assDocument(project, dependencies, signal), 'Styled ASS') });
+      entries.push({ name: 'captions-styled.ass', contents: assertTextPayload(await assDocument(project, dependencies, durationMs, signal), 'Styled ASS') });
       assIncluded = true;
     } catch (error) {
       signal?.throwIfAborted();
@@ -574,22 +579,22 @@ export function createCaptionHandoffService(dependencies: CaptionHandoffDependen
     async summary(projectId: string) {
       const project = await dependencies.getProject(projectId);
       if (!project) throw new CaptionHandoffError('Project not found.', 404);
-      return summaryForProject(hydrateCaptionWordTimings(project));
+      return summaryForProject(hydrateCaptionWordTimings(project), await projectDurationMs(project));
     },
 
     async export(projectId: string, request: CaptionHandoffExportRequest, signal?: AbortSignal): Promise<CaptionHandoffExportResult> {
       signal?.throwIfAborted();
-      const project = await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
+      const { project, durationMs } = await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
       signal?.throwIfAborted();
       if (!project.captions.length) throw new CaptionHandoffError('There are no saved captions to export.', 400);
-      const revision = captionHandoffRevision(project);
+      const revision = request.expectedRevision;
       if (request.format === 'bundle') {
-        const result = await bundle(project, signal);
+        const result = await bundle(project, durationMs, signal);
         await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
         return withEvidence(project, request.format, { ...result, contentType: contentTypes.bundle, filename: fixedFilenames.bundle, revision });
       }
       if (request.format === 'ass') {
-        const contents = assertTextPayload(await assDocument(project, dependencies, signal), 'Styled ASS');
+        const contents = assertTextPayload(await assDocument(project, dependencies, durationMs, signal), 'Styled ASS');
         await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
         return withEvidence(project, request.format, { body: Buffer.from(contents, 'utf8'), contentType: contentTypes.ass, filename: fixedFilenames.ass, warnings: [], revision });
       }
@@ -597,17 +602,17 @@ export function createCaptionHandoffService(dependencies: CaptionHandoffDependen
         const readiness = wordReadiness(project.captions);
         if (!readiness.allReady) throw new CaptionHandoffError('Every caption needs fully ready word timing before exporting a word-by-word subtitle file.', 409);
       }
-      const contents = serialize(project, request.format);
+      const contents = serialize(project, request.format, durationMs);
       await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
       return withEvidence(project, request.format, { body: Buffer.from(contents.text, 'utf8'), contentType: contents.mimeType, filename: fixedFilenames[request.format], warnings: contents.warnings, revision });
     },
 
     async restorePreview(projectId: string, request: CaptionRestorePreviewRequest): Promise<CaptionRestorePreview> {
-      const project = await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
+      const { project } = await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
       const candidate = parsedCandidate(request.data);
       const mediaDurationMs = await verifiedMediaDuration(project, dependencies);
       assertRestoreCueBounds(candidate.document, mediaDurationMs);
-      const preview = restorePreview(project, candidate.document, { orderNormalized: candidate.orderNormalized, mediaDurationMs });
+      const preview = restorePreview(project, candidate.document, { orderNormalized: candidate.orderNormalized, mediaDurationMs, revision: request.expectedRevision });
       await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
       return preview;
     },
@@ -617,7 +622,7 @@ export function createCaptionHandoffService(dependencies: CaptionHandoffDependen
       if (dependencies.hasActiveForProject(projectId)) throw new CaptionHandoffError('Finish or cancel the active processing job before restoring captions.', 409);
       const candidate = parsedCandidate(request.data);
       const parsed = candidate.document;
-      const initial = await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
+      const { project: initial } = await loadCurrent(projectId, request.expectedMedia, request.expectedRevision);
       assertRestoreCueBounds(parsed, await verifiedMediaDuration(initial, dependencies));
       const digest = candidateDigest(parsed);
       if (!request.expectedCandidateDigest || request.expectedCandidateDigest !== digest) {
@@ -627,19 +632,20 @@ export function createCaptionHandoffService(dependencies: CaptionHandoffDependen
       return dependencies.withProjectWrite(projectId, async (current, persist) => {
         if (!current) throw new CaptionHandoffError('Project not found.', 404);
         if (dependencies.hasActiveForProject(projectId)) throw new CaptionHandoffError('Finish or cancel the active processing job before restoring captions.', 409);
-        requireCurrentSnapshot(current, request.expectedMedia, request.expectedRevision);
+        const durationMs = await projectDurationMs(current);
+        requireCurrentSnapshot(current, request.expectedMedia, request.expectedRevision, durationMs);
         assertNoExistingLocks(current.captions);
         assertRestoreCueBounds(parsed, await verifiedMediaDuration(current, dependencies));
         await dependencies.checkpoint(current, 'Before portable caption restore');
         if (dependencies.hasActiveForProject(projectId)) throw new CaptionHandoffError('A processing job started while captions were being prepared. Restore was not applied.', 409);
-        requireCurrentSnapshot(current, request.expectedMedia, request.expectedRevision);
+        requireCurrentSnapshot(current, request.expectedMedia, request.expectedRevision, durationMs);
         const restored = await persist({
           ...current,
           captions: materializeCaptionData(parsed),
           transcriptNeedsSync: true,
           updatedAt: new Date().toISOString(),
         });
-        return { project: restored, revision: captionHandoffRevision(restored), candidateDigest: digest };
+        return { project: restored, revision: captionHandoffRevision(restored, durationMs), candidateDigest: digest };
       });
     },
   };
@@ -666,9 +672,15 @@ export function defaultCaptionHandoffDependencies(): CaptionHandoffDependencies 
     mediaDuration: async (project) => {
       const source = path.join(config.uploadDir, project.media.filename);
       const { stdout } = await runCommand(config.ffprobePath, [
-        '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', source,
-      ], 'Caption restore media duration probe', 15_000);
-      const seconds = Number(stdout.trim());
+        '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,start_time,duration', '-of', 'json', source,
+      ], 'Caption media duration probe', 15_000);
+      const probe = JSON.parse(stdout) as { format?: { duration?: string }; streams?: Array<{ codec_type?: string; start_time?: string; duration?: string }> };
+      let seconds = Number(probe.format?.duration) || 0;
+      for (const stream of probe.streams || []) {
+        if (stream.codec_type !== 'video' && stream.codec_type !== 'audio') continue;
+        const duration = Number(stream.duration);
+        if (duration > 0) seconds = Math.max(seconds, (Number(stream.start_time) || 0) + duration);
+      }
       if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('Media duration probe returned no usable duration.');
       return seconds * 1000;
     },

@@ -537,12 +537,12 @@ export async function importCaptionFonts(files: Array<{ originalName: string; bu
   const lastCandidate = new Map<string, (typeof usable)[number]>();
   for (const candidate of usable) lastCandidate.set(`${familyKey(candidate.face.family)}:${candidate.kind}`, candidate);
   const finalCandidates = [...lastCandidate.values()];
-  const replacedPaths = new Set<string>();
+  const replacedPaths = new Map<string, string>();
   for (const candidate of finalCandidates) {
     const key = familyKey(candidate.face.family);
     for (const existing of existingFaces) {
       if (familyKey(existing.family) !== key || importKind(existing) !== candidate.kind) continue;
-      replacedPaths.add(existing.filePath);
+      replacedPaths.set(existing.filePath, candidate.face.family);
     }
   }
   const importedNames = new Set<string>();
@@ -571,9 +571,19 @@ export async function importCaptionFonts(files: Array<{ originalName: string; bu
     throw error;
   }
   const nextPaths = new Set(prepared.map((item) => item.destination));
-  await Promise.all([...replacedPaths].filter((filePath) => !nextPaths.has(filePath)).map((filePath) => unlinkFile(filePath).catch(() => {})));
+  const incomplete = new Set<string>();
+  for (const [filePath, family] of replacedPaths) {
+    if (nextPaths.has(filePath)) continue;
+    try { await unlinkFile(filePath); }
+    catch { incomplete.add(family); }
+  }
+  for (const family of incomplete) {
+    warnings.push(`“${family}” could not be fully replaced. Studio may still use the previous font. Close programs using the font and import it again.`);
+  }
   await cleanupManagedFontDebris();
-  for (const item of prepared) importedNames.add(item.candidate.face.family);
+  for (const item of prepared) {
+    if (!incomplete.has(item.candidate.face.family)) importedNames.add(item.candidate.face.family);
+  }
 
   invalidateCaptionFontCache();
   const fonts = publicCaptionFonts(await discoverCaptionFonts());
