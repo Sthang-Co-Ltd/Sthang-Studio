@@ -2,6 +2,7 @@ import type { EnglishMessages, KhmerMessages } from '../../types';
 
 export const compareMessages: KhmerMessages<EnglishMessages['compare']> = {
   dock: {
+    singleListen: 'ការស្ដាប់បានជោគជ័យតែមួយលើកប៉ុណ្ណោះ។ Studio មិនអាចប្រៀបធៀបលទ្ធផលនៃការស្ដាប់ពីរលើកបានទេ។',
     deepVerify: "បានពិនិត្យឱ្យល្អិតល្អន់ជាងមុន",
     retimed: "បានតម្រឹមពេលឡើងវិញតាមពាក្យរបស់អ្នក",
     builtOnWording: "បានបង្កើតបន្តពីពាក្យរបស់អ្នក",

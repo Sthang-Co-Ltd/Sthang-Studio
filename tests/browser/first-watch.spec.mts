@@ -138,9 +138,26 @@ test('a dirty draft keeps its newer caption and gets no watch prompt', async ({ 
 });
 
 test('a legacy rebuild on a video with captions retains its existing completion notice', async ({ page }) => {
-  state.projects[0].captions = structuredClone(result.captions);
+  state.projects[0] = structuredClone(result);
+  state.projects[0].transcript!.timing!.engine = 'google-cloud-stt-v2';
+  const job = state.jobs[0];
+  state.jobs = [];
   result.captions[0].text = 'Rebuilt caption';
+  const submitted: string[] = [];
+  await page.route('**/api/jobs/*', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    submitted.push(new URL(route.request().url()).pathname.split('/').at(-1)!);
+    expect(route.request().postDataJSON()).toMatchObject({ projectId: result.id, force: true,
+      expectedMedia: { filename: result.media.filename, size: result.media.size } });
+    state.jobs = [job];
+    return route.fulfill({ json: job });
+  });
   await openProject(page);
+  await expect(page.getByText('Rebuild with local timing', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Queue rebuild', exact: true }).click();
+  await expect.poll(() => submitted).toEqual(['transcribe']);
+  await expect(page.getByRole('dialog', { name: 'Activity', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
   await complete(page);
   await expect(page.getByText(defaultNotice, { exact: true })).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Caption 1 text', exact: true })).toHaveValue('Rebuilt caption');
@@ -173,6 +190,17 @@ test('a proposal completion opens comparison without a watch prompt', async ({ p
   await expect(page.getByRole('region', { name: 'Caption comparison', exact: true })).toBeVisible();
   await expect(page.getByText('Improved captions ready. Review them before applying.', { exact: true })).toBeVisible();
   await expect(overlay(page)).toHaveCount(0);
+  const dock = page.getByRole('region', { name: 'Caption comparison', exact: true });
+  await dock.locator('textarea').fill('Locally edited wording');
+  await dock.locator('.regen-refine-options summary').click();
+  await dock.locator('.regen-hint input').fill('Local accuracy hint');
+  await page.getByRole('button', { name: 'Close tool', exact: true }).click();
+  await page.getByLabel('Open project tools', { exact: true }).click();
+  await page.getByRole('menuitem', { name: /Processing jobs/ }).click();
+  await page.getByRole('dialog', { name: 'Activity', exact: true }).getByRole('button', { name: 'Open result', exact: true }).click();
+  await expect(dock.locator('textarea')).toHaveValue('Locally edited wording');
+  await dock.locator('.regen-refine-options summary').click();
+  await expect(dock.locator('.regen-hint input')).toHaveValue('Local accuracy hint');
 });
 
 test('first captions finished while a different project is open get no watch prompt on Open result', async ({ page }) => {

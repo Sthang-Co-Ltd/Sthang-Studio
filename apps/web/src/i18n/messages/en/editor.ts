@@ -90,6 +90,7 @@ export const editor = {
     unlockBoth: "Unlock both captions first",
     unlockThis: "Unlock this caption first",
     unlockNext: "Unlock the next caption first",
+    ambiguousWordTiming: "Word timing is unavailable because two captions share the same identifier.",
     editWordTiming: "Edit word timing",
     unlockText: "Unlock text",
     lockText: "Lock text",

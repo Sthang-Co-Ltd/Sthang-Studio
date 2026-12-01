@@ -91,6 +91,7 @@ export const editor: KhmerMessages<EnglishMessages['editor']> = {
     unlockBoth: "ដោះសោឃ្លាទាំងពីរសិន",
     unlockThis: "ដោះសោឃ្លានេះសិន",
     unlockNext: "ដោះសោឃ្លាបន្ទាប់សិន",
+    ambiguousWordTiming: "មិនអាចកែពេលវេលាពាក្យបានទេ ព្រោះអក្សររត់ពីរមានលេខសម្គាល់ដូចគ្នា។",
     editWordTiming: "កែពេលវេលាតាមពាក្យ",
     unlockText: "ដោះសោអក្សរ",
     lockText: "ចាក់សោអក្សរ",

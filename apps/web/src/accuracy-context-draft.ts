@@ -24,11 +24,16 @@ export function uniqueContextLines(...groups: Array<string[] | undefined>) {
 }
 
 export function accuracyPayload(fields: AccuracyFields, defaults?: string[]): TranscriptionContext {
-  return { description: fields.description.trim(), vocabulary: uniqueContextLines(defaults, fields.vocabulary.split(/\r?\n/)) };
+  // The editable list can already contain every inherited term. Give a newly
+  // typed project term priority even if it was appended below those defaults.
+  const inherited = new Set(defaults?.map(line => line.trim()));
+  const lines = uniqueContextLines(fields.vocabulary.split(/\r?\n/));
+  const projectTerms = lines.filter(line => !inherited.has(line));
+  return { description: fields.description.trim(), vocabulary: uniqueContextLines(projectTerms, lines, defaults) };
 }
 
 function contextFields(context: TranscriptionContext | undefined, defaults?: string[]): AccuracyFields {
-  return { description: context?.description || '', vocabulary: uniqueContextLines(defaults, context?.vocabulary).join('\n') };
+  return { description: context?.description || '', vocabulary: uniqueContextLines(context?.vocabulary, defaults).join('\n') };
 }
 
 export function sameAccuracyContext(left: TranscriptionContext | undefined, right: TranscriptionContext | undefined) {

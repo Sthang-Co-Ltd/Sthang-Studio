@@ -41,3 +41,17 @@ test('a foreign seek beats the queued internal seeking event and releases exactl
   media.dispatchEvent(new Event('seeking')); media.dispatchEvent(new Event('seeking')); media.dispatchEvent(new Event('seeked'));
   assert.equal(owner.active, false); assert.equal(releases, 1); assert.equal(media.currentTime, 9);
 });
+
+test('the final native pause keeps an owned Review pass until ended and a released pass never replays', () => {
+  const media = Object.assign(new Media(), { ended: false });
+  let loops = 0;
+  const owner = ownReviewPlayback(media as unknown as HTMLMediaElement, 'review', 2000, false,
+    () => assert.fail('end of media is not a user pause'), () => loops++);
+  media.ended = true; media.paused = true;
+  media.dispatchEvent(new Event('pause'));
+  assert.equal(owner.active, true);
+  media.dispatchEvent(new Event('ended'));
+  media.dispatchEvent(new Event('ended'));
+  assert.equal(loops, 1);
+  assert.equal(owner.active, false);
+});

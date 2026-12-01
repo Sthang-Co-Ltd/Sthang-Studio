@@ -8,6 +8,7 @@ export function ownReviewPlayback(
   startMs: number,
   pauseBeforeSeek: boolean,
   onYield: () => void,
+  onEnded?: () => void,
 ) {
   let active = true;
   let ownSeekTarget: number | null = Math.max(0, startMs) / 1000;
@@ -16,6 +17,7 @@ export function ownReviewPlayback(
     if (!active) return;
     active = false;
     media.removeEventListener('pause', paused);
+    media.removeEventListener('ended', ended);
     media.removeEventListener('seeking', seeking);
     media.removeEventListener('seeked', seeked);
     ownSeekTarget = null;
@@ -24,7 +26,12 @@ export function ownReviewPlayback(
   const paused = () => {
     if (ownPausePending) { ownPausePending = false; return; }
     // A queued old pause event may arrive after a new playback has started.
-    if (media.paused) yieldPlayback();
+    if (media.paused && !(onEnded && media.ended)) yieldPlayback();
+  };
+  const ended = () => {
+    if (!active || !media.ended) return;
+    release();
+    onEnded?.();
   };
   const seeking = () => {
     if (ownSeekTarget !== null && Math.abs(media.currentTime - ownSeekTarget) < 0.05) return;
@@ -32,6 +39,7 @@ export function ownReviewPlayback(
   };
   const seeked = () => { ownSeekTarget = null; };
   media.addEventListener('pause', paused);
+  media.addEventListener('ended', ended);
   media.addEventListener('seeking', seeking);
   media.addEventListener('seeked', seeked);
   if (pauseBeforeSeek) media.pause();

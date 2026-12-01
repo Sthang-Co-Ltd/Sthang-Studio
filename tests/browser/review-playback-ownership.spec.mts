@@ -164,9 +164,15 @@ test('one-pass Review uses the edited timestamp and stops at the selected range 
   await expect.poll(() => page.evaluate(() => (window as any).__reviewOwnershipSeeks[0])).toBeCloseTo(.4, 1);
   const pausedAt = () => media(page).evaluate((video: HTMLVideoElement) => video.paused && !video.seeking ? video.currentTime : -1);
   await expect.poll(pausedAt, { timeout: 8000 }).toBeCloseTo(1.1, 2);
+  // Run the row click inside the audition even when browser/driver round trips
+  // take longer than the entire range. Its seek must use the edited row start.
+  await page.locator('[data-caption-id="c1"] .row-index').evaluate((row: HTMLElement) => {
+    (window as any).__reviewOwnershipSeeks = [];
+    document.querySelector('video')!.addEventListener('playing', () => row.click(), { once: true });
+  });
   await replay.click();
-  await expect.poll(() => media(page).evaluate((video: HTMLVideoElement) => !video.paused)).toBe(true);
-  await page.locator('[data-caption-id="c1"] .row-index').click();
+  await expect.poll(() => page.evaluate(() =>
+    (window as any).__reviewOwnershipSeeks.some((time: number) => Math.abs(time - .5) < .05))).toBe(true);
   await expect.poll(pausedAt, { timeout: 8000 }).toBeCloseTo(1.1, 2);
   expect(await selected(page)).toEqual(['c1']);
 });

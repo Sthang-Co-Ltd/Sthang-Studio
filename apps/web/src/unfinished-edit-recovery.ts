@@ -370,9 +370,12 @@ export function restoredCaptions(entry: RecoveryEntry, canonical: CaptionProject
   const current = new Map(canonical.captions.map((caption) => [caption.id, caption]));
   return recovered.map((caption) => {
     const before = current.get(caption.id);
-    if (before && JSON.stringify(editableCaption(before)) === JSON.stringify(caption)) return demoteRecoveredMarkedWordTiming({ ...before });
-    const sameContent = before && before.text === caption.text && before.startMs === caption.startMs && before.endMs === caption.endMs;
-    const after: CaptionSegment = { ...(sameContent ? before : {}), ...caption, approved: false };
+    if (before && before.text === caption.text && before.startMs === caption.startMs && before.endMs === caption.endMs) {
+      const locksChanged = Boolean(before.textLocked) !== caption.textLocked || Boolean(before.timingLocked) !== caption.timingLocked;
+      const canonicalRow = reconcileCaptionWordTiming(before, before);
+      return locksChanged ? { ...canonicalRow, ...caption, approved: false } : { ...canonicalRow };
+    }
+    const after: CaptionSegment = { ...caption, approved: false };
     return before ? demoteRecoveredMarkedWordTiming(reconcileCaptionWordTiming(before, after)) : after;
   });
 }
