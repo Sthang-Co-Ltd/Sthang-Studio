@@ -68,7 +68,7 @@ test('a focus bbox header and its later attributed coordinates reach the warm fr
   assert.ok(expected.frames[0].focusBounds);
   const spawn = childProcess.spawn;
   let focusHeaders = 0;
-  const hook = t.mock.method(childProcess, 'spawn', ((exe, args, options) => {
+  const hook = t.mock.method(childProcess, 'spawn', (exe: string, args: string[], options: childProcess.SpawnOptions) => {
     const child = spawn(exe, args, options);
     if (!args.includes('-reinit_filter')) return child;
     let tail = '';
@@ -88,7 +88,7 @@ test('a focus bbox header and its later attributed coordinates reach the warm fr
     child.stderr!.pipe(split);
     Object.defineProperty(child, 'stderr', { value: split });
     return child;
-  }) as typeof spawn);
+  });
   syncBuiltinESMExports();
   try {
     const before = persistentPreviewDiagnostics();

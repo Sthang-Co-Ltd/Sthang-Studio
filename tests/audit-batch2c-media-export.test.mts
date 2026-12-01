@@ -151,13 +151,13 @@ test('decode spot checks reject a successful FFmpeg seek that produced zero fram
 test('HEVC-only capability and encoder selection remain available, and Match source rejects a major fps loss', async (t) => {
   const project = await fixture('hevc-only', [...blackVideo, ...h264]);
   const spawn = childProcess.spawn;
-  const stub = t.mock.method(childProcess, 'spawn', ((exe, args, options) => {
+  const stub = t.mock.method(childProcess, 'spawn', (exe: string, args: string[], options: childProcess.SpawnOptions) => {
     // Emulate a host with no usable H.264 encoder. Run every other native probe.
-    if (args.includes('color=c=black:s=64x64:r=1') && args.some((v: string) => v === 'libx264' || v.startsWith('h264_'))) {
+    if (args.includes('color=c=black:s=64x64:r=1') && args.some((v) => v === 'libx264' || v.startsWith('h264_'))) {
       return spawn(process.execPath, ['-e', 'process.exit(1)'], options);
     }
     return spawn(exe, args, options);
-  }) as typeof spawn);
+  });
   syncBuiltinESMExports();
   try {
     const capabilities = await probeVideoExportCapabilities(project, true);
@@ -176,7 +176,10 @@ test('HEVC-only capability and encoder selection remain available, and Match sou
 test('handoff accepts closing captions over a silent video outro and rejects cues beyond the video', async () => {
   const project = await fixture('outro', [...blackVideo, '-f', 'lavfi', '-i', 'sine=duration=1', ...h264, '-c:a', 'aac']);
   project.captions = [{ id: 'closing', text: 'Closing credit', startMs: 2000, endMs: 2800 }];
-  project.transcript = { language: 'en', fullText: '', segments: [], timing: { audioDurationMs: 1000 } } as CaptionProject['transcript'];
+  project.transcript = { language: 'en', fullText: '', segments: [], timing: {
+    engine: 'kfa-local', provider: 'local', model: 'fixture', sttTranscript: '', audioDurationMs: 1000,
+    totalTokens: 0, anchoredTokens: 0, interpolatedTokens: 0, lowConfidenceTokens: 0, alignmentCoverage: 0, meanAlignmentScore: 0,
+  } };
   const service = createCaptionHandoffService({ ...defaultCaptionHandoffDependencies(),
     getProject: async () => structuredClone(project),
     withProjectWrite: async (_id, op) => op(project, async () => { throw new Error('Unexpected write'); }),
