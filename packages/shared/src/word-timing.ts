@@ -113,10 +113,11 @@ function normalizeWordKey(value: string) {
     .replace(/[\p{P}\p{S}\s]/gu, '');
 }
 
+let graphemeSegmenter: Intl.Segmenter | undefined;
 function graphemeBoundaries(text: string) {
   if (typeof Intl.Segmenter !== 'function') return null;
   const boundaries = new Set<number>([0, text.length]);
-  const segmenter = new Intl.Segmenter('km', { granularity: 'grapheme' });
+  const segmenter = graphemeSegmenter ??= new Intl.Segmenter('km', { granularity: 'grapheme' });
   for (const item of segmenter.segment(text)) {
     boundaries.add(item.index);
     boundaries.add(item.index + item.segment.length);
@@ -199,32 +200,53 @@ function tokenNearCaption(token: TimedToken, caption: CaptionSegment, paddingMs:
     && token.startMs <= caption.endMs + paddingMs;
 }
 
+function captionPaddingMs(caption: CaptionSegment) {
+  return Math.min(2_000, Math.max(500, caption.endMs - caption.startMs));
+}
+
+function orderedTokenTimes(tokens: TimedToken[]) {
+  let start = -Infinity, end = -Infinity;
+  for (const token of tokens) {
+    if (!token || !Number.isFinite(token.startMs) || !Number.isFinite(token.endMs)
+      || token.startMs < start || token.endMs < end) return false;
+    start = token.startMs;
+    end = token.endMs;
+  }
+  return true;
+}
+
+function firstTokenWhere(tokens: TimedToken[], predicate: (token: TimedToken) => boolean) {
+  let low = 0, high = tokens.length;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    if (predicate(tokens[mid])) high = mid;
+    else low = mid + 1;
+  }
+  return low;
+}
+
 function exactTokenWindow(caption: CaptionSegment, tokens: TimedToken[]) {
   if (!caption.text || !tokens.length) return undefined;
-  const cueDuration = Math.max(1, caption.endMs - caption.startMs);
-  const paddingMs = Math.min(2_000, Math.max(500, cueDuration));
-  const near = tokens.flatMap((token, index) => tokenNearCaption(token, caption, paddingMs) ? [index] : []);
-  if (!near.length) return undefined;
-  const first = Math.max(0, near[0]);
-  const last = Math.min(tokens.length - 1, near[near.length - 1]);
-  const matches: Array<{ start: number; end: number }> = [];
+  const paddingMs = captionPaddingMs(caption);
+  let match: { start: number; end: number } | undefined;
 
-  for (let start = first; start <= last; start += 1) {
+  for (let start = 0; start < tokens.length; start += 1) {
     let built = '';
-    for (let end = start; end <= last; end += 1) {
+    for (let end = start; end < tokens.length; end += 1) {
       const token = tokens[end];
       if (!token || !tokenNearCaption(token, caption, paddingMs) || typeof token.text !== 'string' || !token.text) break;
       if (end > start && token.spaceBefore) built += ' ';
       built += token.text;
       if (!caption.text.startsWith(built)) break;
       if (built === caption.text) {
-        matches.push({ start, end });
+        if (match) return undefined;
+        match = { start, end };
         break;
       }
     }
   }
 
-  return matches.length === 1 ? matches[0] : undefined;
+  return match;
 }
 
 interface TimedTokenSpan {
@@ -415,15 +437,24 @@ export function buildCaptionWordTimingForExactText(
 export function hydrateCaptionWordTimings(project: CaptionProject): CaptionProject {
   const tokens = project.transcript?.tokens;
   if (project.transcriptNeedsSync || !tokens?.length || !project.captions.length) return project;
+  if (project.captions.every(caption => caption.wordTiming)) return project;
 
   const captionWording = hydrationWording(project.captions.map((caption) => caption.text).join(''));
   const canonicalWording = hydrationWording(tokens.map((token) => token.text).join(''));
   if (!captionWording || captionWording !== canonicalWording) return project;
 
+  // An older or manually repaired transcript may have crossing word ends or
+  // unordered starts. Only narrow the search when both coordinates are sorted.
+  const ordered = orderedTokenTimes(tokens);
   let changed = false;
   const captions = project.captions.map((caption) => {
     if (caption.wordTiming) return caption;
-    const wordTiming = buildCaptionWordTiming(caption, tokens);
+    const padding = captionPaddingMs(caption);
+    const nearby = ordered ? tokens.slice(
+      firstTokenWhere(tokens, token => token.endMs >= caption.startMs - padding),
+      firstTokenWhere(tokens, token => token.startMs > caption.endMs + padding),
+    ) : tokens;
+    const wordTiming = buildCaptionWordTiming(caption, nearby);
     if (!wordTiming) return caption;
     changed = true;
     return { ...caption, wordTiming };

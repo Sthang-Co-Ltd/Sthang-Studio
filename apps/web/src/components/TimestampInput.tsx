@@ -2,7 +2,10 @@ import { translate, useI18n } from '../i18n';
 import { useEffect, useId, useRef, useState, type CSSProperties, type ChangeEvent, type KeyboardEvent } from 'react';
 import { formatTimestamp, normalizeTimestampInput, parseTimestamp, validateTimestamp } from '../timestamp';
 
+export type InvalidTimestampDrafts = Map<string, { valueMs: number; text: string }>;
 export interface TimestampInputProps {
+  drafts?: InvalidTimestampDrafts;
+  captionId?: string;
   valueMs: number;
   label: string;
   minMs?: number;
@@ -44,6 +47,7 @@ export function TimestampInput({
   minMs,
   maxMs,
   roundingMs = 1,
+  drafts, captionId,
   disabled = false,
   describedBy,
   onCommit,
@@ -52,18 +56,31 @@ export function TimestampInput({
   className,
 }: TimestampInputProps) {
   const { t } = useI18n();
-  const [text, setText] = useState(() => formatTimestamp(valueMs));
-  const [error, setError] = useState<string | null>(null);
+  const saved = captionId ? drafts?.get(captionId) : undefined;
+  const [text, setText] = useState(() => saved?.valueMs === valueMs ? saved.text : formatTimestamp(valueMs));
+  const [showError, setShowError] = useState(() => saved?.valueMs === valueMs);
   const currentValue = useRef(valueMs);
   const errorId = useId();
 
   useEffect(() => {
     currentValue.current = valueMs;
-    setText(formatTimestamp(valueMs));
-    setError(null);
-  }, [valueMs]);
+    const draft = captionId ? drafts?.get(captionId) : undefined;
+    if (draft?.valueMs === valueMs) {
+      setText(draft.text);
+      setShowError(true);
+    } else {
+      if (captionId) drafts?.delete(captionId);
+      setText(formatTimestamp(valueMs));
+      setShowError(false);
+    }
+  }, [valueMs, captionId, drafts]);
 
-  const validate = (candidate: string) => validateTimestamp(normalizeTimestampInput(candidate), { minMs, maxMs });
+  const validate = (candidate: string) => {
+    const bounds = { minMs, maxMs };
+    const result = validateTimestamp(normalizeTimestampInput(candidate), bounds);
+    if (!result.ok || !Number.isFinite(roundingMs) || roundingMs <= 1) return result;
+    return validateTimestamp(formatTimestamp(Math.round(result.valueMs / roundingMs) * roundingMs), bounds);
+  };
   const errorCopy = (error: string) => {
     if (error.startsWith('Earliest ') && minMs !== undefined) return t('editor.timestamp.earliest', { time: formatTimestamp(minMs) });
     if (error.startsWith('Latest ') && maxMs !== undefined) return t('editor.timestamp.latest', { time: formatTimestamp(maxMs) });
@@ -71,36 +88,39 @@ export function TimestampInput({
       : error === translate('en', 'editor.timestamp.otherTime') ? t('editor.timestamp.otherTime')
         : error;
   };
+  const checked = showError ? validate(text) : null;
+  const error = checked && !checked.ok ? errorCopy(checked.error) : null;
   const commit = (candidate: string) => {
+    if (captionId) drafts?.delete(captionId);
     const parsed = parseTimestamp(normalizeTimestampInput(candidate));
     if (parsed !== null && parsed === currentValue.current) {
-      setError(null);
+      setShowError(false);
       setText(formatTimestamp(parsed));
       return false;
     }
 
-    let result = validate(candidate);
+    const result = validate(candidate);
     if (!result.ok) {
-      setError(errorCopy(result.error));
+      if (captionId) drafts?.set(captionId, { valueMs, text: candidate });
+      setShowError(true);
       return false;
     }
-    const precision = Number.isFinite(roundingMs) && roundingMs >= 1 ? roundingMs : 1;
-    if (precision > 1) {
-      result = validate(formatTimestamp(Math.round(result.valueMs / precision) * precision));
-      if (!result.ok) { setError(errorCopy(result.error)); return false; }
-      if (result.valueMs === currentValue.current) { setText(formatTimestamp(result.valueMs)); setError(null); return false; }
+    if (result.valueMs === currentValue.current) {
+      setText(formatTimestamp(result.valueMs));
+      setShowError(false);
+      return false;
     }
 
     const accepted = onCommit(result.valueMs);
     if (accepted === false) {
       currentValue.current = valueMs;
-      setError(null);
+      setShowError(false);
       setText(formatTimestamp(valueMs));
       return false;
     }
 
     currentValue.current = result.valueMs;
-    setError(null);
+    setShowError(false);
     setText(formatTimestamp(result.valueMs));
     return true;
   };
@@ -108,10 +128,7 @@ export function TimestampInput({
   const change = (event: ChangeEvent<HTMLInputElement>) => {
     const next = event.target.value;
     setText(next);
-    if (error) {
-      const result = validate(next);
-      setError(result.ok ? null : errorCopy(result.error));
-    }
+    if (showError && validate(next).ok) setShowError(false);
   };
 
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -123,10 +140,11 @@ export function TimestampInput({
       return;
     }
     if (event.key === 'Escape') {
+      if (captionId) drafts?.delete(captionId);
       event.preventDefault();
       event.stopPropagation();
       setText(formatTimestamp(currentValue.current));
-      setError(null);
+      setShowError(false);
     }
   };
 

@@ -168,7 +168,8 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
   const focusMask = useMemo(() => {
     // Review brackets identify the decision target even at the transparent start
     // of a fade. Native focus masks ignore opacity without changing caption pixels.
-    if (motionActive && focusIndices.length) return focusIndices;
+    if (!focusIndices.length) return undefined;
+    if (motionActive) return focusIndices;
     const selected = new Set(focusIndices);
     return states.some((item) => {
       const active = item.key ? item.key.split(',').map(Number) : [];

@@ -14,6 +14,7 @@ interface FindReplacePanelProps {
   selectedIds: string[];
   initialSearch?: string;
   onClose(): void;
+  onJump?(caption: CaptionSegment): void;
   onApply(captions: CaptionSegment[], message: string): void;
   onRemember(line: string, scope: 'project' | 'global'): Promise<boolean>;
 }
@@ -21,7 +22,7 @@ interface FindReplacePanelProps {
 type Scope = 'project' | 'selection';
 type GlossaryReceipt = { line: string; scope: 'project' | 'global'; changed: number; status: 'saving' | 'failed' | 'saved' };
 
-export function FindReplacePanel({ open, captions, selectedIds, initialSearch, onClose, onApply, onRemember }: FindReplacePanelProps) {
+export function FindReplacePanel({ open, captions, selectedIds, initialSearch, onClose, onJump, onApply, onRemember }: FindReplacePanelProps) {
   const { t, tn, tr } = useI18n();
   const [query, setQuery] = useState('');
   const [replacement, setReplacement] = useState('');
@@ -56,7 +57,12 @@ export function FindReplacePanel({ open, captions, selectedIds, initialSearch, o
     if (!saving.current) setGlossary(null);
     onClose();
   };
-  useModalFocus(open, dialog, close, find);
+  const jumpTarget = useRef<string | null>(null);
+  useModalFocus(open, dialog, close, find, () => {
+    const id = jumpTarget.current;
+    jumpTarget.current = null;
+    return id ? document.querySelector<HTMLElement>(`.caption-row[data-caption-id="${CSS.escape(id)}"]`) : null;
+  });
   useEffect(() => () => { request.current = null; }, []);
 
   useEffect(() => {
@@ -81,6 +87,20 @@ export function FindReplacePanel({ open, captions, selectedIds, initialSearch, o
     if (!open || scope !== 'selection') return null;
     return new Set(selectedIds);
   }, [open, scope, selectedIds]);
+  // Selection in the editor is ID-based. Legacy duplicate IDs still support
+  // Find/Replace by object identity, but cannot identify a single jump target.
+  // Empty IDs are also loadable, but cannot carry a focus/selection destination.
+  const ambiguousIds = useMemo(() => {
+    const repeated = new Set<string>();
+    if (open) {
+      const seen = new Set<string>();
+      for (const { id } of captions) {
+        if (seen.has(id)) repeated.add(id);
+        seen.add(id);
+      }
+    }
+    return repeated;
+  }, [open, captions]);
   const preview = useMemo(() => {
     if (open && query && import.meta.env.DEV) {
       (window as unknown as { __STHANG_TEST_HOOKS__?: { onFindReplaceScan?: (captionCount: number) => void } }).__STHANG_TEST_HOOKS__?.onFindReplaceScan?.(captions.length);
@@ -166,7 +186,7 @@ export function FindReplacePanel({ open, captions, selectedIds, initialSearch, o
       <div className="find-summary" aria-live="polite">{tr(summaryKey, { matches: preview.count, captions: preview.entries.length, changed: preview.changed }, {})
         .map((part, index) => typeof part === 'string' ? (part && <span key={index}>{part}</span>) : part)}{preview.locked > 0 && <em>{t('find.lockedMatches', { count: preview.locked })}</em>}</div>
       <div ref={previewList} className="find-preview">
-        {visibleEntries.map(({ caption, after, changed, diff }, index) => <div key={caption.id} className="find-preview-row" tabIndex={-1} role="group" aria-label={t('find.captionPreview', { index: currentPage * 30 + index + 1, count: preview.entries.length })}>
+        {visibleEntries.map(({ caption, position, after, changed, diff }, index) => <div key={position} className="find-preview-row" tabIndex={-1} role="group" aria-label={t('find.captionPreview', { index: currentPage * 30 + index + 1, count: preview.entries.length })}>
           <time>{formatTimestamp(caption.startMs)}</time>
           <div className="find-preview-copy">
             <div><b>{t('find.before')}</b><p className="find-before">{diff.before.map((span, index) => span.changed
@@ -177,6 +197,11 @@ export function FindReplacePanel({ open, captions, selectedIds, initialSearch, o
                 ? <ins key={index} className="find-preview-added">{span.text}</ins> : span.text)}</p>
               {!after && <em className="find-preview-empty">{t('find.emptyCaption')}</em>}
             </div>
+            {onJump && caption.id && !ambiguousIds.has(caption.id) && <button type="button" className="find-caption-jump" onClick={() => {
+              jumpTarget.current = caption.id;
+              onJump(caption);
+              close();
+            }}>{t('find.goToCaption', { position })}</button>}
           </div>
         </div>)}
         {!preview.entries.length && <div className="review-empty" id={preview.error ? patternErrorId : undefined} role={preview.error ? 'alert' : undefined}>{preview.errorKey ? t(preview.errorKey) : query ? t('find.noMatches') : t('find.queryHelp')}</div>}

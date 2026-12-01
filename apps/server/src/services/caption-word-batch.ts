@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { TimeRangeIndex } from './time-range-index.js';
 import {
   compileHighlightPlan,
   hasWordTimingEvidence,
@@ -338,6 +339,8 @@ export async function applyPreparedWordHighlightBatch(
 
     const order = orderHighlightCaptions(current.captions);
     const allCues = orderHighlightCaptions(current.captions, true);
+    const cueTimes = new TimeRangeIndex(order);
+    const allTimes = new TimeRangeIndex(allCues);
     const indices = new Map(order.map(({ id }, index) => [id, index]));
     const inputRevisions = new Map(current.captions.map((caption) => [caption.id, highlightInputRevision(caption)]));
     const changedIds = new Set<string>();
@@ -349,9 +352,9 @@ export async function applyPreparedWordHighlightBatch(
         return [];
       }
       const caption = order[index];
-      const { consulted } = planHighlightWindows(order, index, entry.planDurationMs);
+      const { consulted } = planHighlightWindows(order, index, entry.planDurationMs, cueTimes);
       if (caption.timingLocked || !isDeepStrictEqual(consulted.map(({ id }) => id), entry.consulted)
-        || !isDeepStrictEqual(overlappingHighlightCues(caption, allCues), entry.overlapping)
+        || !isDeepStrictEqual(overlappingHighlightCues(caption, allTimes.candidates(caption.startMs, caption.endMs)), entry.overlapping)
         || Object.entries(entry.inputRevisions).some(([id, revision]) => inputRevisions.get(id) !== revision)) {
         changedIds.add(caption.id);
         return [];

@@ -1,6 +1,7 @@
 import { useI18n } from '../i18n';
 import {
   forwardRef,
+  Fragment,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -9,6 +10,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type CSSProperties,
 } from 'react';
 import type { CaptionSegment } from '@kcs/shared';
 import { useSurfacePresence } from '../use-surface-presence';
@@ -27,6 +29,10 @@ import {
 import type { ReviewIssue, ReviewReason } from '../review';
 import { MIN_CAPTION_MS } from '../timing-edit';
 import { PanelHeaderGrip } from './PanelHeaderGrip';
+import { isFocusPreservingCaptionViewport } from '../caption-field-viewport';
+import { captionIndices } from '../caption-selection';
+import { useCaptionWindow } from './use-caption-window';
+import type { InvalidTimestampDrafts } from './TimestampInput';
 import { CaptionRow, type CaptionRowEvent } from './CaptionRow';
 import { prepareCaptionTiming, planCaptionTimingEdit } from '../caption-timing-transaction';
 import { splitCaptionForEditing, mergeCaptionsForEditing } from '../caption-word-structure';
@@ -93,10 +99,11 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   const { t, tn, tr } = useI18n();
   const list = useRef<HTMLDivElement | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
-  const rows = useRef<Record<string, HTMLDivElement | null>>({});
-  const textareas = useRef<Record<string, HTMLTextAreaElement | null>>({});
-  const focusText = useRef<Record<string, string>>({});
-  const focusTimingBasis = useRef<Record<string, CaptionSegment>>({});
+  const rows = useRef<Record<string, HTMLDivElement | null>>(Object.create(null));
+  const textareas = useRef<Record<string, HTMLTextAreaElement | null>>(Object.create(null));
+  const [timestampDrafts] = useState(() => ({ start: new Map() as InvalidTimestampDrafts, end: new Map() as InvalidTimestampDrafts }));
+  const focusText = useRef<Record<string, string>>(Object.create(null));
+  const focusTimingBasis = useRef<Record<string, CaptionSegment>>(Object.create(null));
   const pointerActionFocus = useRef<HTMLButtonElement | null>(null);
   const pendingAddFocus = useRef<{ id: string; from: HTMLButtonElement } | null>(null);
   const pendingViewportRestore = useRef<PendingViewportRestore | null>(null);
@@ -118,17 +125,31 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   const neighborLimits = preparedTiming.limits;
   const liveRowAction = useRef<(id: string, event: CaptionEditorAction) => boolean | void>(() => {});
   const dispatchRowAction = useCallback((id: string, event: CaptionEditorAction) => liveRowAction.current(id, event), []);
-  const registerRow = useCallback((id: string, element: HTMLDivElement | null) => { rows.current[id] = element; }, []);
-  const registerText = useCallback((id: string, element: HTMLTextAreaElement | null) => { textareas.current[id] = element; }, []);
+
+  const registerText = useCallback((id: string, element: HTMLTextAreaElement | null) => {
+    if (element) textareas.current[id] = element;
+    else delete textareas.current[id];
+  }, []);
   // Run before the viewport/focus layout effects, which can synchronously focus a row.
   useLayoutEffect(() => { liveRowAction.current = committedRowAction; });
-  const wordsNeedingReview = useMemo(() => new Set(highlightEnabled ? captions.filter((caption) => highlightAttention(caption) === 'needs-attention').map((caption) => caption.id) : []), [captions, highlightEnabled]);
   const issueMap = useMemo(() => new Map(issues.map((issue) => [issue.captionId, issue])), [issues]);
+  const [focusedRow, setFocusedRow] = useState<string | null>(null);
+  const [editingRow, setEditingRow] = useState<string | null>(null);
+  const [destination, setDestination] = useState<string | null>(null);
+  const pendingReveal = useRef<{ id: string; behavior: ScrollBehavior; center: boolean } | null>(null);
   const reviewIncludes = (caption: CaptionSegment) => issueMap.has(caption.id) && !caption.approved;
   const visible = useMemo(
-    () => reviewMode ? captions.filter(reviewIncludes) : captions,
-    [captions, issueMap, reviewMode],
+    () => reviewMode ? captions.filter(caption => reviewIncludes(caption) || caption.id === editingRow && !caption.approved) : captions,
+    [captions, issueMap, reviewMode, editingRow],
   );
+  const windowed = useCaptionWindow(list, visible, reviewMode, focusedRow, menuPresence.value, selectedIds[0], destination);
+  const { layout, observeRow } = windowed;
+  const registerRow = useCallback((id: string, key: string, element: HTMLDivElement | null) => {
+    if (key.startsWith('0:')) {
+      if (element) rows.current[id] = element; else delete rows.current[id];
+    }
+    observeRow(key, element);
+  }, [observeRow]);
   useLayoutEffect(() => {
     if (openMenuId || !menuActionTrigger.current) return;
     const opener = menuActionTrigger.current;
@@ -139,16 +160,26 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     const fallback = next ? rows.current[next]?.querySelector<HTMLButtonElement>('.row-more') : addButton.current;
     fallback?.focus({ preventScroll: true });
   }, [openMenuId, selectedIds, visible]);
-  const captionIndexMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (let i = 0; i < captions.length; i++) {
-      const id = captions[i]?.id;
-      if (id !== undefined && !map.has(id)) {
-        map.set(id, i);
+  const captionIndexMap = useMemo(() => captionIndices(captions), [captions]);
+  // A legacy duplicate has no stable logical identity through filtering or reordering.
+  // Keep its invalid text in the mounted field only; never restore it to a twin.
+  const duplicateCaptionIds = useMemo(() => {
+    const duplicate = new Set<string>();
+    if (captionIndexMap.size < captions.length) {
+      captions.forEach(({ id }, i) => { if (captionIndexMap.get(id) !== i) duplicate.add(id); });
+    }
+    return duplicate;
+  }, [captions, captionIndexMap]);
+
+  useEffect(() => {
+    for (const edge of ['start', 'end'] as const) {
+      const drafts = timestampDrafts[edge];
+      for (const [id, draft] of drafts) {
+        const i = captionIndexMap.get(id);
+        if (i === undefined || duplicateCaptionIds.has(id) || captions[i][edge === 'start' ? 'startMs' : 'endMs'] !== draft.valueMs) drafts.delete(id);
       }
     }
-    return map;
-  }, [captions]);
+  }, [captions, captionIndexMap, duplicateCaptionIds, timestampDrafts]);
 
   useEffect(() => {
     let resetTimer: number | undefined;
@@ -284,7 +315,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     if (!openMenuId) return;
     const close = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
-      if (!target?.closest(`[data-caption-menu="${openMenuId}"]`)) setOpenMenuId(null);
+      if (target?.closest<HTMLElement>('[data-caption-menu]')?.dataset.captionMenu !== openMenuId) setOpenMenuId(null);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 && !event.getModifierState('AltGraph')
@@ -318,9 +349,21 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   const reveal = (id: string, behavior: ScrollBehavior = 'smooth', forceCenter = false) => {
     const container = list.current;
     const row = rows.current[id];
-    if (!container || !row) return;
+    pendingReveal.current = null;
+    if (!container) return;
+    if (!row && windowed.index.position(id) !== undefined) {
+      // Mount the destination in flow at its indexed offset. Its real bounds
+      // are then available in layout, before paint, even for a multi-line cue.
+      pendingReveal.current = { id, behavior: 'instant', center: forceCenter };
+      setDestination(id);
+      return;
+    }
+    if (!row) return;
     const containerRect = container.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
+    const distant = windowed.virtual && (rowRect.top > containerRect.bottom + container.clientHeight
+      || rowRect.bottom < containerRect.top - container.clientHeight);
+    if (distant) behavior = 'instant';
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reviewMode) {
       const planned = planReviewScroll({
@@ -329,8 +372,10 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
         requestedBehavior: behavior, reducedMotion,
       });
       if (!planned) return;
-      autoScrollingUntil.current = performance.now() + (planned.behavior === 'smooth' ? 1200 : 180);
+      autoScrollingUntil.current = planned.behavior === 'smooth' ? performance.now() + 1200 : 0;
       container.scrollTo(planned);
+      if (planned.behavior !== 'smooth') windowed.recordInstantScroll();
+      if (distant) windowed.landed(row);
       return;
     }
     const trackingTop = containerRect.top + Math.max(54, containerRect.height * 0.22);
@@ -339,9 +384,17 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     if (!forceCenter && insideTrackingBand) return;
     const top = container.scrollTop + rowRect.top - containerRect.top - container.clientHeight * 0.43 + rowRect.height / 2;
     const actualBehavior = reducedMotion && behavior === 'smooth' ? 'instant' : behavior;
-    autoScrollingUntil.current = performance.now() + (actualBehavior === 'smooth' ? 1200 : 180);
+    autoScrollingUntil.current = actualBehavior === 'smooth' ? performance.now() + 1200 : 0;
     container.scrollTo({ top: Math.max(0, top), behavior: actualBehavior });
+    if (actualBehavior !== 'smooth') windowed.recordInstantScroll();
+    if (distant) windowed.landed(row);
   };
+
+  useLayoutEffect(() => {
+    const request = pendingReveal.current;
+    if (request && rows.current[request.id]) reveal(request.id, request.behavior, request.center);
+    if (destination) setDestination(null);
+  }, [destination]);
 
   const jumpToPlayhead = () => {
     const target = closestVisibleToPlayhead();
@@ -378,10 +431,10 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     const container = list.current;
     if (!container || !reviewMode) { reviewViewport.current = null; return; }
     const bounds = container.getBoundingClientRect();
-    const children = container.children;
+    const children = container.querySelectorAll<HTMLElement>('.caption-row');
     let low = 0;
     let high = children.length;
-    // Rows are in flow order. Search only the viewport, even on long caption projects.
+    // Mounted rows are in flow order, including any pinned outside the viewport.
     while (low < high) {
       const mid = (low + high) >> 1;
       const child = children.item(mid) as HTMLElement;
@@ -448,7 +501,15 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     }
   }, [captions, reviewMode, visible, selectedIds]);
 
-  const pauseFollowForBrowsing = () => setFollowPlayback((current) => current ? false : current);
+  const cancelAutoScroll = () => {
+    autoScrollingUntil.current = 0;
+    pendingReveal.current = null;
+    windowed.cancelLanding();
+  };
+  const pauseFollowForBrowsing = () => {
+    cancelAutoScroll();
+    setFollowPlayback(false);
+  };
   const preserveViewport = (beforeAnchorId: string | null, afterAnchorId: string | null, mutate: () => void) => {
     const container = list.current;
     const beforeRow = beforeAnchorId ? rows.current[beforeAnchorId] : null;
@@ -597,13 +658,14 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
           onSelect(id, false); return;
         case 'click': onSelect(id, event.extend, caption.startMs); return;
         case 'timeFocus': setFollowPlayback(false); return;
-        case 'editing': onEditingChange?.(event.editing); return;
+        case 'editing': setEditingRow(event.editing ? id : null); onEditingChange?.(event.editing); return;
         case 'timeCommit': {
           const accepted = patchTime(index!, { [event.edge === 'start' ? 'startMs' : 'endMs']: event.value });
           if (accepted) onEditCommit?.();
           return accepted;
         }
         case 'textFocus':
+          setEditingRow(id);
           focusText.current[id] = caption.text;
           focusTimingBasis.current[id] = caption;
           setFollowPlayback(false); onEditingChange?.(true); return;
@@ -611,7 +673,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
         case 'textBlur':
           onEditingChange?.(false);
           if ((focusText.current[id] ?? caption.text) !== event.text) { onTextCommit(); onEditCommit?.(); }
-          delete focusTimingBasis.current[id]; return;
+          delete focusTimingBasis.current[id]; delete focusText.current[id]; setEditingRow(null); return;
         case 'wordTiming': onWordTiming?.(id); return;
         case 'pointerAction': pointerActionFocus.current = event.button; return;
         case 'actionSelect': onSelect(id, false); return;
@@ -637,13 +699,14 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
 
   const hasWordTiming = Boolean(onWordTiming);
   // Row objects are unchanged between clock ticks inside one cue. Reuse the
-  // complete element list too; live menu/field actions dispatch after commit.
+  // visible element list too; live menu/field actions dispatch after commit.
   const renderedRows = useMemo(() => {
     if (typeof window !== 'undefined' && import.meta.env?.DEV) {
-      (window as unknown as { __STHANG_TEST_HOOKS__?: { onCaptionListBuild?: (count: number) => void } }).__STHANG_TEST_HOOKS__?.onCaptionListBuild?.(visible.length);
+      (window as unknown as { __STHANG_TEST_HOOKS__?: { onCaptionListBuild?: (count: number) => void } }).__STHANG_TEST_HOOKS__?.onCaptionListBuild?.(layout.items.length);
     }
     const reasonLabel = (reason: ReviewReason | undefined) => reason && t(`review.reason.${reason.code}.label`, reason.params);
-    return visible.map((caption) => {
+    return layout.items.map(({ i, gap }) => {
+        const caption = visible[i];
         const index = captionIndexMap.get(caption.id) ?? -1;
         const issue = issueMap.get(caption.id);
         const destructiveLocked = caption.textLocked || caption.timingLocked;
@@ -651,10 +714,14 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
         const hiddenNeighbor = reviewMode && nextCaption && !reviewIncludes(nextCaption);
         const nextLocked = captions[index + 1]?.textLocked || captions[index + 1]?.timingLocked;
         const mergeHint = hiddenNeighbor ? t('editor.captions.showAllToMerge', { number: index + 2 }) : destructiveLocked && nextLocked ? t('editor.captions.unlockBoth') : destructiveLocked ? t('editor.captions.unlockThis') : nextLocked ? t('editor.captions.unlockNext') : '';
-        return <CaptionRow key={caption.id} caption={caption} index={index}
+        const rowKey = windowed.index.rowKey(i);
+        return <Fragment key={rowKey}>
+          {gap > 0 && <div role="presentation" aria-hidden="true" style={{ height: gap }}/>}
+          <div role="listitem" data-row-key={rowKey} aria-posinset={i + 1} aria-setsize={visible.length}>
+          <CaptionRow rowKey={rowKey} timestampDrafts={duplicateCaptionIds.has(caption.id) ? undefined : timestampDrafts} caption={caption} index={index}
           active={active === caption.id} selected={selected.has(caption.id)} reviewMode={reviewMode}
           lower={neighborLimits.get(caption.id)?.lower ?? 0} upper={neighborLimits.get(caption.id)?.upper ?? durationMs}
-          wordNeedsReview={wordsNeedingReview.has(caption.id)}
+          wordNeedsReview={Boolean(highlightEnabled && selected.has(caption.id) && highlightAttention(caption) === 'needs-attention')}
           issueSeverity={issue?.severity}
           firstReason={reasonLabel(issue?.reasons[0])} secondReason={reasonLabel(issue?.reasons[1])} thirdReason={reasonLabel(issue?.reasons[2])}
           menuOpen={openMenuId === caption.id} registerRow={registerRow} registerText={registerText} dispatch={dispatchRowAction}
@@ -676,11 +743,11 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
               <div className="caption-menu-divider"/>
               <button role="menuitem" className="danger-action" disabled={destructiveLocked} onClick={(event) => { event.stopPropagation(); dispatchRowAction(caption.id, { type: 'menuAction', action: 'remove' }); }}><Trash2 size={14}/><span>{destructiveLocked ? t('editor.captions.unlockBeforeDelete') : t('editor.captions.delete')}</span></button>
             </div>}
-        />;
+        /></div></Fragment>;
       });
-  }, [captions, visible, captionIndexMap, issueMap, active, selected, reviewMode, neighborLimits, durationMs, wordsNeedingReview,
+  }, [captions, visible, captionIndexMap, issueMap, active, selected, reviewMode, neighborLimits, durationMs, highlightEnabled, layout,
     openMenuId, menuPresence.present, menuPresence.value, menuPresence.open, menuPlacement.up, menuPlacement.height,
-    hasWordTiming, registerRow, registerText, dispatchRowAction, t]);
+    timestampDrafts, duplicateCaptionIds, hasWordTiming, registerRow, registerText, dispatchRowAction, t]);
 
   return <div className="caption-panel" data-empty={captions.length === 0 || undefined}>
     <div className="panel-head">
@@ -696,13 +763,25 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     </div>
     <div
       ref={list}
-      className="caption-list"
+      className="caption-list" role="list" aria-label={t('editor.captions.title')}
+      style={{ '--caption-number-width': `${Math.max(2, String(captions.length).length)}ch` } as CSSProperties}
+      onFocusCapture={(event) => {
+        const row = event.target.closest<HTMLElement>('.caption-row');
+        if (row === event.target && !isFocusPreservingCaptionViewport(row)) windowed.expectNativeReveal(row);
+        setFocusedRow(row?.parentElement?.dataset.rowKey ?? null);
+      }}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocusedRow(null);
+      }}
+      onPointerDownCapture={cancelAutoScroll}
+      onKeyDownCapture={cancelAutoScroll}
       onWheelCapture={pauseFollowForBrowsing}
       onTouchMove={pauseFollowForBrowsing}
-      onScroll={() => { snapshotReviewViewport(); if (performance.now() > autoScrollingUntil.current) pauseFollowForBrowsing(); }}
+      onScroll={() => { const corrected = windowed.onScroll(); snapshotReviewViewport(); if (!corrected && performance.now() > autoScrollingUntil.current) pauseFollowForBrowsing(); }}
     >
       {visible.length === 0 && <div className="review-empty">{captions.length ? t('editor.captions.noneToReview') : tr('editor.captions.empty', {}, {})}</div>}
       {renderedRows}
+      {layout.tail > 0 && <div role="presentation" aria-hidden="true" style={{ height: layout.tail }}/> }
     </div>
   </div>;
 });

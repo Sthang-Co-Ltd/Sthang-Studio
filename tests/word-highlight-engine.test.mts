@@ -9,6 +9,7 @@ import {
 } from '@kcs/shared';
 import type { WordHighlightDependencies } from '../apps/server/src/services/word-highlight-engine.js';
 import type { WindowWord } from '../apps/server/src/services/local-timing.js';
+import { TimeRangeIndex } from '../apps/server/src/services/time-range-index.js';
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sthang-word-highlight-engine-'));
 process.env.STHANG_STUDIO_STATE_ROOT = root;
@@ -17,13 +18,63 @@ process.env.DOTENV_CONFIG_QUIET = 'true';
 process.env.GEMINI_API_KEY = '';
 const {
   createWordHighlightEngine, highlightFrameTime, highlightOccurrencesCollide, mapHighlightWords,
-  orderHighlightCaptions, planHighlightWindows,
+  orderHighlightCaptions, planHighlightWindows, guardPreparedHighlightTracks, overlappingHighlightCues,
 } = await import('../apps/server/src/services/word-highlight-engine.js');
 const { LocalTimingUnavailableError } = await import('../apps/server/src/services/local-timing.js');
 after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 8 }));
 
 const clock = { sampleCount: 80_000, sampleRate: 16_000, frameCount: 5_000 };
 const cue = (id: string, text: string, startMs = 100, endMs = 250): CaptionSegment => ({ id, text, startMs, endMs });
+
+test('window index retains nested guards and original consultation order across ties and invalid legacy times', () => {
+  const sorted = orderHighlightCaptions(Array.from({ length: 81 }, (_, i) =>
+    cue(String(i), 'ខ្មែរ', Math.floor(i / 3) * 930, Math.floor(i / 3) * 930 + (i % 17 ? 600 : 7000))));
+  for (const order of [sorted, [...sorted, cue('invalid', 'x', NaN, 200)]]) {
+    const times = new TimeRangeIndex(order);
+    for (let i = 0; i < sorted.length; i++) {
+      assert.deepEqual(planHighlightWindows(order, i, 34_000, times), planHighlightWindows(order, i, 34_000));
+    }
+  }
+  const shuffled = [sorted[11], sorted[0], sorted[6], sorted[1], sorted[3]];
+  const index = new TimeRangeIndex(shuffled);
+  for (let t = 0; t < 7_000; t += 30) {
+    assert.deepEqual(index.candidates(t, t + 400), shuffled.filter(c => c.startMs <= t + 400 && c.endMs >= t));
+  }
+  const point = cue('point', 'x', 50, 50);
+  const adjacent = [cue('left', 'x', 0, 50), point, cue('right', 'x', 50, 100)];
+  const points = new TimeRangeIndex(adjacent);
+  assert.deepEqual(points.candidates(50, 50), adjacent);
+  for (const [from, to] of [[NaN, 50], [0, Infinity], [50, 25]]) {
+    assert.deepEqual(points.candidates(from, to), adjacent);
+  }
+});
+
+test('an endpoint contact cannot hide a later overlapping cue in an unordered or invalid timeline', () => {
+  const target = cue('target', 'one', 100, 250);
+  const touching = cue('touching', 'two', 250, 300);
+  const peer = cue('peer', 'three', 180, 400);
+  const track = { version: 1 as const, evidence: 2 as const, text: target.text,
+    words: [{ id: 'word', startOffset: 0, endOffset: 3, startMs: 190, endMs: 220, source: 'aligned' as const }] };
+  for (const order of [
+    [target, touching, peer],
+    orderHighlightCaptions([target, touching, cue('legacy', 'bad', NaN, 350), peer]),
+  ]) {
+    const candidates = new TimeRangeIndex(order).candidates(target.startMs, target.endMs);
+    assert.deepEqual(overlappingHighlightCues(target, candidates).map(row => row.id), ['peer']);
+    const [guarded] = guardPreparedHighlightTracks([{ caption: target, consulted: [target], track }], order);
+    assert.equal(guarded.words[0].issue, 'ambiguous-occurrence');
+  }
+});
+
+test('publication detects a repeated acoustic occurrence even outside both selected cues', () => {
+  const early = cue('early', 'one', 0, 500), late = cue('late', 'one', 7000, 7600);
+  const selected = [late, early].map(caption => ({
+    caption, consulted: [caption], track: { version: 1 as const, evidence: 2 as const, text: caption.text,
+      words: [{ id: caption.id, startOffset: 0, endOffset: 3, startMs: 3300, endMs: 3650, source: 'aligned' as const }] },
+  }));
+  const guarded = guardPreparedHighlightTracks(selected, [early, late]);
+  assert.deepEqual(guarded.map(track => track.words[0].issue), ['ambiguous-occurrence', 'ambiguous-occurrence']);
+});
 const anchor = (text: string, startFrame: number, endFrame: number, peak = 0.01): WindowWord => ({
   line: 0, text, startFrame, endFrame, score: 0.2, peak,
 });

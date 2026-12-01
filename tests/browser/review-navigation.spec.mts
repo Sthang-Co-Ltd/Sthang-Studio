@@ -80,8 +80,9 @@ test('row approval preserves the next caption position and transfers keyboard fo
     const current = rows.find((candidate, index) => index < rows.length - 3 &&
       candidate.getBoundingClientRect().top >= rect.top + 135 &&
       candidate.getBoundingClientRect().bottom <= rect.bottom - 180);
-    const next = current?.nextElementSibling as HTMLElement | null;
-    const later = next?.nextElementSibling as HTMLElement | null;
+    const index = current ? rows.indexOf(current) : -1;
+    const next = index >= 0 ? rows[index + 1] : undefined;
+    const later = index >= 0 ? rows[index + 2] : undefined;
     return { current: current?.dataset.captionId, next: next?.dataset.captionId, later: later?.dataset.captionId };
   });
   expect(targets.current).toBeTruthy();
@@ -89,12 +90,12 @@ test('row approval preserves the next caption position and transfers keyboard fo
   expect(targets.later).toBeTruthy();
 
   const next = row(page, targets.next!);
-  const nextPosition = await next.evaluate((node) => node.getBoundingClientRect().top - node.parentElement!.getBoundingClientRect().top);
+  const nextPosition = await next.evaluate((node) => node.getBoundingClientRect().top - node.closest('.caption-list')!.getBoundingClientRect().top);
   await approveRow(page, targets.current!).click();
   await expect(row(page, targets.current!)).toHaveCount(0);
   await expect(approveRow(page, targets.next!)).toBeFocused();
   await expect(next).toHaveClass(/selected-range/);
-  expect(await next.evaluate((node) => node.getBoundingClientRect().top - node.parentElement!.getBoundingClientRect().top)).toBeCloseTo(nextPosition, 0);
+  expect(await next.evaluate((node) => node.getBoundingClientRect().top - node.closest('.caption-list')!.getBoundingClientRect().top)).toBeCloseTo(nextPosition, 0);
 
   await page.keyboard.press('Enter');
   await expect(row(page, targets.next!)).toHaveCount(0);
@@ -114,20 +115,20 @@ test('Approve & next preserves a surviving decision row without stealing focus f
     const current = rows.find((candidate, index) => index < rows.length - 2 &&
       candidate.getBoundingClientRect().top >= rect.top + 135 &&
       candidate.getBoundingClientRect().bottom <= rect.bottom - 180);
-    return { current: current?.dataset.captionId, next: (current?.nextElementSibling as HTMLElement | null)?.dataset.captionId };
+    return { current: current?.dataset.captionId, next: current && rows[rows.indexOf(current) + 1]?.dataset.captionId };
   });
   expect(targets.current).toBeTruthy();
   expect(targets.next).toBeTruthy();
   await row(page, targets.current!).click();
   await expect(row(page, targets.current!)).toHaveClass(/selected-range/);
   const next = row(page, targets.next!);
-  const before = await next.evaluate((node) => node.getBoundingClientRect().top - node.parentElement!.getBoundingClientRect().top);
+  const before = await next.evaluate((node) => node.getBoundingClientRect().top - node.closest('.caption-list')!.getBoundingClientRect().top);
 
   const approve = review(page).getByRole('button', { name: 'Approve & next', exact: true });
   await approve.click();
   await expect(row(page, targets.current!)).toHaveCount(0);
   await expect(next).toHaveClass(/selected-range/);
-  expect(await next.evaluate((node) => node.getBoundingClientRect().top - node.parentElement!.getBoundingClientRect().top)).toBeCloseTo(before, 0);
+  expect(await next.evaluate((node) => node.getBoundingClientRect().top - node.closest('.caption-list')!.getBoundingClientRect().top)).toBeCloseTo(before, 0);
   await expect(approve).toBeFocused();
 });
 

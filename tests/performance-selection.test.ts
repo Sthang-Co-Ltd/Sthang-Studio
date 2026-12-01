@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CaptionSegment, CaptionProject } from '@kcs/shared';
 import { summarizeProject } from '../packages/shared/src/project-summary.js';
-import { captionIndices, playbackSelectionIndex, selectedCaptionRange } from '../apps/web/src/caption-selection.js';
+import { captionClockIndex, captionIndices, playbackSelectionIndex, selectedCaptionRange } from '../apps/web/src/caption-selection.js';
 
 const cue = (id: string, startMs: number, endMs: number): CaptionSegment => ({ id, startMs, endMs, text: `ខ្មែរ ${id}` });
 function reference(captions: CaptionSegment[], anchor: string | null, end: string | null, time: number) {
@@ -41,4 +41,17 @@ test('summary includes only the home contract and does not read or expose transc
   assert.deepEqual(result, { id: 'p', title: 'ខ្មែរ', createdAt: '2026-01-01', updatedAt: '2026-01-02', captionCount: 1 });
   result.title = 'changed';
   assert.equal(project.title, 'ខ្មែរ');
+});
+
+test('clock lookup matches the original active and fallback rules for sorted and legacy overlapping cues', () => {
+  const cues = [[20,60],[20,40],[25,30],[50,100],[120,180]].map(([startMs,endMs],i) => ({id:String(i),text:'text',startMs,endMs}));
+  for (const rows of [[], cues, [...cues].reverse()]) {
+    const lookup = captionClockIndex(rows);
+    for (let time = -5; time <= 185; time++) {
+      assert.deepEqual(lookup(time), {
+        active: rows.find(c => c.startMs <= time && time < c.endMs) ?? null,
+        fallback: playbackSelectionIndex(rows, time),
+      });
+    }
+  }
 });

@@ -4,7 +4,7 @@ import type { CaptionSegment } from '@kcs/shared';
 import { AudioLines, CheckCircle2, CircleAlert, Clock3, LockKeyhole, MoreHorizontal, PencilLine } from 'lucide-react';
 import type { ReviewSeverity } from '../review';
 import { MIN_CAPTION_MS } from '../timing-edit';
-import { TimestampInput } from './TimestampInput';
+import { TimestampInput, type InvalidTimestampDrafts } from './TimestampInput';
 
 export type CaptionRowEvent =
   | { type: 'focus'; target: EventTarget | null }
@@ -23,6 +23,7 @@ export type CaptionRowEvent =
   | { type: 'toggleMenu'; trigger: HTMLButtonElement };
 
 interface Props {
+  rowKey: string;
   caption: CaptionSegment;
   index: number;
   active: boolean;
@@ -37,7 +38,8 @@ interface Props {
   thirdReason: string | undefined;
   menuOpen: boolean;
   menu: ReactNode;
-  registerRow(id: string, element: HTMLDivElement | null): void;
+  timestampDrafts?: { start: InvalidTimestampDrafts; end: InvalidTimestampDrafts };
+  registerRow(id: string, key: string, element: HTMLDivElement | null): void;
   registerText(id: string, element: HTMLTextAreaElement | null): void;
   dispatch(id: string, event: CaptionRowEvent): boolean | void;
 }
@@ -57,14 +59,16 @@ const qualityTitleKey = (caption: CaptionSegment) => caption.timingSource === 'm
 export const CaptionRow = memo(function CaptionRow({
   caption, index, active, selected, reviewMode, lower, upper, wordNeedsReview,
   issueSeverity, firstReason, secondReason, thirdReason, menuOpen, menu,
-  registerRow, registerText, dispatch,
+  registerRow, registerText, dispatch, timestampDrafts, rowKey,
 }: Props) {
   const { t } = useI18n();
   if (typeof window !== 'undefined' && import.meta.env?.DEV) {
     (window as unknown as { __STHANG_TEST_HOOKS__?: { onCaptionRowRender?: (id: string) => void } }).__STHANG_TEST_HOOKS__?.onCaptionRowRender?.(caption.id);
   }
-  const rowRef = useCallback((element: HTMLDivElement | null) => registerRow(caption.id, element), [caption.id, registerRow]);
-  const textRef = useCallback((element: HTMLTextAreaElement | null) => registerText(caption.id, element), [caption.id, registerText]);
+  const rowRef = useCallback((element: HTMLDivElement | null) => registerRow(caption.id, rowKey, element), [caption.id, rowKey, registerRow]);
+  const textRef = useCallback((element: HTMLTextAreaElement | null) => {
+    if (rowKey.startsWith('0:')) registerText(caption.id, element);
+  }, [caption.id, rowKey, registerText]);
   const destructiveLocked = caption.textLocked || caption.timingLocked;
   const send = (event: CaptionRowEvent) => dispatch(caption.id, event);
   const rowState = selected && active ? t('editor.row.selectedAtPlayhead')
@@ -80,11 +84,11 @@ export const CaptionRow = memo(function CaptionRow({
     <span className={`quality-dot quality-${caption.timingSource === 'manual' ? 'manual' : caption.timingQuality || 'medium'}`} role="img" aria-label={t(qualityTitleKey(caption))} title={t(qualityTitleKey(caption))}>{qualityIcon(caption)}</span>
     <span className="row-index">{index + 1}</span>
     <div className="time-stack">
-      <TimestampInput valueMs={caption.startMs} label={t('editor.row.start', { number: index + 1 })}
+      <TimestampInput drafts={timestampDrafts?.start} captionId={caption.id} valueMs={caption.startMs} label={t('editor.row.start', { number: index + 1 })}
         minMs={lower} maxMs={caption.endMs - MIN_CAPTION_MS} disabled={caption.timingLocked}
         onFocus={() => send({ type: 'timeFocus' })} onEditingChange={(editing) => send({ type: 'editing', editing })}
         onCommit={(value) => send({ type: 'timeCommit', edge: 'start', value })}/>
-      <TimestampInput valueMs={caption.endMs} label={t('editor.row.end', { number: index + 1 })}
+      <TimestampInput drafts={timestampDrafts?.end} captionId={caption.id} valueMs={caption.endMs} label={t('editor.row.end', { number: index + 1 })}
         minMs={caption.startMs + MIN_CAPTION_MS} maxMs={upper} disabled={caption.timingLocked}
         onFocus={() => send({ type: 'timeFocus' })} onEditingChange={(editing) => send({ type: 'editing', editing })}
         onCommit={(value) => send({ type: 'timeCommit', edge: 'end', value })}/>

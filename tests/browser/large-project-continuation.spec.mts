@@ -1,3 +1,4 @@
+import { expectCaptionWindow, scrollToCaption } from './caption-window.mjs';
 import { test as base, expect, type Page } from '@playwright/test';
 import fs from 'node:fs/promises';
 import { createCaptionData, serializeCaptionFile } from '../../packages/shared/src/index.js';
@@ -42,10 +43,10 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 
-// Fixture IDs identify the row without repeating an accessibility scan of all
-// 5,000 rows. Still require the native textbox's exact role and accessible name.
-const field = (page: Page, index: number) => page.locator(`[data-caption-id="scale-${index}"]`)
-  .getByRole('textbox', { name: `Caption ${index + 1} text`, exact: true });
+async function field(page: Page, index: number) {
+  await scrollToCaption(page, index + 1);
+  return page.locator(`[data-caption-id="scale-${index}"]`).getByRole('textbox', { name: `Caption ${index + 1} text`, exact: true });
+}
 const recoveryNotice = (page: Page) => page.getByRole('region', { name: 'Unfinished edit recovery', exact: true });
 // Keep the accessibility-role assertion, but avoid scanning all 5,000 caption
 // rows for a notice that is owned by the small, persistent toast stack.
@@ -61,7 +62,7 @@ async function recoveryRecords(page: Page) {
  * A later blur may trigger a successful save and erase this evidence.
  */
 async function expectBoundedFocusedRecovery(page: Page, index: number) {
-  await expect(field(page, index)).toBeFocused();
+  await expect(await field(page, index)).toBeFocused();
   await expect.poll(async () => (await recoveryRecords(page)).length).toBe(1);
   const [record] = await recoveryRecords(page);
   expect(record.bytes).toBeGreaterThan(0);
@@ -77,10 +78,10 @@ async function reopenAfterInterruptedEditing(page: Page) {
   });
   await page.reload();
   await page.getByRole('button', { name: /Audit landscape/ }).click();
-  await expect(page.locator('.caption-row')).toHaveCount(COUNT);
+  await expectCaptionWindow(page, COUNT);
 }
 
-test('5,000 native rows preserve first/middle/last caret and Khmer composition in bounded immediate recovery, then restore on reload', async ({ page }, testInfo) => {
+test('5,000 captions preserve first/middle/last caret and Khmer composition in bounded immediate recovery, then restore on reload', async ({ page }, testInfo) => {
   let failWrites = true;
   await page.route('**/api/projects/landscape/captions', (route) =>
     route.request().method() === 'PUT' && failWrites
@@ -88,9 +89,9 @@ test('5,000 native rows preserve first/middle/last caret and Khmer composition i
       : route.fallback());
   const saved = structuredClone(state.projects[0].captions);
   await openProject(page);
-  await expect(page.locator('.caption-row')).toHaveCount(COUNT);
+  await expectCaptionWindow(page, COUNT);
 
-  const first = field(page, 0);
+  const first = await field(page, 0);
   // IME cancellation/completion can deliver compositionend with the original
   // value. It must not revoke an approval or enqueue a whole-project save.
   await first.focus();
@@ -130,7 +131,7 @@ test('5,000 native rows preserve first/middle/last caret and Khmer composition i
     .toEqual([6 + 'ថ្មី '.length, 6 + 'ថ្មី '.length]);
   const firstRecovery = await expectBoundedFocusedRecovery(page, 0);
 
-  const middle = field(page, Math.floor(COUNT / 2));
+  const middle = await field(page, Math.floor(COUNT / 2));
   const middleText = 'MIDDLE caption កម្ពុជាថ្មី';
   await middle.fill('MIDDLE caption កម្ពុជា');
   await middle.dispatchEvent('compositionstart', { data: 'ថ្មី' });
@@ -142,7 +143,7 @@ test('5,000 native rows preserve first/middle/last caret and Khmer composition i
   const middleRecovery = await expectBoundedFocusedRecovery(page, Math.floor(COUNT / 2));
   expect(middleRecovery).not.toBe(firstRecovery);
 
-  const last = field(page, COUNT - 1);
+  const last = await field(page, COUNT - 1);
   const lastText = 'LAST caption កម្ពុជា exact!';
   await last.fill('LAST caption កម្ពុជា exact');
   await page.keyboard.insertText('!');
@@ -154,13 +155,13 @@ test('5,000 native rows preserve first/middle/last caret and Khmer composition i
 
   await reopenAfterInterruptedEditing(page);
   await expect(recoveryNotice(page).getByRole('button', { name: 'Restore draft', exact: true })).toBeEnabled();
-  await expect(field(page, 0)).toHaveValue(saved[0].text);
+  await expect(await field(page, 0)).toHaveValue(saved[0].text);
   failWrites = false;
   await recoveryNotice(page).getByRole('button', { name: 'Restore draft', exact: true }).click();
-  await expect(field(page, 0)).toHaveValue(firstText);
-  await expect(field(page, Math.floor(COUNT / 2))).toHaveValue(middleText);
-  await expect(field(page, COUNT - 1)).toHaveValue(lastText);
-  await expect(field(page, 3400)).toHaveValue(saved[3400].text);
+  await expect(await field(page, 0)).toHaveValue(firstText);
+  await expect(await field(page, Math.floor(COUNT / 2))).toHaveValue(middleText);
+  await expect(await field(page, COUNT - 1)).toHaveValue(lastText);
+  await expect(await field(page, 3400)).toHaveValue(saved[3400].text);
   expect(state.projects[0].captions).toEqual(saved);
 
   await page.locator('.save-action').click();
@@ -173,9 +174,9 @@ test('5,000 native rows preserve first/middle/last caret and Khmer composition i
 
   await page.reload();
   await page.getByRole('button', { name: /Audit landscape/ }).click();
-  await expect(field(page, 0)).toHaveValue(firstText);
-  await expect(field(page, Math.floor(COUNT / 2))).toHaveValue(middleText);
-  await expect(field(page, COUNT - 1)).toHaveValue(lastText);
+  await expect(await field(page, 0)).toHaveValue(firstText);
+  await expect(await field(page, Math.floor(COUNT / 2))).toHaveValue(middleText);
+  await expect(await field(page, COUNT - 1)).toHaveValue(lastText);
   await expect(recoveryNotice(page)).toHaveCount(0);
 });
 
@@ -201,18 +202,18 @@ test('5,000 rows retain distant Find, menu and timing changes through failed sav
   state.projects[0].captions[COUNT - 1].approved = false;
   const saved = structuredClone(state.projects[0].captions);
   await openProject(page);
-  await expect(page.locator('.caption-row')).toHaveCount(COUNT);
+  await expectCaptionWindow(page, COUNT);
 
   const deniedSave = page.waitForResponse((response) => response.request().method() === 'PUT'
     && response.url().includes('/api/projects/landscape/captions') && response.status() === 503);
   const editedFirst = 'Keep my Khmer correction កម្ពុជា';
-  await field(page, 0).fill(editedFirst);
-  await field(page, 1).focus(); // Text blur submits a save; the fixture refuses it.
+  await (await field(page, 0)).fill(editedFirst);
+  await (await field(page, 1)).focus(); // Text blur submits a save; the fixture refuses it.
   expect((await deniedSave).status()).toBe(503);
   await expect(saveFailure(page)).toBeVisible();
   await expect(saveFailure(page)).toContainText('Your edits are still here.');
   expect(failedRequests).toBeGreaterThan(0);
-  await expect(field(page, 1)).toBeFocused();
+  await expect(await field(page, 1)).toBeFocused();
   await expect(page.locator('.workspace')).toHaveClass(/has-save-failure/);
   await expect(page.locator('.workspace')).toHaveClass(/has-persistent-recovery/);
   await expect(page.getByRole('button', { name: 'Download edits', exact: true })).toHaveCount(1);
@@ -222,23 +223,29 @@ test('5,000 rows retain distant Find, menu and timing changes through failed sav
   await expect(findDialog).toBeVisible();
   await findDialog.getByLabel('Find', { exact: true }).fill('UNIQUE-5000');
   await expect(findDialog.locator('.find-summary')).toContainText(/^1\s*match in 1 caption\b/);
-  await findDialog.getByRole('button', { name: 'Close find and correct' }).click();
+  const jump = findDialog.getByRole('button', { name: 'Go to caption 5000', exact: true });
+  await jump.focus();
+  await jump.press('Enter');
   await expect(findDialog).toBeHidden();
+  const foundRow = page.locator('[data-caption-id="scale-4999"]');
+  await expect(foundRow).toBeFocused();
+  await expect(foundRow).toBeInViewport();
 
   await page.getByRole('button', { name: 'More actions for caption 5000', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Lock text', exact: true }).click();
-  await expect(field(page, COUNT - 1)).toHaveAttribute('readonly', '');
-  await expect(field(page, 0)).toHaveValue(editedFirst);
+  await expect(await field(page, COUNT - 1)).toHaveAttribute('readonly', '');
+  await expect(await field(page, 0)).toHaveValue(editedFirst);
 
+  await scrollToCaption(page, 1);
   const start = page.getByLabel('Caption 1 start time', { exact: true });
   await start.fill('0.350');
-  await field(page, 1).focus(); // Commit timing through the native timestamp field.
+  await (await field(page, 1)).focus(); // Commit timing through the native timestamp field.
   await expect(start).toHaveValue('00:00.350');
-  await expect(field(page, 0)).toHaveValue(editedFirst);
-  await expect(field(page, 3400)).toHaveValue(saved[3400].text);
+  await expect(await field(page, 0)).toHaveValue(editedFirst);
+  await expect(await field(page, 3400)).toHaveValue(saved[3400].text);
 
   await page.getByRole('button', { name: 'Back to Home', exact: true }).click();
-  await expect(page.locator('.caption-row')).toHaveCount(COUNT);
+  await expectCaptionWindow(page, COUNT);
   await expect(page.getByRole('region', { name: 'Recent projects', exact: true })).toHaveCount(0);
   await expect(saveFailure(page)).toBeVisible();
   expect(state.projects[0].captions).toEqual(saved);
@@ -282,7 +289,7 @@ for (const focusEntry of ['pointer', 'keyboard'] as const) test('5,000-row mobil
   await page.setViewportSize({ width: 390, height: 844 });
   const saved = structuredClone(state.projects[0].captions);
   await openProject(page);
-  await expect(page.locator('.caption-row')).toHaveCount(COUNT);
+  await expectCaptionWindow(page, COUNT);
   await page.evaluate((prefix) => {
     const original = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key: string, value: string) {
@@ -291,7 +298,7 @@ for (const focusEntry of ['pointer', 'keyboard'] as const) test('5,000-row mobil
     };
   }, recoveryPrefix);
 
-  const last = field(page, COUNT - 1);
+  const last = await field(page, COUNT - 1);
   const updated = 'Final caption storage protection កម្ពុជា';
   if (focusEntry === 'pointer') await last.click();
   else {
@@ -396,7 +403,7 @@ for (const focusEntry of ['pointer', 'keyboard'] as const) test('5,000-row mobil
     ? { ...caption, text: updated, approved: false } : caption));
 });
 
-test('5,000 captions keep their player and fields through Appearance, saving and complete Unicode SRT download', async ({ page }, testInfo) => {
+test('5,000 captions keep their player and list through Appearance, saving and complete Unicode SRT download', async ({ page }, testInfo) => {
   const revision = 'c'.repeat(64);
   const handoffs: Array<{ action: string; body: any }> = [];
   await page.route('**/api/caption-handoff/**', async (route) => {
@@ -425,8 +432,7 @@ test('5,000 captions keep their player and fields through Appearance, saving and
   await openProject(page);
   await seek(page, 1200);
   await page.evaluate(() => {
-    (window as any).__largeHandoffNodes = ['.media-stage video', '[data-caption-id="scale-0"] textarea',
-      '[data-caption-id="scale-2500"] textarea', '[data-caption-id="scale-4999"] textarea']
+    (window as any).__largeHandoffNodes = ['.media-stage video', '.caption-list']
       .map(selector => ({ selector, node: document.querySelector(selector) }));
   });
   await page.locator('.stage-rail').getByRole('button', { name: 'Appearance', exact: true }).click();
@@ -439,7 +445,7 @@ test('5,000 captions keep their player and fields through Appearance, saving and
   await page.locator('.stage-rail').getByRole('button', { name: 'Export', exact: true }).click();
   await page.getByRole('button', { name: /Captions file/ }).click();
   const lastText = 'Final saved SRT caption កម្ពុជាថ្មី';
-  await field(page, COUNT - 1).fill(lastText);
+  await (await field(page, COUNT - 1)).fill(lastText);
   const downloadEvent = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download SRT', exact: true }).click();
   const download = await downloadEvent;
@@ -454,7 +460,7 @@ test('5,000 captions keep their player and fields through Appearance, saving and
   expect(state.projects[0].captions[2500]).toEqual(saved[2500]);
   expect(handoffs.map(call => call.action)).toEqual(['summary', 'export']);
   expect(handoffs[1].body.captions).toBeUndefined();
-  await expect(page.locator('.caption-row')).toHaveCount(COUNT);
+  await expectCaptionWindow(page, COUNT);
   expect(await page.evaluate(() => (window as any).__largeHandoffNodes.every(
     ({ selector, node }: { selector: string; node: Element | null }) => node !== null && node === document.querySelector(selector),
   ))).toBe(true);

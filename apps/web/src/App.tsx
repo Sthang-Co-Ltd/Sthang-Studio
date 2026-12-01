@@ -1621,12 +1621,11 @@ export default function App() {
     expandAfterError={latestCaptionJob?.status === 'failed' && /google|gemini|model|safety/i.test(latestCaptionJob.error || '')}
     onApply={saveGenerationModel}/> : null;
 
-  const selection = useCaptionSelection(draft, selectionAnchor, selectionEnd, time * 1000);
+  const { active, selection } = useCaptionSelection(draft, selectionAnchor, selectionEnd, time * 1000);
   const selectedReviewReasons = issueMap.get(selection.captions[0]?.id)?.reasons;
   const selectionIntent = useRef({ ids: [] as string[], startMs: 0, endMs: 0 });
   selectionIntent.current = { ids: [...selection.ids], startMs: selection.startMs, endMs: selection.endMs };
 
-  const active = useMemo(() => draft.find((caption) => time * 1000 >= caption.startMs && time * 1000 < caption.endMs) ?? null, [draft, time]);
   const proposedPreviewRange = useMemo(() => {
     if (!proposal) return [] as CaptionSegment[];
     const original = captionTextForEditing(proposal.proposedCaptions);
@@ -1715,7 +1714,7 @@ export default function App() {
     }
   };
   useEffect(() => { setPreviewResolution('source'); setLiveAppearance(null); }, [project?.id, project?.media.filename]);
-  const videoActive = useMemo(() => videoCaptions.find((caption) => time * 1000 >= caption.startMs && time * 1000 < caption.endMs) ?? null, [videoCaptions, time]);
+  const videoActive = useMemo(() => videoCaptions === draft ? active : videoCaptions.find((caption) => time * 1000 >= caption.startMs && time * 1000 < caption.endMs) ?? null, [videoCaptions, draft, active, time]);
   const reviewFocusMode = profile?.preferences.reviewFocusMode || 'brackets-label';
   const reviewFocusActive = useMemo(() => {
     if (!reviewMode || reviewFocusMode === 'off' || !videoActive) return false;
@@ -4694,7 +4693,12 @@ export default function App() {
     <ProfileDoctor languageSaving={languageSaving} onInterfaceLanguage={setInterfaceLanguage} open={showProfile} initialTab={settingsTab} llmSettings={llmSettings} profile={profile} doctor={doctor} doctorLoadState={doctorLoadState} doctorError={doctorError} doctorErrorIsServerText={doctorErrorIsServerText} busy={!!busy} currentContext={project ? contextPayload() : null}
       profileLoadFailed={startupErrors.includes('Preferences')} aiLoadFailed={startupErrors.includes('AI connection')} onRetryLoad={() => setStartupAttempt((value) => value + 1)}
       onClose={() => setShowProfile(false)} onSave={saveProfilePatch} onImport={importProfile} onRunDoctor={runDoctor} onApplyPack={applyTopicPack} onSaveLlm={saveLlmSettings} onTestLlm={api.testLlmConnection} onForgetLlm={forgetLlmKey} storageStatus={savedStorage.status} storageChecking={savedStorage.checking} storageError={savedStorage.errorMessage ? t(savedStorage.errorMessage.key) : savedStorage.error} onRecheckStorage={() => void savedStorage.recheck()}/>
-    <FindReplacePanel key={mediaKey} open={showFindReplace} captions={draft} selectedIds={selection.ids} initialSearch={selection.captions.length === 1 ? selection.captions[0].text : ''} onClose={() => setShowFindReplace(false)} onApply={(next, message) => { updateDraft(next, undefined, 'text'); setNotice(message); }} onRemember={rememberReplacement}/>
+    <FindReplacePanel key={mediaKey} open={showFindReplace} captions={draft} selectedIds={selection.ids} initialSearch={selection.captions.length === 1 ? selection.captions[0].text : ''} onClose={() => setShowFindReplace(false)}
+      onJump={(caption) => {
+        cancelPlayback(); media.current?.pause();
+        if (reviewMode && (caption.approved || !issueMap.has(caption.id))) { setReviewMode(false); setWorkspaceTool(null); }
+        selectCaption(caption.id, false, caption.startMs);
+      }} onApply={(next, message) => { updateDraft(next, undefined, 'text'); setNotice(message); }} onRemember={rememberReplacement}/>
     <HistoryPanel open={showHistory} entries={historyEntries} busy={!!busy} loadState={historyLoadState} onClose={closeHistory} onRefresh={() => void loadHistory()} onRestore={(id) => void restoreHistory(id)}/>
     <UpdatePanel open={showUpdates} safety={{ dirty: unfinishedChanges, textEditing, reviewMode, proposalOpen: Boolean(proposal), busy: Boolean(busy), activeJobs: activeJobs.length }} onClose={() => setShowUpdates(false)} onError={setError} onNotice={setNotice}/>
     <NewUserGuide
@@ -4940,7 +4944,7 @@ export default function App() {
           </div>
       ) : null}
       captions={
-        <CaptionEditor ref={editor} captions={draft} durationMs={mediaDurationMs} highlightEnabled={previewAppearance.highlightMode === 'word'} onWordTiming={openWordTiming} onNotice={setNotice}
+        <CaptionEditor key={mediaKey} ref={editor} captions={draft} durationMs={mediaDurationMs} highlightEnabled={previewAppearance.highlightMode === 'word'} onWordTiming={openWordTiming} onNotice={setNotice}
         active={active?.id || null} playheadMs={time * 1000} selectedIds={selection.ids} issues={issues} reviewMode={reviewMode} onChange={updateDraft} onSeek={seek} onSelect={selectCaption} onTextCommit={() => void saveDraft(true, 'text-edit', true)} onEditCommit={() => { if (reviewMode && selection.captions.length) schedulePlayback(replaySelection); }} onReviewComplete={() => { cancelPlayback(); media.current?.pause(); }} onEditingChange={setTextEditing}/>
       }
     >

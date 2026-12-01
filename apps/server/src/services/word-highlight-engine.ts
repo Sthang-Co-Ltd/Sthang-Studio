@@ -12,6 +12,7 @@ import {
   type WindowVariantName, type WindowWord,
 } from './local-timing.js';
 import { store } from './store.js';
+import { TimeRangeIndex } from './time-range-index.js';
 
 export const wordHighlightEngineVersion = 'word-highlight-v1';
 // KFA's trellis is float64: the hard caps reserve 8 MB with context and 64 MB target-only.
@@ -109,10 +110,9 @@ export function sameSavedHighlightTrack(
   return isDeepStrictEqual(JSON.parse(JSON.stringify(first ?? null)), JSON.parse(JSON.stringify(second ?? null)));
 }
 
-export function overlappingHighlightCues(caption: CaptionSegment, order: CaptionSegment[]): HighlightCueBounds[] {
+export function overlappingHighlightCues(caption: CaptionSegment, order: readonly CaptionSegment[]): HighlightCueBounds[] {
   const overlapping: HighlightCueBounds[] = [];
   for (const { id, startMs, endMs } of order) {
-    if (startMs >= caption.endMs) break;
     if (id !== caption.id && intersects(caption, { startMs, endMs })) overlapping.push({ id, startMs, endMs });
   }
   return overlapping;
@@ -131,7 +131,7 @@ function validCue(caption: CaptionSegment, durationMs: number) {
 }
 
 export function planHighlightWindows(
-  order: CaptionSegment[], index: number, durationMs: number,
+  order: CaptionSegment[], index: number, durationMs: number, timeline?: TimeRangeIndex<CaptionSegment>,
 ): PlannedWindows {
   const target = order[index];
   const previous = order[index - 1];
@@ -153,7 +153,8 @@ export function planHighlightWindows(
     let endMs = after?.endMs ?? Math.min(durationMs, target.endMs + padding);
     const earliest = startMs;
     const latest = endMs;
-    for (const other of order) {
+    const neighbors = timeline?.candidates(Math.min(earliest, target.endMs), Math.max(latest, target.startMs)) ?? order;
+    for (const other of neighbors) {
       if (other === target) continue;
       if (!before && other.startMs < target.startMs && other.endMs > earliest) {
         consulted.set(other.id, other);
@@ -395,6 +396,7 @@ type OccurrenceDraft = Pick<CandidateDraft, 'words' | 'spans'> & {
 
 function guardOccurrences(
   drafts: OccurrenceDraft[], order: CaptionSegment[], usePersistedSelectedTracks: boolean,
+  cueTimes = new TimeRangeIndex(order),
 ) {
   const byId = new Map(drafts.map((draft) => [draft.plan.caption.id, draft]));
   const peersById = new Map<string, Map<string, CaptionSegment>>();
@@ -410,6 +412,19 @@ function guardOccurrences(
   const occurrences = drafts.map(({ plan, spans }) => spans.map((span) => ({
     span, occurrence: occurrence(plan.caption, span.word),
   })));
+  // Measured words can extend outside their caption or appear out of order.
+  // Index actual word times. Empty drafts have no cross-draft conflicts.
+  const measured = occurrences.flatMap((spans, index) => {
+    if (!spans.length) return [];
+    let startMs = Infinity, endMs = -Infinity;
+    for (const { occurrence: word } of spans) {
+      if (word.endMs < word.startMs) return [{ index, startMs: NaN, endMs: NaN }];
+      startMs = Math.min(startMs, word.startMs);
+      endMs = Math.max(endMs, word.endMs);
+    }
+    return [{ index, startMs, endMs }];
+  });
+  const measuredTimes = new TimeRangeIndex(measured);
   function dependOn(draft: OccurrenceDraft, peer: CaptionSegment) {
     const id = draft.plan.caption.id;
     const peers = peersById.get(id) ?? new Map();
@@ -459,8 +474,7 @@ function guardOccurrences(
     const peers = new Map(consulted.map((peer) => [peer.id, peer]));
     peers.delete(caption.id);
     // Nested cues need no stored track or candidate in this request to affect geometry.
-    for (const peer of order) {
-      if (peer.startMs >= caption.endMs) break;
+    for (const peer of cueTimes.candidates(caption.startMs, caption.endMs)) {
       if (peer.id === caption.id || !intersects(caption, peer)) continue;
       peers.set(peer.id, peer);
       dependOn(draft, peer);
@@ -475,7 +489,8 @@ function guardOccurrences(
       for (const peer of peers.values()) {
         if (persisted(peer).some((other) => highlightOccurrencesCollide(own, other))) addConflict(span, peer.id);
       }
-      for (let j = i + 1; j < drafts.length; j += 1) {
+      for (const { index: j } of measuredTimes.candidates(own.startMs, own.endMs)) {
+        if (j <= i) continue;
         const peerDraft = drafts[j];
         const peer = peerDraft.plan.caption;
         for (const { span: other, occurrence: competing } of occurrences[j]) {
@@ -547,7 +562,7 @@ function outcome(id: string, status: WordHighlightOutcome['status'], attempts: W
 
 function draftCandidate(
   plan: TargetPlan, result: AlignWindowsResult['targets'][number], project: CaptionProject, clock: WindowClock,
-  order: CaptionSegment[], planDurationMs: number,
+  allTimes: TimeRangeIndex<CaptionSegment>, planDurationMs: number,
 ): CandidateDraft | WordHighlightOutcome {
   const { caption, variants, consulted } = plan;
   const last = result.attempts.at(-1);
@@ -563,7 +578,7 @@ function draftCandidate(
   const candidate = outcome(caption.id, 'candidate', result.attempts);
   candidate.variant = variant.name;
   candidate.consulted = consulted.map(({ id }) => id);
-  candidate.overlapping = overlappingHighlightCues(caption, order);
+  candidate.overlapping = overlappingHighlightCues(caption, allTimes.candidates(caption.startMs, caption.endMs));
   candidate.planDurationMs = planDurationMs;
   candidate.evidenceDurationMs = highlightFrameTime(clock.frameCount, clock);
   candidate.beforeTrack = caption.wordTiming ?? null;
@@ -616,9 +631,11 @@ export function createWordHighlightEngine(dependencies: WordHighlightDependencie
         return [];
       });
       if (!eligible.length) return { mediaFingerprint: fingerprint, results: ids.map((id) => results.get(id)!) };
+      const cueTimes = new TimeRangeIndex(order);
+      const allTimes = new TimeRangeIndex(allCues);
       const normalized = await dependencies.ensureNormalizedAudio(project);
       const plans = eligible.flatMap(({ caption, index }) => {
-        if (validCue(caption, normalized.durationMs)) return [{ caption, ...planHighlightWindows(order, index, normalized.durationMs) }];
+        if (validCue(caption, normalized.durationMs)) return [{ caption, ...planHighlightWindows(order, index, normalized.durationMs, cueTimes) }];
         results.set(caption.id, outcome(caption.id, 'outside-media'));
         return [];
       });
@@ -636,7 +653,7 @@ export function createWordHighlightEngine(dependencies: WordHighlightDependencie
           const measurement = byId.get(plan.caption.id);
           try {
             const result = measurement && draftCandidate(
-              plan, measurement, project, measurement.clock ?? measured.clock, allCues, normalized.durationMs,
+              plan, measurement, project, measurement.clock ?? measured.clock, allTimes, normalized.durationMs,
             );
             if (result && 'plan' in result) drafts.push(result);
             else results.set(plan.caption.id, result ?? outcome(plan.caption.id, 'error'));
@@ -646,7 +663,7 @@ export function createWordHighlightEngine(dependencies: WordHighlightDependencie
             dependencies.onTargetMeasured?.(plan.caption.id, dependencies.clock() - started + (measurement?.elapsedMs ?? 0));
           }
         }
-        const guarded = guardOccurrences(drafts, order, true);
+        const guarded = guardOccurrences(drafts, order, true, cueTimes);
         const latest = await loadProject(projectId, expectedMedia);
         if (mediaFingerprint(latest) !== fingerprint) throw new WordHighlightProjectError(409);
         const latestById = new Map(latest.captions.map((caption) => [caption.id, caption]));

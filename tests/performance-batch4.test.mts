@@ -50,6 +50,9 @@ function reviewedPhase2AlignmentExpected(expected: unknown, timing: TimingResult
   };
   return {
     ...entry,
+    // Split anchors require direct KFA evidence. These frozen ASR cases
+    // predate the field and must explicitly produce an empty list.
+    measuredSplitAnchors: [],
     tokens: entry.tokens.map((token) => token.timingSource === 'stt'
       ? { ...token, timingSource: 'stt-split' }
       : token),

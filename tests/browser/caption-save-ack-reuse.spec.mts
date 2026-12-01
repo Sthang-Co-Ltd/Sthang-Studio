@@ -1,3 +1,4 @@
+import { expectCaptionWindow } from './caption-window.mjs';
 import { test as base, expect, type Page } from '@playwright/test';
 import type { CaptionProject, CaptionSegment } from '@kcs/shared';
 import { cleanFixtures, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';
@@ -104,7 +105,7 @@ test('an exact owned 1,000-caption save ACK preserves native rows and avoids a f
   const held = await holdFirstSave(page, state);
   try {
     await openProject(page);
-    await expect(page.locator('.caption-list .caption-row')).toHaveCount(LARGE_COUNT);
+    await expectCaptionWindow(page, LARGE_COUNT);
     await observeRowWork(page);
 
     const edited = 'កម្ពុជា ACK should retain every unchanged caption';

@@ -98,7 +98,7 @@ test('CaptionEditor in review mode displays original caption array indices for f
   assert.deepEqual(matches, ['2', '4'], 'Review mode displays original list indices 2 and 4');
 });
 
-test('CaptionEditor renders 500 captions with O(1) index lookups accurately without index errors', () => {
+test('CaptionEditor initially mounts a bounded window with the full logical count', () => {
   const count = 500;
   const captions: CaptionSegment[] = Array.from({ length: count }, (_, i) =>
     makeCaption(`cap-${i}`, `Caption text ${i}`, i * 1000, (i + 1) * 1000)
@@ -112,10 +112,11 @@ test('CaptionEditor renders 500 captions with O(1) index lookups accurately with
   );
 
   const matches = [...html.matchAll(/<span class="row-index">(\d+)<\/span>/g)].map((m) => m[1]);
-  assert.equal(matches.length, 500, 'All 500 captions rendered');
+  assert.ok(matches.length >= 10 && matches.length < 32);
+  assert.match(html, /aria-setsize="500"/);
   assert.equal(matches[0], '1', 'First caption index is 1');
   assert.equal(matches[9], '10', 'Tenth caption index is 10');
-  assert.equal(matches[499], '500', 'Last caption index is 500');
+  assert.equal(matches.at(-1), String(matches.length));
 });
 
 // ---------------------------------------------------------------------------
