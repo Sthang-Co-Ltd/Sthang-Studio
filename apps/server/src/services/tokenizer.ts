@@ -16,13 +16,42 @@ const KHMER_DIGITS: Record<string, string> = {
   '០':'0','១':'1','២':'2','៣':'3','៤':'4','៥':'5','៦':'6','៧':'7','៨':'8','៩':'9'
 };
 
+// KFA's normalizer orders syllable components by position. Coeng plus its
+// consonant is a single component. Preserve order within each category.
+function khmerComponentOrder(part: string) {
+  const code = part.charCodeAt(0);
+  if (code === 0x17cc) return 0; // robat
+  if (code === 0x17d2) return 1; // subscript
+  if (code === 0x17c9 || code === 0x17ca) return 2; // register shifter
+  if (code >= 0x17be && code <= 0x17c5) return 3; // pre-base vowel
+  if (code >= 0x17bb && code <= 0x17bd) return 4; // below
+  if (code >= 0x17b7 && code <= 0x17ba) return 5; // above
+  if (code === 0x17b6) return 6; // post-base vowel
+  return code === 0x17c7 || code === 0x17c8 ? 8 : 7; // syllable signs
+}
+
+/** Orthographic equivalences used by KFA's pinned Khmer normalizer. Apply to
+ * matching keys only, leaving the caption's wording and offsets untouched. */
+export function normalizeAlignmentSpelling(value: string) {
+  const key = value.normalize('NFC').toLocaleLowerCase('en')
+    .replace(/[០-៩]/g, (digit) => KHMER_DIGITS[digit])
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '');
+  if (!/[\u1780-\u17dd]/u.test(key)) return key;
+  return key
+    .replaceAll('ឲ', 'ឱ').replaceAll('ឣ', 'អ').replaceAll('ឤ', 'អា')
+    .replaceAll('\u17dd', '\u17d1').replaceAll('\u17d3', '\u17c6')
+    .replace(/([\u1780-\u17a2\u17a5-\u17b3])((?:្[\u1780-\u17a2\u17a5-\u17b3]|[\u17b6-\u17d1\u17d3\u17dd]){2,})/gu,
+      (_, base: string, marks: string) => base + marks.match(/្[\u1780-\u17a2\u17a5-\u17b3]|./gu)!
+        .sort((a, b) => khmerComponentOrder(a) - khmerComponentOrder(b)).join(''))
+    .replaceAll('្ដ', '្ត').replace(/្រ(្[\u1780-\u17a2])/gu, '$1្រ')
+    .replace(/\u17c1([\u17bb-\u17bd]?)\u17b8/gu, '\u17be$1')
+    .replace(/\u17c1([\u17bb-\u17bd]?)\u17b6/gu, '\u17c4$1')
+    .replaceAll('\u17be\u17bb', '\u17bb\u17be')
+    .replaceAll('\u17bb\u17d0', '\u17c9\u17d0').replaceAll('\u17c9\u17c6', '\u17bb\u17c6');
+}
+
 export function normalizeForMatch(value: string) {
-  return value
-    .normalize('NFC')
-    .toLocaleLowerCase('en')
-    .replace(/[០-៩]/g, (d) => KHMER_DIGITS[d] ?? d)
-    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
-    .replace(/[\p{P}\p{S}\s]/gu, '');
+  return normalizeAlignmentSpelling(value).replace(/[\p{P}\p{S}\s]/gu, '');
 }
 
 export function tokenizeText(text: string): TextToken[] {
@@ -30,27 +59,37 @@ export function tokenizeText(text: string): TextToken[] {
   if (!clean) return [];
   const segments = segmentKhmerWords(clean);
   const out: Array<TextToken & { endIndex: number }> = [];
+  let prefixStart: number | undefined;
 
   for (const seg of segments) {
     const value = seg.segment;
-    if (!value || /^\s+$/u.test(value)) continue;
-    if (!seg.isWordLike && PUNCT.test(value) && out.length) {
-      out[out.length - 1].text += value;
-      out[out.length - 1].normalized = normalizeForMatch(out[out.length - 1].text);
-      out[out.length - 1].endIndex = seg.index + value.length;
+    if (!value || /^[\s\p{Cf}]+$/u.test(value)) continue;
+    const previous = out.at(-1);
+    if (!seg.isWordLike && PUNCT.test(value)) {
+      if (!previous || prefixStart !== undefined || (seg.index > previous.endIndex && /^[\p{Ps}\p{Pi}\p{Sc}+\-−"'“‘]/u.test(value))) {
+        prefixStart ??= seg.index;
+      } else {
+        previous.text += value;
+        previous.endIndex = seg.index + value.length;
+      }
       continue;
     }
-    if (!seg.isWordLike && PUNCT.test(value)) continue;
-    const prevEnd = out.length ? out[out.length - 1].endIndex : 0;
-    const between = clean.slice(prevEnd, seg.index);
+    const start = prefixStart ?? seg.index;
+    const normalized = normalizeForMatch(value);
+    if (!normalized) continue;
     out.push({
-      text: value.trim(),
-      normalized: normalizeForMatch(value),
-      spaceBefore: out.length > 0 && /\s/u.test(between),
+      text: clean.slice(start, seg.index + value.length),
+      normalized,
+      spaceBefore: Boolean(previous && /\s/u.test(clean.slice(previous.endIndex, start))),
       endIndex: seg.index + value.length,
     });
+    prefixStart = undefined;
   }
-  return out.filter((x) => x.text && x.normalized).map(({ endIndex: _endIndex, ...x }) => x);
+  if (prefixStart !== undefined && out.length) {
+    const last = out[out.length - 1];
+    last.text += clean.slice(last.endIndex);
+  }
+  return out.map(({ endIndex: _endIndex, ...x }) => x);
 }
 
 interface JoinableToken {

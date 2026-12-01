@@ -48,8 +48,9 @@ def read_transcript(path: str) -> str:
 
 def clamp01(value):
     try:
-        return max(0.0, min(1.0, float(value)))
-    except Exception:
+        score = float(value)
+        return max(0.0, min(1.0, score)) if math.isfinite(score) else None
+    except (ValueError, TypeError):
         return None
 
 
@@ -255,35 +256,35 @@ def compute_kfa_emission(audio_path: Path, cache_dir=None):
     return value
 
 
+def phonetic_words(lines, tokenize_phonemize, intersperse, vocabs):
+    tokens, labels, words = [], [], []
+    leading = []
+    for owner, line in enumerate(lines):
+        for item in tokenize_phonemize(line):
+            if len(item) == 2:
+                # A non-acoustic prefix belongs to the first measured word.
+                # Later continuations retain KFA's preceding-word ownership.
+                (words[-1][2] if words else leading).append(item[0])
+            else:
+                tokens.append(item[2])
+                labels.append(item[1])
+                words.append((item[1], owner, [*leading, item[0]]))
+                leading.clear()
+    if not words:
+        return "", [], []
+    phonetic = "".join(intersperse(labels, "|"))
+    ids = [value for group in intersperse(tokens, [vocabs["|"]]) for value in group]
+    return phonetic, ids, words
+
+
 def align_kfa_emission(emission, sample_count: int, sr: int, transcript: str):
     disable_onnx_telemetry()
     from kfa.text_normalize import tokenize_phonemize
     from kfa.utils import backtrack, get_trellis, intersperse, merge_repeats, merge_words, vocabs
 
-    text_sequences = [
-        item
-        for line in transcript.split("\n") if line.strip()
-        for item in tokenize_phonemize(line.strip())
-    ]
-    if not text_sequences:
-        raise RuntimeError("KFA could not phonemize the transcript.")
-
-    tokens = []
-    texts = []
-    spans = []
-    for item in text_sequences:
-        if len(item) == 2:
-            if not spans:
-                raise RuntimeError("KFA phonemizer returned an invalid leading continuation token.")
-            spans[-1] += 1
-            continue
-        spans.append(0)
-        tokens.append(item[2])
-        texts.append(item[1])
-
     blank_id = vocabs["[PAD]"]
-    phonetic_text = "".join(intersperse(texts, "|"))
-    token_ids = [value for group in intersperse(tokens, [vocabs["|"]]) for value in group]
+    phonetic_text, token_ids, words = phonetic_words(
+        (line.strip() for line in transcript.splitlines() if line.strip()), tokenize_phonemize, intersperse, vocabs)
     if not token_ids:
         raise RuntimeError("KFA produced no transcript tokens for alignment.")
 
@@ -303,8 +304,8 @@ def align_kfa_emission(emission, sample_count: int, sr: int, transcript: str):
         ) from error
     segments = merge_repeats(path, phonetic_text)
     word_segments = merge_words(segments)
-    if not word_segments:
-        raise RuntimeError("KFA produced no word segments.")
+    if len(word_segments) != len(words):
+        raise RuntimeError("KFA word and transcript counts disagree.")
 
     rows = []
     second_start = 0
@@ -315,11 +316,7 @@ def align_kfa_emission(emission, sample_count: int, sr: int, transcript: str):
         actual_second_end = second_end
         if index < len(word_segments) - 1:
             second_end = max(ratio * word_segments[index + 1].start / sr, second_end)
-        seq_idx = sum(spans[0:index]) + index
-        span_size = spans[index]
-        text_segment = "".join(
-            item[0] for item in text_sequences[seq_idx: seq_idx + span_size + 1]
-        )
+        text_segment = "".join(words[index][2])
         rows.append((
             text_segment,
             second_start,
@@ -332,9 +329,37 @@ def align_kfa_emission(emission, sample_count: int, sr: int, transcript: str):
     return rows
 
 
+class SilentAudioError(RuntimeError):
+    pass
+
+
+def require_audible_pcm(audio_path):
+    import soundfile
+
+    # Studio supplies normalized mono WAV. Check even on an emission cache hit,
+    # and stop reading as soon as a block reaches the window highlight peak floor.
+    peak_floor = 2 ** -14
+    try:
+        with soundfile.SoundFile(str(audio_path)) as audio:
+            for block in audio.blocks(blocksize=16_000, dtype="float32", always_2d=True):
+                if not block.size:
+                    continue
+                mono = block.mean(axis=1) if audio.channels > 1 else block
+                if max(float(mono.max()), -float(mono.min())) >= peak_floor:
+                    return
+    except soundfile.LibsndfileError:
+        # The one-shot CLI also accepts formats supported by librosa's decoder.
+        import librosa
+        mono, _ = librosa.load(str(audio_path), sr=16000, mono=True)
+        if len(mono) and max(float(mono.max()), -float(mono.min())) >= peak_floor:
+            return
+    raise SilentAudioError("Audio is silent; no local word timing is available.")
+
+
 def run_kfa(audio_path: Path, transcript: str, emission_cache_dir=None):
     """Force-align Gemini's Khmer transcript directly onto cached acoustic evidence."""
     log("Trying KFA Khmer forced alignment (local ONNX / CPU)...")
+    require_audible_pcm(audio_path)
     emission, sample_count, sr = compute_kfa_emission(audio_path, emission_cache_dir)
     rows = align_kfa_emission(emission, sample_count, sr, transcript)
     words = []
@@ -348,7 +373,7 @@ def run_kfa(audio_path: Path, transcript: str, emission_cache_dir=None):
         if not raw:
             continue
         start_ms = max(0, min(duration_ms, round(float(actual_start) * 1000)))
-        end_ms = min(duration_ms, max(start_ms + 20, round(float(actual_end) * 1000)))
+        end_ms = min(duration_ms, round(float(actual_end) * 1000))
         if end_ms <= start_ms:
             continue
         item = {"text": raw, "startMs": start_ms, "endMs": end_ms}
@@ -453,7 +478,9 @@ def run_faster_whisper(audio_path: Path, args, kfa_error: str):
             if not raw or word.start is None or word.end is None:
                 continue
             start_ms = max(0, round(float(word.start) * 1000))
-            end_ms = max(start_ms + 20, round(float(word.end) * 1000))
+            end_ms = round(float(word.end) * 1000)
+            if end_ms <= start_ms:
+                continue
             probability = getattr(word, "probability", None)
             item = {"text": raw, "startMs": start_ms, "endMs": end_ms}
             if probability is not None:
@@ -504,6 +531,8 @@ def process_alignment(audio_path: Path, transcript: str, args):
     if not args.disable_kfa:
         try:
             payload = run_kfa(audio_path, transcript, args.emission_cache_dir)
+        except SilentAudioError:
+            raise
         except Exception as error:
             kfa_error = f"{type(error).__name__}: {error}"
             log(f"KFA alignment failed: {kfa_error}")
@@ -523,26 +552,6 @@ def window_frame_bounds(start_ms, end_ms, frame_count, sample_count, sample_rate
     )
 
 
-def tokenize_window(lines, tokenize_phonemize, intersperse, vocabs):
-    tokens, texts, owners, originals = [], [], [], []
-    for line_index, line in enumerate(lines):
-        for item in tokenize_phonemize(" ".join(line["text"].split())):
-            if len(item) == 2:
-                if not owners:
-                    raise ValueError("KFA phonemizer returned an invalid leading continuation token.")
-                # The legacy span attaches every continuation to the preceding
-                # acoustic item, even if the continuation is on another line.
-                originals[-1].append(item[0])
-            else:
-                tokens.append(item[2])
-                texts.append(item[1])
-                owners.append(line_index)
-                originals.append([item[0]])
-    phonetic = "".join(intersperse(texts, "|"))
-    ids = [value for group in intersperse(tokens, [vocabs["|"]]) for value in group]
-    return phonetic, ids, list(zip(texts, owners, originals))
-
-
 def align_window_variant(emission, pcm, clock, variant, budgets):
     import numpy as np
     from kfa.text_normalize import tokenize_phonemize
@@ -551,7 +560,8 @@ def align_window_variant(emission, pcm, clock, variant, budgets):
     n, rate, total_frames = clock
     first, end = window_frame_bounds(variant["startMs"], variant["endMs"], total_frames, n, rate)
     sliced = emission[first:end]
-    phonetic, ids, owned_words = tokenize_window(variant["lines"], tokenize_phonemize, intersperse, vocabs)
+    phonetic, ids, owned_words = phonetic_words(
+        (" ".join(line["text"].split()) for line in variant["lines"]), tokenize_phonemize, intersperse, vocabs)
     attempt = {"variant": variant["name"], "frames": len(sliced), "ids": len(ids)}
     if not ids:
         return {**attempt, "result": "no-fit"}, None
@@ -619,13 +629,26 @@ def align_window_target(emission, pcm, clock, target, budgets):
 
 def read_window_pcm(audio, namespace, expected_count, expected_rate):
     global _window_pcm
-    import librosa
+    import soundfile
 
     key = (namespace, audio_identity(audio))
     if _window_pcm is not None and _window_pcm[0] == key:
         return _window_pcm[1]
     _window_pcm = None
-    pcm, rate = librosa.load(str(audio), sr=16000, mono=True)
+    # Studio normalizes to mono 16 kHz WAV. SoundFile supplies the same
+    # float32 PCM as librosa.load and as the whole-audio peak check, without
+    # initializing resamplers when no conversion is needed.
+    pcm = None
+    rate = 16000
+    try:
+        with soundfile.SoundFile(str(audio)) as source:
+            if source.samplerate == rate and source.channels == 1:
+                pcm = source.read(dtype="float32")
+    except soundfile.LibsndfileError:
+        pass
+    if pcm is None:
+        import librosa
+        pcm, rate = librosa.load(str(audio), sr=16000, mono=True)
     if len(pcm) != expected_count or rate != expected_rate:
         raise ValueError("KFA PCM and emission clocks disagree.")
     if pcm.nbytes <= 64 * 1024 * 1024:

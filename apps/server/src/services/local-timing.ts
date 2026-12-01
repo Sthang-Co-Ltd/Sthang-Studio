@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { config } from '../config.js';
 import type { TimingResult, TimingWord } from './timing-types.js';
 import { levenshteinSimilarity, normalizeForMatch, tokenizeText } from './tokenizer.js';
+import { splitRange } from './alignment.js';
 
 interface WorkerResult extends TimingResult {
   detectedLanguage?: string;
@@ -96,13 +97,14 @@ const workerRequestTimeoutMs = 10 * 60 * 1000;
 // Normalized timing words are part of the deterministic cache contract. Bump this
 // whenever cleanup semantics change so an older result cannot bypass new anchor
 // provenance rules. Old files remain bounded by the existing cache trimmer.
-const localTimingResultCacheVersion = 'local-timing-result-v3';
+const localTimingResultCacheVersion = 'local-timing-result-v4';
 const maxTimingResultFiles = 256;
 const maxTimingResultBytes = 64 * 1024 * 1024;
 let workerProcess: ChildProcessWithoutNullStreams | null = null;
 let workerStdoutBuffer = '';
 let workerRequestCounter = 0;
 const pendingRequests = new Map<string, PendingRequest>();
+let workerQueue = Promise.resolve();
 
 function privateTimingEnvironment() {
   // Set these before Python starts, including site/.pth initialization. ORT's
@@ -152,7 +154,7 @@ function effectiveWhisperFallbackEnabled(options?: LocalTimingAlignOptions) {
   return config.localWhisperFallbackEnabled && options?.allowWhisperFallback !== false;
 }
 
-function timingOptions(cacheNamespace?: string, alignOptions?: LocalTimingAlignOptions) {
+function alignmentOptions(alignOptions?: LocalTimingAlignOptions) {
   return {
     disableKfa: !config.localKfaEnabled,
     disableWhisperFallback: !effectiveWhisperFallbackEnabled(alignOptions),
@@ -162,34 +164,34 @@ function timingOptions(cacheNamespace?: string, alignOptions?: LocalTimingAlignO
     language: config.localWhisperLanguage,
     beamSize: config.localWhisperBeamSize,
     vadMinSilenceMs: config.localWhisperVadMinSilenceMs,
-    emissionCacheDir: emissionCacheDirFor(cacheNamespace),
   };
 }
 
+function timingOptions(cacheNamespace?: string, alignOptions?: LocalTimingAlignOptions) {
+  return { ...alignmentOptions(alignOptions), emissionCacheDir: emissionCacheDirFor(cacheNamespace) };
+}
+
+export function localTimingCacheSettings(alignOptions?: LocalTimingAlignOptions) {
+  return { version: localTimingResultCacheVersion, ...alignmentOptions(alignOptions) };
+}
+
+export function canReuseLocalTimingResult(result: TimingResult, alignOptions?: LocalTimingAlignOptions) {
+  return config.localKfaEnabled ? result.engine === 'kfa-local'
+    : effectiveWhisperFallbackEnabled(alignOptions) && result.engine === 'faster-whisper-local';
+}
+
 async function audioIdentity(wavPath: string) {
-  const stat = await fs.stat(wavPath);
-  const inode = Number(stat.ino || 0);
-  const device = Number(stat.dev || 0);
-  const mtime = stat.mtimeMs.toFixed(3);
-  return inode
-    ? `inode:${device}:${inode}:${stat.size}:${mtime}`
-    : `path:${path.resolve(wavPath)}:${stat.size}:${mtime}`;
+  const stat = await fs.stat(wavPath, { bigint: true });
+  const file = stat.ino ? `inode:${stat.dev}:${stat.ino}` : `path:${path.resolve(wavPath)}`;
+  return `${file}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
 async function timingCachePath(wavPath: string, transcript: string, cacheNamespace?: string, alignOptions?: LocalTimingAlignOptions) {
   const identity = await audioIdentity(wavPath);
   const signature = crypto.createHash('sha256').update(JSON.stringify({
-    version: localTimingResultCacheVersion,
+    settings: localTimingCacheSettings(alignOptions),
     identity,
     transcript,
-    kfaEnabled: config.localKfaEnabled,
-    whisperFallbackEnabled: effectiveWhisperFallbackEnabled(alignOptions),
-    whisperModel: config.localWhisperModel,
-    whisperDevice: config.localWhisperDevice,
-    whisperComputeType: config.localWhisperComputeType,
-    whisperLanguage: config.localWhisperLanguage,
-    whisperBeamSize: config.localWhisperBeamSize,
-    whisperVadMinSilenceMs: config.localWhisperVadMinSilenceMs,
   })).digest('hex').slice(0, 32);
   return path.join(timingResultCacheDirFor(cacheNamespace), `${signature}.json`);
 }
@@ -237,7 +239,7 @@ async function readTimingResultCache(cachePath: string) {
 }
 
 async function writeTimingResultCache(cachePath: string, result: TimingResult) {
-  const temp = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
+  const temp = `${cachePath}.${crypto.randomUUID()}.tmp`;
   try {
     await fs.mkdir(path.dirname(cachePath), { recursive: true });
     const envelope: TimingCacheEnvelope = {
@@ -302,6 +304,10 @@ function ensureWorker() {
   }) as ChildProcessWithoutNullStreams;
   workerProcess = child;
   workerStdoutBuffer = '';
+  child.stdin.on('error', () => {
+    child.kill();
+    resetWorker(child, 'Could not send work to persistent local timing worker.');
+  });
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
   child.stdout.on('data', (chunk: string) => {
@@ -327,6 +333,14 @@ function requestWorker(
   cacheNamespace?: string,
   alignOptions?: LocalTimingAlignOptions,
 ) {
+  // Python serves one request at a time. Only the request actually sent to
+  // that worker spends its execution timeout, including after a transport reset.
+  const request = workerQueue.then(() => dispatchWorkerRequest(action, payload, cacheNamespace, alignOptions));
+  workerQueue = request.then(() => {}, () => {});
+  return request;
+}
+
+function dispatchWorkerRequest(action: string, payload: Record<string, unknown>, cacheNamespace?: string, alignOptions?: LocalTimingAlignOptions) {
   const child = ensureWorker();
   const id = `${process.pid}-${Date.now()}-${++workerRequestCounter}`;
   return new Promise<unknown>((resolve, reject) => {
@@ -354,6 +368,10 @@ function requestWorker(
 function runOneShot(command: string, args: string[], label: string): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { shell: false, windowsHide: true, env: privateTimingEnvironment() });
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`${label} timed out.`));
+    }, workerRequestTimeoutMs);
     let stdout = '';
     let stderr = '';
     child.stdout?.on('data', (d) => { stdout += String(d); });
@@ -362,8 +380,12 @@ function runOneShot(command: string, args: string[], label: string): Promise<{ s
       stderr += text;
       process.stderr.write(`[local timing] ${text}`);
     });
-    child.on('error', (error) => reject(new Error(`${label} could not start (${command}). ${error.message}`)));
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(new Error(`${label} could not start (${command}). ${error.message}`));
+    });
     child.on('close', (code) => {
+      clearTimeout(timer);
       if (code === 0) resolve({ stdout, stderr });
       else reject(new Error(`${label} failed (exit ${code}). ${stderr.trim() || stdout.trim()}`));
     });
@@ -379,21 +401,10 @@ function splitTimingWord(word: TimingWord): TimingWord[] {
   const tokens = tokenizeText(word.text);
   if (tokens.length <= 1) return [{ ...word, text: tokens[0]?.text || word.text.trim() }];
   const lengths = tokens.map((t) => Math.max(1, [...t.normalized].length));
-  const total = lengths.reduce((a, b) => a + b, 0);
-  const span = Math.max(tokens.length * 35, word.endMs - word.startMs);
-  let cursor = word.startMs;
-  return tokens.map((token, i) => {
-    const end = i === tokens.length - 1 ? word.endMs : Math.round(cursor + span * lengths[i] / total);
-    const item: TimingWord = {
-      text: token.text,
-      startMs: cursor,
-      endMs: Math.max(cursor + 35, end),
-      confidence: word.confidence,
-      derived: true,
-    };
-    cursor = item.endMs;
-    return item;
-  });
+  const ranges = splitRange(word.startMs, word.endMs, lengths);
+  return tokens.map((token, i) => ({
+    ...ranges[i], text: token.text, confidence: word.confidence, derived: true,
+  }));
 }
 
 function areDuplicate(a: TimingWord, b: TimingWord, exactOnly = false) {
@@ -464,9 +475,10 @@ async function alignTimingOneShot(
   alignOptions?: LocalTimingAlignOptions,
 ): Promise<WorkerResult> {
   await fs.mkdir(workDir, { recursive: true });
-  const outputPath = path.join(workDir, 'local-timing.json');
-  const transcriptPath = path.join(workDir, 'gemini-transcript.txt');
-  await fs.writeFile(transcriptPath, geminiTranscript, 'utf8');
+  // Several queued requests can take the recovery path for the same project.
+  const requestId = crypto.randomUUID();
+  const outputPath = path.join(workDir, `local-timing-${requestId}.json`);
+  const transcriptPath = path.join(workDir, `gemini-transcript-${requestId}.txt`);
   const args = [
     config.localTimingWorker,
     '--audio', wavPath,
@@ -482,11 +494,16 @@ async function alignTimingOneShot(
   ];
   if (!config.localKfaEnabled) args.push('--disable-kfa');
   if (!effectiveWhisperFallbackEnabled(alignOptions)) args.push('--disable-whisper-fallback');
-  await runOneShot(config.localTimingPython, args, 'Local Khmer timing');
   try {
-    return JSON.parse(await fs.readFile(outputPath, 'utf8')) as WorkerResult;
-  } catch (error) {
-    throw new Error(`Local timing worker did not produce valid JSON. ${error instanceof Error ? error.message : error}`);
+    await fs.writeFile(transcriptPath, geminiTranscript, 'utf8');
+    await runOneShot(config.localTimingPython, args, 'Local Khmer timing');
+    try {
+      return JSON.parse(await fs.readFile(outputPath, 'utf8')) as WorkerResult;
+    } catch (error) {
+      throw new Error(`Local timing worker did not produce valid JSON. ${error instanceof Error ? error.message : error}`);
+    }
+  } finally {
+    await Promise.allSettled([transcriptPath, outputPath].map(file => fs.rm(file, { force: true })));
   }
 }
 
@@ -579,6 +596,7 @@ export async function invalidateWindowTimingAudio(wavPath: string, cacheNamespac
 
 /** Graceful shutdown after an offline caller has finished using the shared worker. */
 export async function closeLocalTimingWorker(): Promise<void> {
+  await workerQueue;
   const child = workerProcess;
   if (!child) return;
   const closed = once(child, 'close');
@@ -596,7 +614,7 @@ export async function alignTimingLocally(
   const namespace = inferCacheNamespace(workDir, cacheNamespace);
   const cachePath = await timingCachePath(wavPath, geminiTranscript, namespace, alignOptions);
   const cached = await readTimingResultCache(cachePath);
-  if (cached) {
+  if (cached && canReuseLocalTimingResult(cached, alignOptions)) {
     console.log('[local timing] Deterministic timing-result cache hit.');
     return cached;
   }
@@ -627,6 +645,6 @@ export async function alignTimingLocally(
     }
   }
   const result = normalizedTimingResult(parsed);
-  await writeTimingResultCache(cachePath, result);
+  if (canReuseLocalTimingResult(result, alignOptions)) await writeTimingResultCache(cachePath, result);
   return result;
 }

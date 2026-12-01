@@ -80,7 +80,10 @@ class TimingCacheTests(unittest.TestCase):
         self.session = SimpleNamespace(run=Mock(return_value=[[self.emission]]))
         self.aligner = Mock(return_value=[(self.transcript, 0, 1, 0, 1, 0.9)])
         self.fallback = Mock(return_value={"engine": "synthetic-fallback"})
+        self.pcm_block = SimpleNamespace(size=16000, min=Mock(return_value=-0.1), max=Mock(return_value=0.1))
+        pcm = SimpleNamespace(channels=1, blocks=lambda **kwargs: [self.pcm_block])
         modules = {
+            "soundfile": SimpleNamespace(SoundFile=lambda _: contextlib.nullcontext(pcm)),
             "numpy": self.numpy,
             "librosa": SimpleNamespace(load=self.decoder),
             "scipy.special": SimpleNamespace(log_softmax=lambda value, axis: value),
@@ -216,6 +219,19 @@ class TimingCacheTests(unittest.TestCase):
         args = worker.options_namespace({"disableWhisperFallback": True})
         self.assert_kfa(worker.process_alignment(self.audio, self.transcript, args))
         self.numpy.savez.assert_not_called()
+
+    def test_digital_silence_and_subfloor_pcm_never_force_words_or_load_whisper(self):
+        for peak in (0, 2 ** -15):
+            self.pcm_block.min.return_value = -peak
+            self.pcm_block.max.return_value = peak
+            for disabled in (True, False):
+                with self.assertRaisesRegex(worker.SilentAudioError, "silent"):
+                    self.align(disabled)
+        self.decoder.assert_not_called()
+        self.session.run.assert_not_called()
+        self.fallback.assert_not_called()
+        self.pcm_block.min.return_value = -(2 ** -14)
+        self.assert_kfa(self.align())
 
     def test_real_engine_errors_retain_fallback_and_disabled_behavior(self):
         for operation in (self.decoder, self.session.run, self.aligner):

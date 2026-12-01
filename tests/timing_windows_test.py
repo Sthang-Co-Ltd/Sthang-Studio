@@ -27,6 +27,12 @@ def variant(name, start_ms, end_ms, lines):
 
 
 class TimingWindowTests(unittest.TestCase):
+    def test_prefix_uses_first_acoustic_owner_and_punctuation_alone_has_no_ids(self):
+        items = {"quote": [("«", None)], "word": [("សួស្តី", "s", [1]), ("»", None)]}
+        phonetic, ids, words = worker.phonetic_words(["quote", "word"], items.get, lambda seq, _: seq, {"|": 2})
+        self.assertEqual((phonetic, ids, words), ("s", [1], [("s", 1, ["«", "សួស្តី", "»"])]))
+        self.assertEqual(worker.phonetic_words(["quote"], items.get, lambda seq, _: seq, {"|": 2}), ("", [], []))
+
     def test_window_bounds_use_the_full_clock_and_include_the_last_frame(self):
         n, rate, frames = 457_001, 16_000, 1_427
         end = 1000 * n / rate
@@ -155,13 +161,42 @@ class InstalledKfaWindowTests(unittest.TestCase):
             self.assertEqual(attempt["result"], "no-fit")
             self.assertIsNone(words)
 
-    def test_daemon_and_cli_match_and_later_target_survives_an_ownership_error(self):
-        bad = {**self.full, "lines": [line("!"), *self.lines]}
+    def test_cached_pinned_kfa_handles_a_quoted_first_word_and_silent_wav(self):
+        transcript = "«" + "\n".join(self.texts) + "»"
+        actual = worker.run_kfa(self.audio, transcript, self.cache)
+        self.assertEqual(actual["engine"], "kfa-local")
+        self.assertTrue(actual["words"][0]["text"].endswith("សួស្តី!"))
+        self.assertEqual(len(actual["words"]), len(self.expected))
+        silent = self.root / "silent.wav"
+        with wave.open(str(silent), "wb") as wav:
+            wav.setparams((1, 2, self.rate, 0, "NONE", "not compressed"))
+            wav.writeframes(bytes(self.rate * 2))
+        with patch.object(worker, "run_faster_whisper") as whisper:
+            with self.assertRaises(worker.SilentAudioError):
+                worker.process_alignment(silent, "សួស្តី", worker.options_namespace({}))
+            whisper.assert_not_called()
+
+    def test_normalized_window_pcm_keeps_signed_samples_and_peak_floor(self):
+        import numpy as np
+        raw = np.array([-32768, -2, -1, 0, 1, 2, 32767], dtype="<i2")
+        audio = self.root / "levels.wav"
+        with wave.open(str(audio), "wb") as wav:
+            wav.setparams((1, 2, self.rate, 0, "NONE", "not compressed"))
+            wav.writeframes(raw.tobytes())
+        pcm = worker.read_window_pcm(audio, str(self.cache), len(raw), self.rate)
+        np.testing.assert_array_equal(pcm, raw.astype(np.float32) / 32768)
+        self.assertEqual(pcm.dtype, np.float32)
+        worker.require_audible_pcm(audio)
+
+    def test_daemon_and_cli_match_and_later_target_survives_punctuation_only_no_fit(self):
+        quoted = {**self.full, "lines": [line("!"), *self.lines]}
+        empty = {**self.full, "lines": [line("!")]}
         request = {
             "audio": str(self.audio), "options": {"emissionCacheDir": str(self.cache)},
             "budgets": BUDGETS, "targets": [
                 {"id": "before", "variants": [self.full]},
-                {"id": "error", "variants": [bad]},
+                {"id": "prefix", "variants": [quoted]},
+                {"id": "empty", "variants": [empty]},
                 {"id": "after", "variants": [self.full]},
             ],
         }
@@ -180,7 +215,11 @@ class InstalledKfaWindowTests(unittest.TestCase):
         self.assertIn("KFA acoustic emission cache hit (disk).", cli.stderr)
         from_cli = json.loads(output_path.read_text(encoding="utf-8"))
         for payload in [from_cli, response["result"]]:
-            self.assertEqual([target["attempts"][0]["result"] for target in payload["targets"]], ["ok", "error", "ok"])
+            self.assertEqual([target["attempts"][0]["result"] for target in payload["targets"]],
+                             ["ok", "ok", "no-fit", "ok"])
+            first_word = payload["targets"][1]["words"][0]
+            self.assertTrue(first_word["text"].startswith("!"))
+            self.assertEqual(first_word["line"], 1)
             for target in payload["targets"]:
                 self.assertGreaterEqual(target.pop("elapsedMs"), 0)
         self.assertEqual(from_cli, response["result"])

@@ -732,7 +732,7 @@ test('word sync maps a currency prefix and confirms a pause inside a Khmer displ
       });
 
       const result = await syncCaptionWordsLocally(project.id, basis, project.media, dependencies);
-      assert.deepEqual(requests, [text, '25\nអានោះ\nតាម']);
+      assert.deepEqual(requests, [text, '$25\nអានោះ\nតាម']);
       assert.deepEqual(result.basis, basis);
       assert.equal(result.wordTiming.text, text);
       assert.equal(result.edgeRepair, undefined);
