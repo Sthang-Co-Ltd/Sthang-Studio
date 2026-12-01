@@ -187,8 +187,8 @@ test('overlapping HTTP exports create one job, reject the duplicate and retain n
     assert.equal(stored.payload.exportCaptions?.length, 1);
     assert.equal(admissions, 2, 'both requests crossed the asynchronous preparation window before durable admission');
     assert.deepEqual(await store.get(firstProject.id), firstProject, 'export preparation and duplicate rejection never rewrite project appearance or its revision');
-    assert.equal((await jobStore.create('export-video', firstProject.id, {})).id, originalJob.id,
-      'existing jobStore.create callers still receive their original duplicate job');
+    await assert.rejects(jobStore.create('export-video', firstProject.id, {}), /already active/i,
+      'a different render snapshot cannot claim the accepted job');
   } finally {
     releaseFirst.resolve();
     releaseDuplicate.resolve();

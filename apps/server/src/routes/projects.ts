@@ -4,7 +4,7 @@ import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { nanoid } from 'nanoid';
-import { hasWordTimingEvidence, reconcileCaptionWordTiming, resolveCaptionWordTiming, validateMarkedWordTiming,
+import { serializeSrt, hasWordTimingEvidence, reconcileCaptionWordTiming, resolveCaptionWordTiming, validateMarkedWordTiming,
   type CaptionProject, type CaptionSegment, type CaptionMode, type CaptionWord, type QaProfileSettings, type RegenerationApplyMode } from '@kcs/shared';
 import { config } from '../config.js';
 import { store } from '../services/store.js';
@@ -14,7 +14,6 @@ import { contributionStore } from '../services/contribution-store.js';
 import { analyticsBuckets, captureAnalytics } from '../services/analytics.js';
 import { ensureNormalizedAudio } from '../services/cache.js';
 import { segmentTimedTokens } from '../services/segmenter.js';
-import { toSrt } from '../services/srt.js';
 import { recordExportEvidence } from '../services/export-evidence.js';
 import { normalizeTranscriptionContext } from '../services/vocabulary.js';
 import { normalizeKhmerDisplayText, normalizeKhmerTokenSpacing } from '../services/tokenizer.js';
@@ -22,6 +21,7 @@ import { transcriptText } from '../services/transcript.js';
 import { groupingPassage, planGrouping } from '../services/grouping-passage.js';
 import {
   applyRegenerationProposal,
+  proposalMatchesProject,
   createRangeRegenerationProposal,
   refineRegenerationProposal,
   postprocessProjectTiming,
@@ -318,7 +318,7 @@ router.get('/:id/regeneration-proposals/:proposalId', async (req, res) => {
   const project = await store.get(req.params.id);
   if (!project) return res.status(404).json({ error: 'Project not found' });
   const proposal = await proposalStore.get(req.params.proposalId);
-  if (!proposal || proposal.summary.projectId !== project.id || proposal.sourceUpdatedAt !== project.updatedAt) {
+  if (!proposal || proposal.summary.projectId !== project.id || !proposalMatchesProject(proposal, project)) {
     return res.status(404).json({ error: 'Proposal expired or not found' });
   }
   res.json(proposal.summary);
@@ -658,7 +658,7 @@ router.put('/:id/context', async (req, res) => {
       if (current.updatedAt !== expectedUpdatedAt) return { status: 'revision' as const };
       return { status: 'saved' as const, project: await persist({
         ...current,
-        transcriptionContext: normalizeTranscriptionContext(req.body?.transcriptionContext),
+        transcriptionContext: normalizeTranscriptionContext(req.body?.transcriptionContext, (await profileStore.get()).defaultVocabulary),
         updatedAt: new Date().toISOString(),
       }) };
     });
@@ -922,7 +922,9 @@ router.post('/:id/postprocess-timing', admitProcessing(async (req, res) => {
 router.get('/:id/export.srt', async (req, res) => {
   const project = await store.get(req.params.id);
   if (!project) return res.status(404).json({ error: 'Project not found' });
-  const srt = toSrt(project.captions);
+  let srt: string;
+  try { srt = serializeSrt({ captions: project.captions, durationMs: project.transcript?.timing?.audioDurationMs }).text; }
+  catch (error) { return res.status(400).json({ error: error instanceof Error ? error.message : 'Could not prepare SRT.' }); }
   await store.withProjectWrite(project.id, async (current) => current ? recordExportEvidence(project, 'srt') : false).catch(() => false);
   const durationMs = project.transcript?.timing?.audioDurationMs || 0;
   void captureAnalytics('export_completed', {

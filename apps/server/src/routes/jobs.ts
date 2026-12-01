@@ -22,7 +22,7 @@ async function createForMedia(type: Parameters<typeof jobStore.create>[0], proje
     if (current.media.filename !== basis.filename || current.media.size !== basis.size) {
       throw new JobMediaPreconditionError('This request belongs to an older source. Reload the project before starting work.', 409);
     }
-    return jobStore.create(type, projectId, payload);
+    return jobStore.createWithDisposition(type, projectId, payload);
   });
 }
 function jobErrorStatus(error: unknown) {
@@ -93,12 +93,12 @@ router.get('/:id', async (req, res) => {
 router.post('/transcribe', async (req, res) => {
   try {
     const projectId = String(req.body?.projectId || '');
-    const job = await createForMedia('transcribe', projectId, {
+    const { job, created } = await createForMedia('transcribe', projectId, {
       transcriptionContext: req.body?.transcriptionContext,
       generationModel: requestedGenerationModel(req.body?.generationModel),
       force: req.body?.force === true,
     }, req.body?.expectedMedia);
-    res.status(202).json(job);
+    res.status(202).json({ ...job, created });
   } catch (error) {
     res.status(jobErrorStatus(error)).json({ error: error instanceof Error ? error.message : 'Could not create job' });
   }
@@ -107,13 +107,13 @@ router.post('/transcribe', async (req, res) => {
 router.post('/regenerate-range', async (req, res) => {
   try {
     const projectId = String(req.body?.projectId || '');
-    const job = await createForMedia('regenerate-range', projectId, {
+    const { job, created } = await createForMedia('regenerate-range', projectId, {
       startMs: Number(req.body?.startMs),
       endMs: Number(req.body?.endMs),
       generationModel: requestedGenerationModel(req.body?.generationModel),
       transcriptionContext: req.body?.transcriptionContext,
     }, req.body?.expectedMedia);
-    res.status(202).json(job);
+    res.status(202).json({ ...job, created });
   } catch (error) {
     res.status(jobErrorStatus(error)).json({ error: error instanceof Error ? error.message : 'Could not create job' });
   }
@@ -124,7 +124,7 @@ router.post('/refine-proposal', async (req, res) => {
     const projectId = String(req.body?.projectId || '');
     const proposalId = String(req.body?.proposalId || '');
     if (!proposalId) return res.status(400).json({ error: 'proposalId is required' });
-    const job = await createForMedia('refine-proposal', projectId, {
+    const { job, created } = await createForMedia('refine-proposal', projectId, {
       proposalId,
       generationModel: requestedGenerationModel(req.body?.generationModel),
       strategy: req.body?.strategy,
@@ -132,7 +132,7 @@ router.post('/refine-proposal', async (req, res) => {
       editedText: typeof req.body?.editedText === 'string' ? req.body.editedText : undefined,
       useProposalAsBaseline: req.body?.useProposalAsBaseline === true,
     }, req.body?.expectedMedia);
-    res.status(202).json(job);
+    res.status(202).json({ ...job, created });
   } catch (error) {
     res.status(jobErrorStatus(error)).json({ error: error instanceof Error ? error.message : 'Could not create refinement job' });
   }

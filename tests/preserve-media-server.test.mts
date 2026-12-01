@@ -707,9 +707,11 @@ test('old-tab job creation fails before enqueue after replacement; matching requ
   assert.equal(replacement.status, 200, await replacement.clone().text());
   const current = await replacement.json() as CaptionProject;
   let calls = 0;
-  const mock = t.mock.method(jobStore, 'create', async (type: Parameters<typeof jobStore.create>[0], projectId: string) => {
+  const mock = t.mock.method(jobStore, 'createWithDisposition', async (type: Parameters<typeof jobStore.createWithDisposition>[0], projectId: string) => {
     calls++;
-    return { id: `synthetic-stub-${calls}`, type, projectId, projectTitle: 'Synthetic test', status: 'queued' as const, stage: 'queued', progress: 0, message: 'Not actually executed', createdAt: current.updatedAt, updatedAt: current.updatedAt, canResume: false };
+    const job = { id: `synthetic-stub-${calls}`, type, projectId, projectTitle: 'Synthetic test', status: 'queued' as const,
+      stage: 'queued', progress: 0, message: 'Not actually executed', createdAt: current.updatedAt, updatedAt: current.updatedAt, canResume: false };
+    return { job, created: true };
   });
   try {
     for (const type of ['transcribe', 'regenerate-range', 'refine-proposal']) {
@@ -722,6 +724,7 @@ test('old-tab job creation fails before enqueue after replacement; matching requ
     for (const type of ['transcribe', 'regenerate-range', 'refine-proposal']) {
       const response = await fetch(`${baseUrl.replace('/api/projects', '/api/jobs')}/${type}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectId: current.id, expectedMedia: current.media, proposalId: 'synthetic-proposal', startMs: 0, endMs: 1000, strategy: 'standard' }) });
       assert.equal(response.status, 202, await response.clone().text());
+      assert.equal((await response.json()).created, true);
     }
     assert.equal(calls, 3);
     assert.deepEqual(kept((await store.get(current.id))!), kept(current));

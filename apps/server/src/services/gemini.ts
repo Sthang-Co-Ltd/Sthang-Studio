@@ -31,6 +31,8 @@ export interface GeminiTranscriptionGuidance {
   /** Different listening instructions for independent/deep-verification passes. */
   variant?: 'standard' | 'alternative' | 'acoustic' | 'contextual';
   passNumber?: number;
+  /** Selected interval, excluding the surrounding audio padding. */
+  rangeDurationMs?: number;
 }
 
 const systemInstruction = `You are a high-fidelity Cambodian Khmer transcription engine for short-form video.
@@ -199,6 +201,7 @@ function retryAfterMs(error: unknown): number | null {
 }
 
 function transientGeminiError(error: unknown): boolean {
+  if (error instanceof GeminiIncompleteError) return false;
   const status = statusFromError(error);
   // A provider's explicit 4xx is authoritative even if its diagnostic text
   // happens to include words such as "temporarily unavailable".
@@ -237,6 +240,17 @@ function sleep(ms: number) {
 
 type InteractionResult = { outputText: string; nativeVocabularyBias: boolean };
 
+class GeminiIncompleteError extends Error {
+  constructor() {
+    super('Gemini returned an incomplete transcription. Use Resume in Activity to try again.');
+  }
+}
+
+function completedOutput(interaction: { status?: string; output_text?: string | null }) {
+  if (interaction.status && interaction.status !== 'completed') throw new GeminiIncompleteError();
+  return interaction.output_text?.trim() || '';
+}
+
 export async function makePromptOnlyInteraction(
   ai: GoogleGenAI,
   model: string,
@@ -264,7 +278,7 @@ export async function makePromptOnlyInteraction(
       // cannot continue retrying in the background while the next attempt starts.
       fetchOptions: { signal },
     });
-    return { outputText: interaction.output_text || '', nativeVocabularyBias: false };
+    return { outputText: completedOutput(interaction), nativeVocabularyBias: false };
   });
 }
 
@@ -294,7 +308,7 @@ export async function makeTranscriptionRescueInteraction(
       maxRetries: 0,
       fetchOptions: { signal },
     });
-    const outputText = interaction.output_text?.trim() || '';
+    const outputText = completedOutput(interaction);
     if (!outputText) throw new Error(`Gemini ${model} returned an empty transcription.`);
     return { outputText, nativeVocabularyBias: customVocabulary.length > 0 };
   });
@@ -370,11 +384,13 @@ export async function createInteractionWithRetry(
   model: string,
   uploaded: { uri: string; mimeType: string },
   prompt: string,
+  beforeAttempt?: () => void,
 ): Promise<{ outputText: string; attempts: number; nativeVocabularyBias: boolean }> {
   let lastError: unknown;
   const maxAttempts = config.geminiMaxRetries + 1;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    beforeAttempt?.();
     try {
       console.log(`[Gemini] ${model}: context-aware transcription attempt ${attempt}/${maxAttempts}`);
       const interaction = await makePromptOnlyInteraction(ai, model, uploaded, prompt);
@@ -418,12 +434,14 @@ export async function runModel(
   entries: VocabularyEntry[],
   guidance?: GeminiTranscriptionGuidance,
   descriptionHints: string[] = [],
+  beforeAttempt?: () => void,
 ) {
   if (dedicatedTranscriptionModel(model)) {
     if (guidance) throw new GeminiGuidanceUnsupportedError(model);
+    beforeAttempt?.();
     return runTranscriptionModel(ai, model, uploaded, entries, descriptionHints, false);
   }
-  const result = await createInteractionWithRetry(ai, model, uploaded, prompt);
+  const result = await createInteractionWithRetry(ai, model, uploaded, prompt, beforeAttempt);
   const transcript = parseTranscript(result.outputText, model);
   return { transcript, attempts: result.attempts, nativeVocabularyBias: result.nativeVocabularyBias, contextMode: 'full' as const, descriptionHintsUsed: 0 };
 }
@@ -537,7 +555,7 @@ function contentBlockedGeminiError(error: unknown) {
 }
 
 function safeTerminalGeminiError(error: unknown, triedCompatibility = false): Error {
-  if (error instanceof GeminiUnavailableError || error instanceof GeminiLanguageMismatchError || error instanceof GeminiGuidanceUnsupportedError) {
+  if (error instanceof GeminiIncompleteError || error instanceof GeminiUnavailableError || error instanceof GeminiLanguageMismatchError || error instanceof GeminiGuidanceUnsupportedError) {
     return error;
   }
   if (transientGeminiError(error)) return new GeminiUnavailableError(unavailableMessage(error, triedCompatibility), error);
@@ -569,16 +587,21 @@ export async function runGeminiModelChain(
   guidance: GeminiTranscriptionGuidance | undefined,
   llm: Pick<ResolvedGeminiSettings, 'model' | 'fallbackModel'>,
   descriptionHints: string[] = [],
+  checkCancelled?: () => void,
 ): Promise<GeminiTranscript> {
   llm = {
     model: canonicalGeminiModel(llm.model),
     fallbackModel: canonicalGeminiModel(llm.fallbackModel),
   };
+  let attempts = 0;
+  const beforeAttempt = () => {
+    checkCancelled?.();
+    attempts += 1;
+  };
   const finish = (
     raw: Pick<TranscriptResult, 'language' | 'fullText'>,
     model: string,
     fallbackUsed: boolean,
-    attempts: number,
     nativeVocabularyBias: boolean,
     contextMode: GeminiTranscript['contextMode'] = 'full',
     descriptionHintsUsed = 0,
@@ -591,7 +614,8 @@ export async function runGeminiModelChain(
         'AI transcription produced unexpected Thai/Lao script for this Khmer-first clip, so Studio rejected it before saving captions. Your project is unchanged. Use Resume in Activity to try again.',
       );
     }
-    if (scriptIssue === 'english-only' && !allowEnglishOnlyDedicatedModel) {
+    const shortRange = guidance?.rangeDurationMs != null && guidance.rangeDurationMs > 0 && guidance.rangeDurationMs <= 15_000;
+    if (scriptIssue === 'english-only' && !allowEnglishOnlyDedicatedModel && !shortRange) {
       throw new GeminiLanguageMismatchError(
         'AI transcription returned English-only text for this Khmer-first clip, so Studio rejected it before saving captions. Your project is unchanged. Use Resume in Activity to try again.',
       );
@@ -618,12 +642,12 @@ export async function runGeminiModelChain(
   const runCompatibilityRescue = async (sourceModel: string, sourceError: unknown) => {
     console.warn(`[Gemini] ${sourceModel}: ${retryFailureLabel(sourceError)}. Trying one transcription-only compatibility pass.`);
     try {
+      beforeAttempt();
       const rescue = await runTranscriptionRescue(ai, rescueModel, uploaded, entries, descriptionHints);
       const value = finish(
         rescue.transcript,
         rescueModel,
         true,
-        rescue.attempts,
         rescue.nativeVocabularyBias,
         rescue.contextMode,
         rescue.descriptionHintsUsed,
@@ -632,24 +656,25 @@ export async function runGeminiModelChain(
       console.warn(`[Gemini] Compatibility transcription succeeded. ${rescue.descriptionHintsUsed ? `${rescue.descriptionHintsUsed} Accuracy-context recognition hint(s) were applied; ` : ''}full topic semantics were not available to Transcribe.`);
       return value;
     } catch (rescueError) {
+      checkCancelled?.();
       if (rescueError instanceof GeminiLanguageMismatchError) throw rescueError;
       throw safeTerminalGeminiError(rescueError, true);
     }
   };
 
   try {
-    const primary = await runModel(ai, llm.model, uploaded, prompt, entries, guidance, descriptionHints);
+    const primary = await runModel(ai, llm.model, uploaded, prompt, entries, guidance, descriptionHints, beforeAttempt);
     return finish(
       primary.transcript,
       llm.model,
       false,
-      primary.attempts,
       primary.nativeVocabularyBias,
       primary.contextMode,
       primary.descriptionHintsUsed,
       dedicatedTranscriptionModel(llm.model),
     );
   } catch (primaryError) {
+    checkCancelled?.();
     if (primaryError instanceof GeminiLanguageMismatchError) throw primaryError;
     const fallback = llm.fallbackModel.trim();
     const primaryCanFailOver = transientGeminiError(primaryError) || primaryError instanceof GeminiGuidanceUnsupportedError;
@@ -658,18 +683,18 @@ export async function runGeminiModelChain(
     }
     console.warn(`[Gemini] ${llm.model}: ${retryFailureLabel(primaryError)}. Trying configured fallback ${fallback}.`);
     try {
-      const secondary = await runModel(ai, fallback, uploaded, prompt, entries, guidance, descriptionHints);
+      const secondary = await runModel(ai, fallback, uploaded, prompt, entries, guidance, descriptionHints, beforeAttempt);
       return finish(
         secondary.transcript,
         fallback,
         true,
-        secondary.attempts,
         secondary.nativeVocabularyBias,
         secondary.contextMode,
         secondary.descriptionHintsUsed,
         dedicatedTranscriptionModel(fallback),
       );
     } catch (fallbackError) {
+      checkCancelled?.();
       if (fallbackError instanceof GeminiLanguageMismatchError) throw fallbackError;
       const canRescue = !guidance
         && Boolean(rescueModel)
@@ -744,7 +769,8 @@ export async function geminiCheckpointSignature(
   const audioIdentity = immutableAudioIdentity(audioPath, stat);
   const keyFingerprint = crypto.createHash('sha256').update(llm.apiKey).digest('hex').slice(0, 16);
   return crypto.createHash('sha256').update(JSON.stringify({
-    version: 'gemini-job-stage-v6',
+    version: 'gemini-job-stage-v7',
+    expectedLanguage: config.localWhisperLanguage,
     audioIdentity,
     context,
     guidance,
@@ -770,6 +796,7 @@ export async function transcribeTextWithGemini(
   context?: TranscriptionContext,
   guidance?: GeminiTranscriptionGuidance,
   settings?: ResolvedGeminiSettings,
+  checkCancelled?: () => void,
 ): Promise<GeminiTranscript> {
   const llm = settings ?? await resolveGenerationSettings();
   if (!llm.apiKey) throw new Error('Gemini is not configured yet. Open Settings → AI connection and add your API key.');
@@ -792,6 +819,7 @@ export async function transcribeTextWithGemini(
     }
   }
 
+  checkCancelled?.();
   let prepared: PreparedGeminiAudio;
   try {
     prepared = await preparedGeminiAudio(audioPath, llm);
@@ -811,7 +839,7 @@ export async function transcribeTextWithGemini(
   const descriptionHints = contextRecognitionHints(context?.description);
   const prompt = buildPrompt(context, entries, guidance);
 
-  const completed = await runGeminiModelChain(ai, uploaded, prompt, entries, guidance, llm, descriptionHints);
+  const completed = await runGeminiModelChain(ai, uploaded, prompt, entries, guidance, llm, descriptionHints, checkCancelled);
 
   if (run) {
     await writeRunCheckpoint(run.projectId, run.runKey, checkpointStage, checkpointSignature, completed);

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { CaptionProject } from '@kcs/shared';
+import { atomicJobWrite } from './job-persistence.js';
 import { config } from '../config.js';
 import { normalizeAudioFile, probeDurationMs, waveDurationMs } from './media.js';
 import { invalidateWindowTimingAudio } from './local-timing.js';
@@ -124,10 +125,14 @@ export async function ensureNormalizedAudio(project: ProjectMedia, options: { fo
 
 export async function writeStageCache<T>(projectId: string, name: 'gemini' | 'timing', signature: string, value: T) {
   const dir = projectCacheDir(projectId);
-  await fs.mkdir(dir, { recursive: true });
   const envelope: StageCacheEnvelope<T> = { signature, createdAt: new Date().toISOString(), value };
-  await fs.writeFile(path.join(dir, `${name}-stage.json`), JSON.stringify(envelope, null, 2), 'utf8');
-  return envelope;
+  try {
+    await atomicJobWrite(path.join(dir, `${name}-stage.json`), JSON.stringify(envelope));
+    return envelope;
+  } catch {
+    // The completed stage is still usable in memory.
+    return null;
+  }
 }
 
 export async function readStageCache<T>(projectId: string, name: 'gemini' | 'timing', signature: string): Promise<StageCacheEnvelope<T> | null> {
