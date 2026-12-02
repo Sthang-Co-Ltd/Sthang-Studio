@@ -324,6 +324,29 @@ test('profile import HTTP rejects corrupt core structure without replacing the p
       assert.deepEqual(await fs.readFile(config.profileFile), bytes);
       assert.deepEqual(await profileStore.get(), before);
     }
+
+    // Once the profile import is durably written, unreadable Contributor data must
+    // stay intact without turning the saved import into a failure or skipping analytics reset.
+    const corruptContribution = Buffer.from('{broken contribution state');
+    await fs.mkdir(path.dirname(config.contributionStateFile), { recursive: true });
+    await fs.writeFile(config.contributionStateFile, corruptContribution);
+    await fs.mkdir(path.dirname(config.analyticsIdentityFile), { recursive: true });
+    await fs.writeFile(config.analyticsIdentityFile, JSON.stringify({ version: 1, distinctId: '1234567890abcdef', createdAt: '2026-01-01T00:00:00Z' }));
+    try {
+      const backup = { ...before, defaultVocabulary: ['Imported despite unreadable contributor'] };
+      const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(backup) });
+      assert.equal(response.status, 200);
+      const imported = await response.json();
+      assert.deepEqual(imported.defaultVocabulary, backup.defaultVocabulary);
+      assert.equal(imported.preferences.khmerContributionConsent, 'unset');
+      assert.equal(imported.preferences.analyticsConsent, 'unset');
+      assert.deepEqual(await profileStore.get(), imported);
+      assert.deepEqual(await fs.readFile(config.contributionStateFile), corruptContribution);
+      await assert.rejects(fs.access(config.analyticsIdentityFile), { code: 'ENOENT' });
+    } finally {
+      await fs.rm(config.contributionStateFile, { force: true });
+      await fs.rm(config.analyticsIdentityFile, { force: true });
+    }
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await profileStore.replace(original);

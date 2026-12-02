@@ -302,6 +302,43 @@ for (const [scenario, startedAt] of [
   });
 }
 
+test('recovery rolls back a legacy v0.90.0 activation whose activatedAt was written after startedAt, without touching earlier or newer selections', async (t) => {
+  const root = await temporaryInstallation(t);
+  const updates = path.join(root, 'updates');
+  const activeFile = path.join(updates, 'active.json');
+  const transactionFile = path.join(updates, 'transaction.json');
+  const previous = { schemaVersion: 1, version: '0.9.0', relativePath: 'versions/0.9.0', manifestDigest: 'a'.repeat(64) };
+  const target = { version: '1.0.0', relativePath: 'versions/1.0.0', manifestDigest: 'd'.repeat(64) };
+
+  // Released v0.90.0 wrote transaction.startedAt before writeJsonAtomic(active.json)
+  // generated a separate active.activatedAt timestamp milliseconds later.
+  await writeJsonAtomic(activeFile, { schemaVersion: 1, ...target, activatedAt: '2026-12-02T10:00:00.135Z' });
+  await writeJsonAtomic(transactionFile, {
+    schemaVersion: 1, status: 'activating', previous, target, startedAt: '2026-12-02T10:00:00.100Z',
+  });
+  assert.equal(await recoverInterruptedActivation(root), true);
+  assert.deepEqual(JSON.parse(await fs.readFile(activeFile, 'utf8')), previous);
+  await assert.rejects(fs.access(transactionFile), { code: 'ENOENT' });
+
+  // A pre-existing selection written before the legacy journal started is not rolled back.
+  const preexisting = { schemaVersion: 1, ...target, activatedAt: '2026-12-02T09:59:59.000Z' };
+  await writeJsonAtomic(activeFile, preexisting);
+  await writeJsonAtomic(transactionFile, {
+    schemaVersion: 1, status: 'activating', previous, target, startedAt: '2026-12-02T10:00:00.100Z',
+  });
+  assert.equal(await recoverInterruptedActivation(root), true);
+  assert.deepEqual(JSON.parse(await fs.readFile(activeFile, 'utf8')), preexisting);
+
+  // A newer transactionId-tagged selection of the same release is also preserved.
+  const newer = { schemaVersion: 1, ...target, activatedAt: '2026-12-02T10:05:00.000Z', transactionId: 'newer-id' };
+  await writeJsonAtomic(activeFile, newer);
+  await writeJsonAtomic(transactionFile, {
+    schemaVersion: 1, status: 'activating', previous, target, startedAt: '2026-12-02T10:00:00.100Z',
+  });
+  assert.equal(await recoverInterruptedActivation(root), true);
+  assert.deepEqual(JSON.parse(await fs.readFile(activeFile, 'utf8')), newer);
+});
+
 test('recovery preserves a newer selection of the identical release and a manual baseline reset', async (t) => {
   const root = await temporaryInstallation(t);
   const updates = path.join(root, 'updates');

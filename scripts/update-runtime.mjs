@@ -221,8 +221,14 @@ function ownsActivePointer(transaction, active) {
     || active.manifestDigest !== target.manifestDigest) return false;
   if (transaction.transactionId) return active.schemaVersion === 1 && active.transactionId === transaction.transactionId
     && active.activatedAt === transaction.startedAt;
-  // Earlier brokers identified a candidate with the transaction's timestamp.
-  return !active.transactionId && (!active.activatedAt || active.activatedAt === transaction.startedAt);
+  if (active.transactionId) return false;
+  // Released pre-transactionId brokers (e.g. v0.90.0) wrote transaction.startedAt
+  // and active.activatedAt in two separate calls, so activatedAt can be later
+  // than startedAt, never earlier.
+  if (!active.activatedAt || !transaction.startedAt || active.activatedAt === transaction.startedAt) return true;
+  const startedAt = Date.parse(transaction.startedAt);
+  const activatedAt = Date.parse(active.activatedAt);
+  return Number.isFinite(startedAt) && Number.isFinite(activatedAt) && activatedAt >= startedAt;
 }
 
 // A pre-lock broker can still be finishing a transaction during a manual

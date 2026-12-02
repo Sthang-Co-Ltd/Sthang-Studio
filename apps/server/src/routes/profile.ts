@@ -66,14 +66,20 @@ router.get('/export', async (_req, res) => {
 });
 
 router.post('/import', async (req, res) => {
+  let profile;
   try {
-    const profile = await profileStore.importProfile(req.body);
-    await contributionStore.syncConsent();
-    await resetAnalyticsIdentity();
-    res.json(profile);
+    profile = await profileStore.importProfile(req.body);
   } catch (error) {
-    res.status(400).json({ error: error instanceof Error ? error.message : 'Profile import failed' });
+    return res.status(400).json({ error: error instanceof Error ? error.message : 'Profile import failed' });
   }
+  // The imported profile is already durably saved with both cloud consents reset
+  // to unset. Unreadable Contributor data must not turn a saved import into an
+  // error or skip resetting the analytics identity.
+  await contributionStore.syncConsent().catch(() => {
+    console.warn('[profile import] Profile imported, but saved Contributor data could not be synchronized.');
+  });
+  await resetAnalyticsIdentity();
+  res.json(profile);
 });
 
 router.post('/corrections/:id/action', async (req, res) => {
