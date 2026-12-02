@@ -18,6 +18,7 @@ import type {
 } from '@kcs/shared';
 import { config } from '../config.js';
 import { APP_VERSION } from '../version.js';
+import { mediaFingerprint } from './cache.js';
 import { normalizeForMatch } from './tokenizer.js';
 
 const DEFAULT_PROFILE: AppProfile = {
@@ -297,15 +298,30 @@ function initialProfile(priorStudioState: boolean): AppProfile {
   };
 }
 
+async function readSavedProfile() {
+  const serialized = await fs.readFile(config.profileFile, 'utf8');
+  try {
+    const value = JSON.parse(serialized);
+    if (value?.version !== 1 || !value.preferences || typeof value.preferences !== 'object' || Array.isArray(value.preferences)
+      || ['defaultVocabulary', 'styles', 'topicPacks', 'correctionRules', 'correctionEvents', 'captionAppearances', 'videoExportPresets']
+        .some((field) => field in value && !Array.isArray(value[field]))) {
+      throw new Error('Invalid profile');
+    }
+    return structuredClone(normalizeProfile(value));
+  } catch {
+    throw new Error('The saved Studio profile could not be read.');
+  }
+}
+
 async function initializeMissingProfile() {
   if (profileInitialization) return profileInitialization;
   const task = (async () => {
     // Another request may have completed initialization between the original
     // ENOENT and this serialized task. Prefer that durable profile if it exists.
     try {
-      return normalizeProfile(JSON.parse(await fs.readFile(config.profileFile, 'utf8')));
+      return await readSavedProfile();
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return initialProfile(true);
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
     }
 
     // Ignore profile.json itself here: this path is reached specifically because
@@ -321,22 +337,12 @@ async function initializeMissingProfile() {
   return task;
 }
 
-async function load(strict = false): Promise<AppProfile> {
-  let serialized: string;
+async function load(): Promise<AppProfile> {
   try {
-    serialized = await fs.readFile(config.profileFile, 'utf8');
+    return await readSavedProfile();
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return structuredClone(await initializeMissingProfile());
-    if (strict) throw error;
-    return structuredClone(initialProfile(true));
-  }
-  try {
-    return structuredClone(normalizeProfile(JSON.parse(serialized)));
-  } catch (error) {
-    if (strict) throw error;
-    // A malformed existing profile is prior-use evidence, but do not overwrite it
-    // merely to show the introduction. A later explicit profile write can repair it.
-    return structuredClone(initialProfile(true));
+    throw new Error('The saved Studio profile could not be read.');
   }
 }
 
@@ -361,10 +367,9 @@ type ProfileMutationOutcome<T> =
 
 function queueProfileMutation<T>(
   mutation: (current: AppProfile) => Promise<ProfileMutationOutcome<T>> | ProfileMutationOutcome<T>,
-  strict = false,
 ): Promise<T> {
   const run = async (): Promise<T> => {
-    const current = await load(strict);
+    const current = await load();
     const cloned = structuredClone(current);
     const outcome = await mutation(cloned);
     if ('save' in outcome && outcome.save === false) {
@@ -529,6 +534,7 @@ export const profileStore = {
     const projectClone = structuredClone(project);
     const beforeClone = structuredClone(before);
     const afterClone = structuredClone(after);
+    const sourceMediaFingerprint = mediaFingerprint(projectClone);
 
     return queueProfileMutation((current) => {
       const byId = new Map(beforeClone.map((caption) => [caption.id, caption]));
@@ -544,6 +550,8 @@ export const profileStore = {
 
         const duplicate = current.correctionEvents.some((event) =>
           event.projectId === projectClone.id
+          && (event.sourceMediaFingerprint === sourceMediaFingerprint
+            || (event.sourceMediaFingerprint === undefined && !projectClone.mediaAlignment))
           && event.captionId === caption.id
           && event.originalText === originalText
           && event.correctedText === correctedText,
@@ -567,6 +575,7 @@ export const profileStore = {
           status: 'pending',
           createdAt: new Date().toISOString(),
           sourceTimingSource: old.timingSource,
+          sourceMediaFingerprint,
           sourceTimingQuality: old.timingQuality,
           sourceConfidence: old.confidence,
           sourceTextModel: projectClone.transcript?.textModel,
@@ -588,7 +597,7 @@ export const profileStore = {
       const correctionEvents = current.correctionEvents.filter((event) => event.projectId !== projectId);
       if (correctionEvents.length === current.correctionEvents.length) return { save: false, result: undefined };
       return { next: { ...current, correctionEvents }, result: () => undefined };
-    }, true);
+    });
   },
 
   async actOnCorrection(id: string, action: 'remember-global' | 'add-project' | 'ignore', beforeDecision?: (event: CorrectionEvent) => Promise<void>) {

@@ -122,6 +122,7 @@ if (child) {
     assert.equal(listens - before, 2, 'a fresh full generation must request fresh wording');
 
     const { jobStore } = await import('../apps/server/src/services/job-store.js');
+    await jobStore.start();
     const { historyStore } = await import('../apps/server/src/services/history-store.js');
     const { setTimeout: delay } = await import('node:timers/promises');
     async function finished(id: string) {
@@ -168,6 +169,7 @@ if (child) {
   }
 } else {
   const { jobStore } = await import('../apps/server/src/services/job-store.js');
+  await jobStore.start();
   const app = express().use(express.json());
   app.use('/projects', (await import('../apps/server/src/routes/projects.js')).default);
   app.use('/jobs', (await import('../apps/server/src/routes/jobs.js')).default);

@@ -24,9 +24,8 @@ router.post('/sync', async (_req, res) => {
 
 router.post('/withdraw', async (_req, res) => {
   try {
-    const profile = await profileStore.get();
-    const updated = await profileStore.patch({
-      preferences: { ...profile.preferences, khmerContributionConsent: 'declined' },
+    await profileStore.patch({
+      preferences: { khmerContributionConsent: 'declined' },
     });
     await contributionStore.requestWithdrawal();
     // First wait for any already-running upload/sync. The second pass then sees
@@ -34,7 +33,7 @@ router.post('/withdraw', async (_req, res) => {
     // when the service is reachable. Failure remains safely pending for retry.
     await contributionStore.syncPending();
     await contributionStore.syncPending();
-    res.json(await contributionStore.status(updated));
+    res.json(await contributionStore.status());
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : 'Could not update contribution privacy' });
   }

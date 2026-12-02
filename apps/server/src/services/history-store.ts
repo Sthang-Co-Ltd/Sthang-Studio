@@ -108,22 +108,30 @@ function matchesIndexMedia(entry: HistoryIndexEntry, expectedMedia?: ExpectedMed
 
 async function readJson<T>(filePath: string): Promise<T | null> {
   try {
-    return JSON.parse(await fs.readFile(filePath, 'utf8')) as T;
-  } catch {
-    return null;
+    const value = JSON.parse(await fs.readFile(filePath, 'utf8'));
+    if (value === null) throw new Error('Empty history record');
+    return value as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error('Saved project history could not be read.');
   }
 }
 
 async function migrateLegacy(projectId: string) {
   const legacy = await readJson<StoredHistoryEntry[]>(legacyFile(projectId));
-  if (!Array.isArray(legacy) || !legacy.length) return [] as HistoryIndexEntry[];
+  if (legacy === null) return [];
+  if (!Array.isArray(legacy)) throw new Error('Legacy project history could not be read.');
+  if (!legacy.length) return [];
   const entries = legacy.slice(0, MAX_ENTRIES);
+  for (const entry of entries) validateHistorySnapshot(entry, projectId);
   await fs.mkdir(projectDir(projectId), { recursive: true });
   for (const entry of entries) {
-    if (!entry?.id || !entry.snapshot) continue;
-    await atomicWrite(entryFile(projectId, entry.id), JSON.stringify(entry));
+    const file = entryFile(projectId, entry.id);
+    const existing = await readJson<StoredHistoryEntry>(file);
+    if (existing === null) await atomicWrite(file, JSON.stringify(entry));
+    else if (JSON.stringify(existing) !== JSON.stringify(entry)) throw new Error('Existing and legacy history checkpoints differ.');
   }
-  const index = entries.filter((entry) => entry?.id && entry.snapshot).map(toIndex);
+  const index = entries.map(toIndex);
   await atomicWrite(indexFile(projectId), JSON.stringify(index));
   console.log(`[history] Migrated ${index.length} checkpoint(s) for project ${projectId}; legacy history file preserved.`);
   return index;
@@ -131,7 +139,9 @@ async function migrateLegacy(projectId: string) {
 
 async function loadIndex(projectId: string): Promise<HistoryIndexEntry[]> {
   const existing = await readJson<HistoryIndexEntry[]>(indexFile(projectId));
-  if (Array.isArray(existing)) {
+  if (existing !== null) {
+    if (!Array.isArray(existing) || !existing.every((entry) => entry && typeof entry.id === 'string'
+      && /^[A-Za-z0-9_-]{1,100}$/u.test(entry.id) && entry.projectId === projectId)) throw new Error('The saved project history index is invalid.');
     const index = existing.slice(0, MAX_ENTRIES);
     const missing = index.filter((entry) => !entry.media);
     if (!missing.length) return index;
@@ -188,6 +198,8 @@ async function checkpointInternal(project: CaptionProject, label: string, source
   }
 
   if (dedupeWindowMs > 0 && newest?.source === source && now - Date.parse(newest.createdAt) < dedupeWindowMs) {
+    const prior = await readJson<StoredHistoryEntry>(entryFile(project.id, newest.id));
+    if (prior) validateHistorySnapshot(prior, project.id);
     const updated: StoredHistoryEntry = {
       ...newest,
       createdAt: new Date(now).toISOString(),
@@ -238,7 +250,8 @@ async function archivedIndex(projectId: string, media: ExpectedMedia): Promise<H
   const file = path.join(mediaArchiveDir(projectId, media), 'index.json');
   // Ordinary projects retain the index-only fast path without probing snapshot
   // JSON files; replacement archives also expose summaries separately.
-  if (!await fs.stat(file).then((stat) => stat.isFile()).catch(() => false)) return [];
+  try { await fs.access(file); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
   const index = await readJson<HistoryIndexEntry[]>(file);
   return Array.isArray(index) ? index.filter((entry) => matchesIndexMedia(entry, media)) : [];
 }
@@ -249,9 +262,11 @@ async function archivedEntries(projectId: string, media: ExpectedMedia): Promise
 }
 
 async function strictJson<T>(file: string, optional = false): Promise<T | null> {
-  try { return JSON.parse(await fs.readFile(file, 'utf8')) as T; }
-  catch (error) {
-    if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+  try {
+    const value = await readJson<T>(file);
+    if (value === null && !optional) throw new Error('Missing checkpoint');
+    return value;
+  } catch {
     throw new Error('Project history could not be backed up safely. The existing project was kept.');
   }
 }
@@ -264,8 +279,7 @@ function validateHistorySnapshot(entry: StoredHistoryEntry, projectId: string) {
 }
 
 async function entriesForMedia(projectId: string, media: ExpectedMedia): Promise<StoredHistoryEntry[]> {
-  // This is a transaction backup, unlike the fail-open browsing projection.
-  // Never silently discard a checkpoint on an I/O or parse error then retire it.
+  // A transaction backup requires every indexed checkpoint for the selected media.
   const byId = new Map<string, StoredHistoryEntry>();
   const archiveDirectory = mediaArchiveDir(projectId, media);
   const archiveExists = await fs.stat(archiveDirectory).then((stat) => stat.isDirectory()).catch((error: NodeJS.ErrnoException) => {

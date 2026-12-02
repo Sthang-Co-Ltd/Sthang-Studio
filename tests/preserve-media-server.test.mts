@@ -22,6 +22,7 @@ const { mediaFingerprint } = await import('../apps/server/src/services/cache.js'
 const { store } = await import('../apps/server/src/services/store.js');
 const { historyStore } = await import('../apps/server/src/services/history-store.js');
 const { jobStore } = await import('../apps/server/src/services/job-store.js');
+await jobStore.start();
 const { cancelScheduledProjectPrewarm } = await import('../apps/server/src/services/prewarm.js');
 const { default: projectsRouter } = await import('../apps/server/src/routes/projects.js');
 const { default: projectBinRouter } = await import('../apps/server/src/routes/project-bin.js');
@@ -799,6 +800,7 @@ test('persisted failed/interrupted jobs cannot resume on replacement media or wi
     globalThis.fetch = async () => { networkCalls++; throw new Error('Unexpected network in synthetic resume test'); };
     const { store } = await import('./apps/server/src/services/store.ts');
     const { jobStore, assertJobMediaCurrent } = await import('./apps/server/src/services/job-store.ts');
+    await jobStore.start();
     const ids = ${JSON.stringify(jobs.slice(0, -1).map((job) => job.id))};
     const rejected = [];
     for (const id of ids) {

@@ -5,7 +5,6 @@ import type {
   AppProfile,
   CaptionProject,
   CaptionSegment,
-  ConsentState,
   ContributionCandidate as PublicContributionCandidate,
   ContributionStatus,
 } from '@kcs/shared';
@@ -18,7 +17,12 @@ import { makeAudioChunk } from './media.js';
 import { profileStore } from './profile-store.js';
 import { store } from './store.js';
 
-type ContributionCandidate = PublicContributionCandidate & { mediaFingerprint?: string };
+type ContributionCandidate = PublicContributionCandidate & {
+  /** New queues bind the correction lineage and the clip to this recording. */
+  sourceMediaFingerprint?: string;
+  /** Older queues identified only the media open at approval. */
+  mediaFingerprint?: string;
+};
 
 interface ContributionState {
   version: 1;
@@ -86,11 +90,16 @@ function normalizeState(value: unknown): ContributionState {
   };
 }
 
-async function loadUnsafe(strict = false) {
+async function loadUnsafe() {
   try {
-    return normalizeState(JSON.parse(await fs.readFile(config.contributionStateFile, 'utf8')));
+    const value = JSON.parse(await fs.readFile(config.contributionStateFile, 'utf8'));
+    if (value?.version !== 1 || !Array.isArray(value.candidates)
+      || !value.candidates.every((item: ContributionCandidate) => item && typeof item.id === 'string' && typeof item.projectId === 'string')) {
+      throw new Error('Invalid contribution state');
+    }
+    return normalizeState(value);
   } catch (error) {
-    if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Saved contribution data could not be read.');
     return { ...EMPTY_STATE, candidates: [] };
   }
 }
@@ -109,13 +118,13 @@ async function readState() {
   return loadUnsafe();
 }
 
-async function mutateState<T>(operation: (state: ContributionState) => Promise<T> | T, strict = false): Promise<T> {
+async function mutateState<T>(operation: (state: ContributionState) => Promise<T> | T): Promise<T> {
   let resolveResult!: (value: T | PromiseLike<T>) => void;
   let rejectResult!: (reason?: unknown) => void;
   const result = new Promise<T>((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
   const task = stateQueue.then(async () => {
     try {
-      const state = await loadUnsafe(strict);
+      const state = await loadUnsafe();
       const value = await operation(state);
       await saveUnsafe(state);
       resolveResult(value);
@@ -136,6 +145,7 @@ function minimizeRemoteCandidate(candidate: ContributionCandidate): Contribution
   return {
     ...candidate,
     mediaFingerprint: undefined,
+    sourceMediaFingerprint: undefined,
     correctionEventIds: [],
     originalText: '',
     correctedText: '',
@@ -147,7 +157,7 @@ function publicStatus(profile: AppProfile, state: ContributionState): Contributi
   return {
     consent: profile.preferences.khmerContributionConsent || 'unset',
     endpointConfigured: Boolean(config.contributionEndpoint),
-    contributorEnrolled: Boolean(state.contributorId),
+    contributorEnrolled: Boolean(state.contributorId || state.withdrawalToken),
     queued: count('queued') + count('uploading'),
     submitted: count('submitted'),
     verified: count('verified'),
@@ -161,9 +171,13 @@ function publicStatus(profile: AppProfile, state: ContributionState): Contributi
   };
 }
 
-async function syncConsentState(consent: ConsentState) {
-  return mutateState((state) => {
+async function syncConsentState() {
+  return mutateState(async (state) => {
+    // A status read or PATCH receipt may belong to an older tab. Read the
+    // durable choice inside the queue before activating any local work.
+    const consent = (await profileStore.get()).preferences.khmerContributionConsent;
     if (consent === 'granted') {
+      if (state.withdrawalPending) return;
       ensureIdentity(state);
       if (!state.active) {
         const now = new Date().toISOString();
@@ -186,12 +200,15 @@ async function syncConsentState(consent: ConsentState) {
   });
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 9000) {
+async function fetchContributorJson<T>(url: string, init: RequestInit): Promise<T> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const timeout = setTimeout(() => controller.abort(), 9000);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const response = await fetch(url, { ...init, redirect: 'error', signal: controller.signal });
+    if (!response.ok) throw new Error('Contribution service request failed.');
+    return await response.json() as T;
   } finally {
+    controller.abort();
     clearTimeout(timeout);
   }
 }
@@ -199,7 +216,16 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 9000
 async function uploadCandidateForMedia(state: ContributionState, candidate: ContributionCandidate) {
   if (!config.contributionEndpoint || !state.contributorId || !state.withdrawalToken) return null;
   const project = await store.get(candidate.projectId);
-  if (!project || candidate.mediaFingerprint !== mediaFingerprint(project)) return null;
+  if (!project) return null;
+  const fingerprint = mediaFingerprint(project);
+  if ((candidate.sourceMediaFingerprint ?? candidate.mediaFingerprint) !== fingerprint) return null;
+  if (!candidate.sourceMediaFingerprint && project.mediaAlignment) {
+    // Pre-upgrade queues could stamp replacement audio onto an older edit.
+    const events = (await profileStore.get()).correctionEvents;
+    if (!candidate.correctionEventIds.length || !candidate.correctionEventIds.every((id) => events.some((event) =>
+      event.id === id && event.projectId === project.id && event.captionId === candidate.captionId
+      && event.sourceMediaFingerprint === fingerprint))) return null;
+  }
   const normalized = await ensureNormalizedAudio(project);
   const paddingMs = 180;
   const clipStartMs = Math.max(0, candidate.startMs - paddingMs);
@@ -212,7 +238,7 @@ async function uploadCandidateForMedia(state: ContributionState, candidate: Cont
     const audio = await fs.readFile(chunk.outputPath);
     if (audio.length < 44 || audio.length > 1_200_000) throw new Error('Contribution clip is outside the supported size range.');
     const audioSha256 = crypto.createHash('sha256').update(audio).digest('hex');
-    const response = await fetchWithTimeout(`${config.contributionEndpoint}/v1/contributions`, {
+    const result = await fetchContributorJson<{ receiptId?: string }>(`${config.contributionEndpoint}/v1/contributions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -237,8 +263,6 @@ async function uploadCandidateForMedia(state: ContributionState, candidate: Cont
         audioBase64: audio.toString('base64'),
       }),
     });
-    if (!response.ok) throw new Error('Contribution service did not accept the sample.');
-    const result = await response.json() as { receiptId?: string; status?: string };
     if (!result.receiptId) throw new Error('Contribution service response was incomplete.');
     return { receiptId: String(result.receiptId).slice(0, 120) };
   } finally {
@@ -249,11 +273,9 @@ async function uploadCandidateForMedia(state: ContributionState, candidate: Cont
 async function fetchRemoteStatuses(state: ContributionState) {
   if (!config.contributionEndpoint || !state.contributorId || !state.withdrawalToken) return [] as RemoteStatusSample[];
   if (!state.candidates.some((item) => ['submitted', 'verified', 'rejected'].includes(item.status))) return [] as RemoteStatusSample[];
-  const response = await fetchWithTimeout(`${config.contributionEndpoint}/v1/contributors/${encodeURIComponent(state.contributorId)}/status`, {
+  const value = await fetchContributorJson<{ samples?: RemoteStatusSample[] }>(`${config.contributionEndpoint}/v1/contributors/${encodeURIComponent(state.contributorId)}/status`, {
     headers: { 'X-Sthang-Contributor-Token': state.withdrawalToken },
   });
-  if (!response.ok) throw new Error('Contribution verification status is unavailable.');
-  const value = await response.json() as { samples?: RemoteStatusSample[] };
   return Array.isArray(value.samples) ? value.samples.slice(0, 5000) : [];
 }
 
@@ -283,7 +305,7 @@ async function applyRemoteStatuses(remoteSamples: RemoteStatusSample[]) {
 
 async function sendWithdrawal(state: ContributionState) {
   if (!state.withdrawalPending || !config.contributionEndpoint || !state.contributorId || !state.withdrawalToken) return false;
-  const response = await fetchWithTimeout(`${config.contributionEndpoint}/v1/contributors/${encodeURIComponent(state.contributorId)}/withdraw`, {
+  const result = await fetchContributorJson<{ withdrawn?: boolean }>(`${config.contributionEndpoint}/v1/contributors/${encodeURIComponent(state.contributorId)}/withdraw`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -291,7 +313,7 @@ async function sendWithdrawal(state: ContributionState) {
     },
     body: '{}',
   });
-  if (!response.ok) throw new Error('Contribution deletion could not be confirmed yet.');
+  if (result.withdrawn !== true) throw new Error('Contribution deletion could not be confirmed yet.');
   return true;
 }
 
@@ -329,10 +351,10 @@ async function claimQueuedCandidate(candidateId: string) {
 
 async function settleUploadFailure(candidateId: string) {
   await mutateState((state) => {
-    const candidate = state.candidates.find((item) => item.id === candidateId);
-    if (!candidate || candidate.status !== 'uploading') return;
-    if (state.active) candidate.status = 'queued';
-    else state.candidates = state.candidates.filter((item) => item.id !== candidateId);
+    const index = state.candidates.findIndex((item) => item.id === candidateId && item.status === 'uploading');
+    if (index < 0) return;
+    const [candidate] = state.candidates.splice(index, 1);
+    if (state.active) state.candidates.push({ ...candidate, status: 'queued' });
   });
 }
 
@@ -358,9 +380,14 @@ async function syncPendingInternal() {
     const profile = await profileStore.get();
     if ((profile.preferences.khmerContributionConsent || 'unset') !== 'granted' || !initial.active) return;
 
-    for (let index = 0; index < 8; index += 1) {
-      const queued = (await readState()).candidates.find((item) => item.status === 'queued');
+    // Failures move to the tail across syncs. Check the live queue so approvals
+    // arriving during this sync can still use its remaining slots.
+    const attempted = new Set<string>();
+    let uploadFailed = false;
+    while (attempted.size < 8) {
+      const queued = (await readState()).candidates.find((item) => item.status === 'queued' && !attempted.has(item.id));
       if (!queued) break;
+      attempted.add(queued.id);
       // Keep admission through settlement so moving a project to the bin cannot
       // race a claimed clip or discard a receipt that just arrived.
       await jobAdmission.runForProject(queued.projectId, async () => {
@@ -369,9 +396,10 @@ async function syncPendingInternal() {
         let uploaded: { receiptId: string } | null;
         try {
           uploaded = await uploadCandidateForMedia(claimed.state, claimed.candidate);
-        } catch (error) {
+        } catch {
           await settleUploadFailure(claimed.candidate.id);
-          throw error;
+          uploadFailed = true;
+          return;
         }
         await mutateState((state) => {
           const candidate = state.candidates.find((item) => item.id === claimed.candidate.id);
@@ -393,7 +421,7 @@ async function syncPendingInternal() {
     if (remote.length) await applyRemoteStatuses(remote);
     await mutateState((state) => {
       state.lastSyncAt = new Date().toISOString();
-      state.lastError = undefined;
+      state.lastError = uploadFailed ? 'Some eligible corrections remain queued for another sync.' : undefined;
     });
   } catch {
     await mutateState((state) => {
@@ -426,7 +454,7 @@ export const contributionStore = {
       });
       if (!candidates.length) return [] as ContributionCandidate[];
       const known = new Set(state.candidates.map((item) => item.id));
-      const next = candidates.filter((item) => !known.has(item.id)).map((item) => ({ ...item, mediaFingerprint: mediaFingerprint(project) }));
+      const next = candidates.filter((item) => !known.has(item.id)).map((item) => ({ ...item, sourceMediaFingerprint: mediaFingerprint(project) }));
       if (next.length) state.candidates = [...state.candidates, ...next].slice(-5000);
       return next;
     });
@@ -439,7 +467,7 @@ export const contributionStore = {
     const consent = currentProfile.preferences.khmerContributionConsent || 'unset';
     let state = await readState();
     if ((consent === 'granted') !== state.active && !state.withdrawalPending) {
-      await syncConsentState(consent);
+      await syncConsentState();
       state = await readState();
     }
     return publicStatus(currentProfile, state);
@@ -463,12 +491,13 @@ export const contributionStore = {
       state.candidates = state.candidates
         .filter((item) => item.projectId !== projectId || !['queued', 'rejected'].includes(item.status))
         .map((item) => item.projectId === projectId && item.status !== 'queued' ? minimizeRemoteCandidate(item) : item);
-    }, true);
+    });
   },
 
   async requestWithdrawal() {
     await mutateState((state) => {
-      const hasRemoteEvidence = state.candidates.some((item) => ['uploading', 'submitted', 'verified'].includes(item.status));
+      const hasRemoteEvidence = Boolean(state.contributorId || state.withdrawalToken)
+        || state.candidates.some((item) => ['uploading', 'submitted', 'verified'].includes(item.status));
       state.active = false;
       state.consentGrantedAt = undefined;
       state.candidates = state.candidates

@@ -44,7 +44,7 @@ test('correction lineage reaches the earliest machine wording across incremental
     correction({ id: 'e1', originalText: 'ខុស', correctedText: 'ត្រូវ', createdAt: '2026-08-31T10:00:00.000Z' }),
     correction({ id: 'e2', originalText: 'ត្រូវ', correctedText: 'ត្រូវណាស់', createdAt: '2026-08-31T10:01:00.000Z' }),
   ];
-  const lineage = resolveCorrectionLineage(events, 'p1', 'c1', 'ត្រូវណាស់');
+  const lineage = resolveCorrectionLineage(events, project, 'c1', 'ត្រូវណាស់', 'media-fingerprint');
   assert.ok(lineage);
   assert.equal(lineage.originalText, 'ខុស');
   assert.equal(lineage.correctedText, 'ត្រូវណាស់');

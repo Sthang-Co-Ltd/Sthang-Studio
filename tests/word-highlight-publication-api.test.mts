@@ -20,6 +20,7 @@ process.env.STHANG_ANALYTICS_ENDPOINT = '';
 
 const { default: projectsRouter, createWordHighlightHandler } = await import('../apps/server/src/routes/projects.js');
 const { default: projectBinRouter } = await import('../apps/server/src/routes/project-bin.js');
+await (await import('../apps/server/src/services/job-store.js')).jobStore.start();
 const { store } = await import('../apps/server/src/services/store.js');
 const { historyStore } = await import('../apps/server/src/services/history-store.js');
 const { config } = await import('../apps/server/src/config.js');

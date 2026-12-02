@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { isProfileImport } from '@kcs/shared';
 import type { AppProfile, ProjectStorageStatus, SystemDoctorReport, TopicPack, TranscriptionContext } from '@kcs/shared';
 import type { LlmConnectionTest, LlmSettingsStatus, SaveLlmSettingsInput } from '../api';
+import type { ProfilePatch } from '../profile-state';
 import { Download, FileUp, HeartPulse, KeyRound, PackagePlus, Play, Save, ShieldCheck, Trash2, UserRound, X } from 'lucide-react';
 import { uniqueContextLines } from '../accuracy-context-draft';
 import { CopyReportButton } from './CopyReportButton';
@@ -36,7 +37,7 @@ interface ProfileDoctorProps {
   busy: boolean;
   currentContext: TranscriptionContext | null;
   onClose(): void;
-  onSave(patch: Partial<AppProfile>, feedback?: 'toast' | 'inline'): Promise<AppProfile | null>;
+  onSave(patch: ProfilePatch, feedback?: 'toast' | 'inline'): Promise<AppProfile | null>;
   onImport(profile: AppProfile): Promise<boolean>;
   onRunDoctor(): void;
   onApplyPack(pack: TopicPack): boolean;

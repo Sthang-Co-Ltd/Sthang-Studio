@@ -61,6 +61,7 @@ const job = (id: string, projectId: string) => ({ id, projectId, projectTitle: p
 await writeJson(config.jobsFile, [job('saved-activity', 'activity'), job('saved-complete', 'complete'), job('saved-other', 'other')]);
 const { store } = await import('../apps/server/src/services/store.js');
 const { jobStore } = await import('../apps/server/src/services/job-store.js');
+await jobStore.start();
 const { historyStore } = await import('../apps/server/src/services/history-store.js');
 const { profileStore } = await import('../apps/server/src/services/profile-store.js');
 const { proposalStore } = await import('../apps/server/src/services/proposal-store.js');
@@ -108,6 +109,7 @@ async function probe(state: string, operation: string) {
   const { stdout } = await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
     const { store } = await import('./apps/server/src/services/store.ts');
     const { sweepProjectBin } = await import('./apps/server/src/services/project-purge.ts');
+    await (await import('./apps/server/src/services/job-store.ts')).jobStore.start();
     ${operation}
     console.log('RESULT:' + JSON.stringify({ active: await store.list(), bin: await store.listBinned(), status: await store.storageStatus(true) }));
   `], { env: { ...process.env, ...isolated(state) }, windowsHide: true, timeout: 20_000 });
@@ -380,7 +382,7 @@ test('purge refuses duplicate and unreadable records while a healthy neighbour s
   assert.equal(await fs.readFile(outside, 'utf8'), source);
   const valid = await moved(await move('neighbour'));
   assert.equal((await remove('neighbour', valid.instanceId)).status, 204);
-  assert.equal(await hasFile(shared), false);
+  assert.equal(await fs.readFile(shared, 'utf8'), source, 'an unreadable neighbour still prevents proving exclusive ownership');
 });
 
 test('legacy reconciliation preserves a binned record when the migration marker is absent', async () => {

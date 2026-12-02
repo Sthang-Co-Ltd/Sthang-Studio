@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { CaptionProject, ProjectDeletion, ProjectStorageStatus } from '@kcs/shared';
+import type { CaptionProject, CaptionSegment, ProjectDeletion, ProjectStorageStatus } from '@kcs/shared';
 import { beginProjectLoadingPhase, endProjectLoadingPhase } from './project-loading-observer.js';
 
 export type JsonRead = { state: 'ok'; value: unknown } | { state: 'missing' | 'unreadable' };
@@ -34,6 +34,12 @@ export function isProjectDeletion(value: unknown): value is ProjectDeletion {
     && (purgeStartedAt === undefined || (typeof purgeStartedAt === 'string' && Number.isFinite(Date.parse(purgeStartedAt))));
 }
 
+export function isLoadableCaption(value: unknown): value is CaptionSegment {
+  const row = value as Partial<CaptionSegment> | null;
+  return !!row && typeof row.id === 'string' && typeof row.text === 'string'
+    && Number.isFinite(row.startMs) && Number.isFinite(row.endMs);
+}
+
 /** Validate load shape only. Editorial errors and repairable cue timing stay editable. */
 export function isLoadableProject(value: unknown): value is CaptionProject {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -43,7 +49,7 @@ export function isLoadableProject(value: unknown): value is CaptionProject {
     && Boolean(p.media) && typeof p.media.filename === 'string' && typeof p.media.originalName === 'string'
     && typeof p.media.url === 'string' && typeof p.media.mimeType === 'string'
     && Number.isFinite(p.media.size) && p.media.size >= 0 && Array.isArray(p.captions)
-    && p.captions.every((c) => c && typeof c.id === 'string' && typeof c.text === 'string' && Number.isFinite(c.startMs) && Number.isFinite(c.endMs));
+    && p.captions.every(isLoadableCaption);
 }
 
 export async function scanProjectStorage(directory: string) {

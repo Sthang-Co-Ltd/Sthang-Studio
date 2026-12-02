@@ -12,13 +12,13 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
-import { reconcileProfileAcknowledgement } from '../profile-state';
+import { reconcileProfileAcknowledgement, type ProfilePatch } from '../profile-state';
 
 interface ContributorSettingsProps {
   profile: AppProfile;
   busy: boolean;
   showIntro?: boolean;
-  onSave(patch: Partial<AppProfile>): Promise<AppProfile | null>;
+  onSave(patch: ProfilePatch): Promise<AppProfile | null>;
 }
 
 type PrivacyChoice = 'analyticsConsent' | 'khmerContributionConsent';
@@ -119,7 +119,7 @@ export function ContributorSettings({ profile, busy, showIntro = true, onSave }:
     const token = Symbol('privacy choice save');
     const owner = profileOwner.current;
     const basis = currentProfile.current;
-    const patch = { preferences: { ...basis.preferences, [key]: consent } };
+    const patch: ProfilePatch = { preferences: { [key]: consent } };
     mutationRequest.current = token;
     acknowledgedParents.current = [];
     readRequest.current = null;
@@ -263,7 +263,7 @@ export function ContributorSettings({ profile, busy, showIntro = true, onSave }:
 
           <div className="privacy-choice-helper"><ShieldCheck size={14}/><span>{t('privacy.contributor.choiceHelp')}</span></div>
 
-          {status && (status.submitted > 0 || status.verified > 0 || status.withdrawalPending) && <div className="privacy-destructive-row">
+          {status && (status.contributorEnrolled || status.submitted > 0 || status.verified > 0 || status.withdrawalPending) && <div className="privacy-destructive-row">
             <button className="privacy-delete-button" disabled={disabled} onClick={() => void withdraw()}><Trash2 size={15}/>{t('privacy.withdraw.request')}</button>
             <span>{t('privacy.withdraw.help')}</span>
           </div>}

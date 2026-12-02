@@ -43,6 +43,7 @@ function probe(state: string, before = '', exercise = 'const response = await pu
     await store.list(); ${before}
     const { default: projects } = await import('./apps/server/src/routes/projects.ts');
     const { default: bin } = await import('./apps/server/src/routes/project-bin.ts');
+    await (await import('./apps/server/src/services/job-store.ts')).jobStore.start();
     const { default: previews } = await import('./apps/server/src/routes/media-preview.ts');
     const app = express(); app.use(express.json()); app.use('/projects', projects); app.use('/project-bin', bin); app.use('/media-preview', previews);
     app.use((error, req, res, next) => res.status(500).json({ error: 'Synthetic persistence failure' }));
@@ -131,15 +132,22 @@ for (const failure of ['project-remove', 'order-publish']) {
   });
 }
 
-test('healthy API deletion still removes its project and owned media/history/cache', async () => {
-  const files = await seed('healthy', false);
-  await fs.writeFile(path.join(files.directory, 'unrelated.json'), '{unreadable unrelated project');
-  const result = probe(files.state);
-  assert.equal(result.status, 204); assert.deepEqual(result.ids, []);
-  for (const file of [files.media, files.history, files.cache, path.join(files.directory, 'good.json')]) await assert.rejects(fs.stat(file), { code: 'ENOENT' });
-  assert.deepEqual(JSON.parse(await fs.readFile(path.join(files.directory, 'order.json'), 'utf8')), []);
-  assert.equal(await fs.readFile(path.join(files.directory, 'unrelated.json'), 'utf8'), '{unreadable unrelated project');
-});
+for (const neighbour of ['healthy', 'unreadable', 'legacy']) {
+  test(`API deletion with ${neighbour} storage only removes positively owned media`, async () => {
+    const files = await seed(neighbour, false);
+    const damaged = neighbour === 'legacy' ? path.join(files.state, 'data', 'projects.json') : path.join(files.directory, 'unrelated.json');
+    if (neighbour !== 'healthy') await fs.writeFile(damaged, '{unreadable');
+    const result = probe(files.state);
+    assert.equal(result.status, 204); assert.deepEqual(result.ids, []);
+    for (const file of [files.history, files.cache, path.join(files.directory, 'good.json')]) await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(files.directory, 'order.json'), 'utf8')), []);
+    if (neighbour === 'healthy') await assert.rejects(fs.stat(files.media), { code: 'ENOENT' });
+    else {
+      assert.equal(await fs.readFile(files.media, 'utf8'), 'synthetic retained bytes');
+      assert.equal(await fs.readFile(damaged, 'utf8'), '{unreadable');
+    }
+  });
+}
 
 // Admit a real preview entry, but hold its worker before it can invoke FFmpeg.
 // Deletion must abort and await this worker before touching durable source data.

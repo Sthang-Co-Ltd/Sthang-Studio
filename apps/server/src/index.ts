@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import fs from 'node:fs';
+import type { ServerResponse } from 'node:http';
 import path from 'node:path';
 import { config, localTimingConfigured } from './config.js';
 import projects from './routes/projects.js';
@@ -21,10 +22,17 @@ import { prewarmLocalTiming } from './services/local-timing.js';
 import { contributionStore } from './services/contribution-store.js';
 import { captureAnalytics } from './services/analytics.js';
 import { startProjectBinSweep } from './services/project-purge.js';
+import { jobStore } from './services/job-store.js';
 
 const app = express();
 app.disable('x-powered-by');
-void proposalStore.cleanup();
+let jobStartup: Promise<void>;
+app.use(async (req, res, next) => {
+  const host = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/iu.exec(req.headers.host || '');
+  if (!host || Number(host[1] || 0) > 65535) return res.status(400).json({ error: 'A loopback Host is required.' });
+  await jobStartup;
+  next();
+});
 const packagedWebRoot = process.env.STHANG_STUDIO_WEB_ROOT
   ? path.resolve(process.env.STHANG_STUDIO_WEB_ROOT)
   : '';
@@ -50,21 +58,25 @@ if (packagedWebRoot) {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    if (/^\/(?:media|exports)(?:\/|$)/u.test(req.path)) {
-      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; object-src 'none'; frame-ancestors 'none'");
-    } else {
-      res.setHeader('Content-Security-Policy', productionCsp);
-    }
+    res.setHeader('Content-Security-Policy', productionCsp);
     next();
   });
 }
+
+app.use(['/media', '/uploads', '/exports', '/api/media-preview'], (_req, res, next) => {
+  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; frame-ancestors 'none'");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
 
 const allowedBrowserOrigins = new Set([
   config.webOrigin,
   'http://localhost:5188',
   'http://127.0.0.1:5188',
+  'http://[::1]:5188',
   `http://localhost:${config.port}`,
   `http://127.0.0.1:${config.port}`,
+  `http://[::1]:${config.port}`,
 ]);
 app.use(cors({
   origin(origin, callback) {
@@ -72,12 +84,24 @@ app.use(cors({
       callback(null, true);
       return;
     }
-    callback(new Error(`Origin not allowed by CORS: ${origin}`));
+    callback(new Error('Origin not allowed by CORS.'));
   },
 }));
 app.use(express.json({ limit: '8mb' }));
-app.use('/media', express.static(config.uploadDir));
-app.use('/exports', express.static(config.exportDir, { index: false, dotfiles: 'deny' }));
+const mediaFiles = {
+  index: false as const,
+  dotfiles: 'deny' as const,
+  setHeaders(res: ServerResponse, file: string) {
+    // Only recognized audio/video formats need inline playback.
+    if (!/\.(?:mp4|m4v|mov|webm|mkv|avi|mpg|mpeg|ogv|3gp|wav|mp3|m4a|aac|flac|ogg|oga|opus)$/iu.test(file)) {
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', 'attachment');
+    }
+  },
+};
+app.use('/media', express.static(config.uploadDir, mediaFiles));
+app.use('/exports', express.static(config.exportDir, mediaFiles));
+app.use(['/media', '/uploads', '/exports'], (_req, res) => res.sendStatus(404));
 app.use('/api/projects', projects);
 app.use('/api/project-bin', projectBin);
 app.use('/api/profile', profile);
@@ -160,17 +184,29 @@ if (packagedWebRoot) {
   app.use(express.static(packagedWebRoot, { index: false, dotfiles: 'deny' }));
   app.use((req, res, next) => {
     if (!['GET', 'HEAD'].includes(req.method)) return next();
-    if (/^\/(?:api|media|exports)(?:\/|$)/u.test(req.path)) return next();
+    if (/^\/(?:api|media|uploads|exports)(?:\/|$)/iu.test(req.path)) return next();
     res.sendFile('index.html', { root: packagedWebRoot, dotfiles: 'deny' });
   });
 }
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  console.error(err);
-  res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected server error' });
+  if (res.headersSent) { res.destroy(); return; }
+  const status = (err as { status?: number } | null)?.status;
+  const code = typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 500 ? status : 500;
+  // Parser errors can carry the entire request body and quote it in their message.
+  console.warn(`[http] Request failed (HTTP ${code}).`);
+  res.status(code).json({ error: code === 500 ? 'Unexpected server error' : 'The request could not be accepted.' });
 });
 
-app.listen(config.port, '127.0.0.1', () => {
+const listener = app.listen(config.port, '127.0.0.1');
+listener.once('error', (error: NodeJS.ErrnoException) => {
+  console.error(error.code === 'EADDRINUSE' ? '[startup] Studio port is already in use (EADDRINUSE).' : '[startup] Studio could not open its local port.');
+  process.exitCode = 1;
+});
+listener.once('listening', async () => {
+  jobStartup = jobStore.start();
+  await jobStartup;
+  void proposalStore.cleanup();
   startProjectBinSweep();
   void captureAnalytics('studio_started');
   // Retry queued contribution work once at startup. No continuous polling is introduced.

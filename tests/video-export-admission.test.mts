@@ -20,6 +20,7 @@ const { config } = await import('../apps/server/src/config.js');
 const { store } = await import('../apps/server/src/services/store.js');
 const { profileStore } = await import('../apps/server/src/services/profile-store.js');
 const { jobStore } = await import('../apps/server/src/services/job-store.js');
+await jobStore.start();
 const { jobAdmission, JobAdmissionError } = await import('../apps/server/src/services/job-admission.js');
 const { fontCapabilities } = await import('../apps/server/src/services/caption-renderer.js');
 const { exportFingerprint } = await import('../apps/server/src/services/export-evidence.js');

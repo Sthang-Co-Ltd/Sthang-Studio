@@ -68,6 +68,7 @@ async function probe(history: string | undefined, body: string, beforeImport = '
     };
     ${beforeImport}
     const { jobStore, JobHistoryUnavailableError, JobPersistenceError, reportJobProgress } = await import(${JSON.stringify(service('services/job-store.ts'))});
+    await jobStore.start();
     const idle = async () => {
       const deadline = Date.now() + 8000;
       while (jobStore.hasAnyActive() && Date.now() < deadline) await new Promise(done => setTimeout(done, 10));

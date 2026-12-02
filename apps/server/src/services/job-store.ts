@@ -293,6 +293,8 @@ async function reconcileExportPublications(pending: StoredJob[]) {
 }
 
 async function ensureHistoryAvailable() {
+  if (!startup) throw new JobHistoryUnavailableError();
+  await startup;
   if (!historyUnavailable) return;
   if (!historyRetry) {
     const pending = load();
@@ -687,11 +689,17 @@ async function createWithDisposition(type: ProcessingJobType, projectId: string,
   });
 }
 
-await cleanupStaleVideoExportWork();
-await load().catch(() => console.warn('[jobs] Saved Activity is unavailable. Existing history was kept; Retry Activity to check it again.'));
-queueMicrotask(pump);
+let startup: Promise<void> | undefined;
+function start() {
+  return startup ??= (async () => {
+    await cleanupStaleVideoExportWork();
+    await load().catch(() => console.warn('[jobs] Saved Activity is unavailable. Existing history was kept; Retry Activity to check it again.'));
+    pump();
+  })();
+}
 
 export const jobStore = {
+  start,
   historyIsAvailable() { return !historyUnavailable; },
   notifyProjectVisibilityChanged: notifySubscribers,
 

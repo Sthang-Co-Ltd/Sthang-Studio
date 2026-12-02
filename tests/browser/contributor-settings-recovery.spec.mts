@@ -1,5 +1,7 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import type { AppProfile, ContributionStatus } from '@kcs/shared';
+import { PRIVACY_UPGRADE_NOTICE_VERSION } from '@kcs/shared';
+import type { ProfilePatch } from '../../apps/web/src/profile-state.js';
 import { cleanFixtures, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';
 import { closeOwnedBrowserContext } from './owned-browser-routes.mjs';
 
@@ -10,7 +12,7 @@ test.afterAll(cleanFixtures);
 let state: FixtureState;
 let progress: ContributionStatus;
 let saveSerial: number;
-let requests: Array<{ path: string; method: string; body: Partial<AppProfile> | null }>;
+let requests: Array<{ path: string; method: string; body: ProfilePatch | null }>;
 const settings = (page: Page) => page.getByRole('dialog', { name: 'Settings', exact: true });
 const privacy = (page: Page) => page.locator('.privacy-settings');
 const verified = (page: Page) => privacy(page).locator('.contributor-stats > div').first().locator('b');
@@ -22,7 +24,7 @@ function deferred() {
   const promise = new Promise<void>((resolve) => { release = resolve; });
   return { promise, release };
 }
-function acknowledge(patch: Partial<AppProfile>) {
+function acknowledge(patch: ProfilePatch) {
   state.profile = {
     ...state.profile, ...patch,
     preferences: { ...state.profile.preferences, ...patch.preferences },
@@ -106,11 +108,15 @@ test('an old opening read cannot replace a saved choice or feed stale preference
     await nextPaint(page);
     await expect(contributorOn(page)).toHaveAttribute('aria-pressed', 'true');
     await expect(verified(page)).toHaveText('9');
+    // Another tab has withdrawn while this panel still displays its granted receipt.
+    acknowledge({ preferences: { khmerContributionConsent: 'declined' } });
     await analyticsOn(page).click();
     await expect(analyticsOn(page)).toHaveAttribute('aria-pressed', 'true');
     await expect(privacy(page).getByText('Product analytics choice saved: on.', { exact: true })).toBeVisible();
     expect(mutations()).toHaveLength(2);
-    expect(mutations()[1].body?.preferences).toMatchObject({ khmerContributionConsent: 'granted', analyticsConsent: 'granted', waveformZoom: 3, reviewPreRollMs: 100 });
+    expect(mutations()[0].body?.preferences).toEqual({ khmerContributionConsent: 'granted' });
+    expect(mutations()[1].body?.preferences).toEqual({ analyticsConsent: 'granted' });
+    expect(state.profile.preferences.khmerContributionConsent).toBe('declined');
     expect(mutations().every((request) => request.path === '/api/profile' && request.method === 'PATCH')).toBe(true);
   } finally { gate.release(); }
 });
@@ -259,7 +265,7 @@ test('an acknowledged choice remains saved when its status refresh fails and Ret
 
 test('an unrelated parent acknowledgement cannot revive contribution after withdrawal', async ({ page }) => {
   state.profile.preferences.khmerContributionConsent = 'granted';
-  progress = { ...progress, consent: 'granted' };
+  progress = { ...progress, consent: 'granted', contributorEnrolled: true, submitted: 0, verified: 0, queued: 1 };
   const gate = deferred();
   let preferenceStarted = false;
   await page.route('**/api/profile', async (route) => {
@@ -289,7 +295,7 @@ test('an unrelated parent acknowledgement cannot revive contribution after withd
     await page.getByRole('menuitem', { name: /^Settings/ }).click();
     await choosePrivacy(page);
     await expect(contributorOn(page)).toHaveAttribute('aria-pressed', 'true');
-    await expect(verified(page)).toHaveText('4');
+    await expect(verified(page)).toHaveText('0');
 
     const withdrawalRefresh = page.waitForResponse((response) => response.request().method() === 'GET' && response.url().endsWith('/api/profile'));
     page.once('dialog', (dialog) => dialog.accept());
@@ -311,7 +317,7 @@ test('an unrelated parent acknowledgement cannot revive contribution after withd
     const profileWrites = mutations().filter((request) => request.path === '/api/profile');
     expect(profileWrites).toHaveLength(2);
     expect(profileWrites[0].body?.preferences).toEqual({ waveformZoom: 1 });
-    expect(profileWrites[1].body?.preferences).toMatchObject({ waveformZoom: 1, khmerContributionConsent: 'declined', analyticsConsent: 'granted' });
+    expect(profileWrites[1].body?.preferences).toEqual({ analyticsConsent: 'granted' });
     expect(mutations().filter((request) => request.path === '/api/contribution/withdraw')).toHaveLength(1);
     expect(state.profile.preferences.khmerContributionConsent).toBe('declined');
   } finally { gate.release(); }
@@ -374,7 +380,7 @@ test('the existing privacy introduction returns an acknowledged choice through t
   expect(state.profile.preferences.analyticsConsent).toBe('granted');
   expect(state.profile.preferences.khmerContributionConsent).toBe('unset');
   expect(mutations()).toHaveLength(2);
-  expect(mutations()[0].body?.preferences).toMatchObject({ analyticsConsent: 'unset', khmerContributionConsent: 'unset' });
-  expect(mutations()[1].body?.preferences).toMatchObject({ analyticsConsent: 'granted', khmerContributionConsent: 'unset' });
+  expect(mutations()[0].body?.preferences).toEqual({ privacyUpgradeNoticeVersion: PRIVACY_UPGRADE_NOTICE_VERSION });
+  expect(mutations()[1].body?.preferences).toEqual({ analyticsConsent: 'granted' });
   expect(mutations().every((request) => request.path === '/api/profile' && request.method === 'PATCH')).toBe(true);
 });

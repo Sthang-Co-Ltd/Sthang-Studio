@@ -14,6 +14,7 @@ process.env.STHANG_STUDIO_DISABLE_UPDATE_EXIT = '1';
 const { jobAdmission, JobAdmissionError } = await import('../apps/server/src/services/job-admission.js');
 const { store } = await import('../apps/server/src/services/store.js');
 const { jobStore } = await import('../apps/server/src/services/job-store.js');
+await jobStore.start();
 const { default: updates } = await import('../apps/server/src/routes/updates.js');
 const { default: jobs } = await import('../apps/server/src/routes/jobs.js');
 const app = express(); app.use(express.json()); app.use('/updates', updates); app.use('/jobs', jobs);
