@@ -17,6 +17,10 @@ Object.assign(process.env, {
   LOCAL_TIMING_PYTHON: path.join(root, 'absent-python'), LOCALAPPDATA: root, XDG_CONFIG_HOME: root,
 });
 const { config } = await import('../apps/server/src/config.js');
+// Empty environment overrides select packaged defaults. Keep this fixture
+// offline unless an individual test explicitly installs a synthetic endpoint.
+config.contributionEndpoint = '';
+config.analyticsEndpoint = '';
 const { store } = await import('../apps/server/src/services/store.js');
 const { historyStore } = await import('../apps/server/src/services/history-store.js');
 const { profileStore } = await import('../apps/server/src/services/profile-store.js');
@@ -96,7 +100,36 @@ test('lost upload acknowledgement keeps contributor-wide deletion available with
     assert.equal(result.withdrawalPending, false);
     assert.equal(result.consent, 'declined');
     assert.deepEqual(calls, ['/v1/contributors/' + state.contributorId + '/withdraw']);
+    const retired = JSON.parse(await fs.readFile(config.contributionStateFile, 'utf8'));
+    assert.equal(retired.contributorId, undefined);
+    assert.equal(retired.withdrawalToken, undefined);
+    await profileStore.patch({ preferences: { khmerContributionConsent: 'granted' } });
+    await contributionStore.syncConsent();
+    const rejoined = JSON.parse(await fs.readFile(config.contributionStateFile, 'utf8'));
+    assert.equal(rejoined.active, true);
+    assert.ok(rejoined.contributorId && rejoined.contributorId !== state.contributorId);
+    assert.ok(rejoined.withdrawalToken && rejoined.withdrawalToken !== state.withdrawalToken);
   } finally { config.contributionEndpoint = ''; }
+});
+
+test('authorization failure preserves the deletion request and the exact original credentials', async (t) => {
+  await fs.rm(config.contributionStateFile, { force: true });
+  await profileStore.patch({ preferences: { khmerContributionConsent: 'granted' } });
+  await contributionStore.syncConsent();
+  const before = JSON.parse(await fs.readFile(config.contributionStateFile, 'utf8'));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: 'not authorized' }, { status: 403 }));
+  config.contributionEndpoint = 'https://fixture.invalid';
+  try {
+    assert.equal((await request('/contribution/withdraw', 'POST')).status, 200);
+    const pending = JSON.parse(await fs.readFile(config.contributionStateFile, 'utf8'));
+    assert.equal(pending.withdrawalPending, true);
+    assert.equal(pending.active, false);
+    assert.equal(pending.contributorId, before.contributorId);
+    assert.equal(pending.withdrawalToken, before.withdrawalToken);
+  } finally {
+    config.contributionEndpoint = '';
+    await fs.rm(config.contributionStateFile, { force: true });
+  }
 });
 
 test('body timeout releases admission, the next sample uploads, and one sync tries the failing sample once', { timeout: 25_000 }, async (t) => {

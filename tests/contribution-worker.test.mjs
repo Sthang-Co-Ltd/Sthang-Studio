@@ -164,11 +164,40 @@ function contributionService(t) {
     row: () => sql.prepare('SELECT * FROM samples WHERE candidate_id = ?').get(sample.candidateId),
     upload: (overrides) => fetch('/v1/contributions', { ...sample, ...overrides }, auth),
     statuses: () => fetch('/v1/contributors/' + sample.contributorId + '/status', undefined, auth),
-    withdraw: () => fetch('/v1/contributors/' + sample.contributorId + '/withdraw', {}, auth),
+    withdraw: (headers = auth) => fetch('/v1/contributors/' + sample.contributorId + '/withdraw', {}, headers),
     review: (status) => fetch('/v1/admin/samples/' + sample.candidateId + '/status', { status },
       { Authorization: 'Bearer ' + env.CONTRIBUTION_ADMIN_TOKEN }),
   };
 }
+
+test('withdrawal before any upload is idempotent and prevents late enrollment', async (t) => {
+  const s = contributionService(t);
+  assert.equal((await s.withdraw({})).status, 401);
+  assert.equal(s.sql.prepare('SELECT COUNT(*) AS count FROM contributors').get().count, 0);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await s.withdraw();
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { withdrawn: true, removed: 0 });
+  }
+  assert.equal((await s.withdraw({ 'X-Sthang-Contributor-Token': crypto.randomUUID() })).status, 403);
+  assert.equal((await s.upload()).status, 403);
+  assert.equal(s.row(), undefined);
+  assert.equal(s.objects.size, 0);
+});
+
+test('wrong withdrawal token does not alter matched contribution data', async (t) => {
+  const s = contributionService(t);
+  assert.equal((await s.upload()).status, 201);
+  assert.equal((await s.withdraw({ 'X-Sthang-Contributor-Token': crypto.randomUUID() })).status, 403);
+  assert.equal(s.row().status, 'submitted');
+  assert.equal(s.row().original_text, s.sample.originalText);
+  assert.equal(s.objects.size, 1);
+  assert.equal((await s.withdraw()).status, 200);
+  assert.equal(s.row().status, 'withdrawn');
+  assert.equal(s.objects.size, 0);
+  assert.equal((await s.upload()).status, 403);
+  assert.equal((await s.upload({ contributorId: crypto.randomUUID(), candidateId: 'b'.repeat(32) })).status, 201);
+});
 
 test('a duplicate during the reserved R2 upload keeps one receipt and the winning audio', async (t) => {
   const s = contributionService(t);

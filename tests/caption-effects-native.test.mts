@@ -283,10 +283,24 @@ test('overlapping cues reset native alpha at every line so a full cue never inhe
     const fadeFrame = await renderFull(fixture.captions, fadingStyle, atMs);
     const staticFrame = await renderFull(fixture.captions, staticStyle, atMs);
     assert.notDeepEqual(fadeFrame, staticFrame, `${fixture.label}: neighboring cue should actually be faded`);
-    const mask = await renderDocument(buildAssDocument(fixture.captions, fadingStyle, width, height, new Set([fixture.fullIndex])), atMs);
-    const bounds = paintedBounds(mask);
-    assert.ok(bounds, `${fixture.label}: selected full-opacity cue needs native bounds`);
-    assertRegionEqual(fadeFrame, staticFrame, bounds, `${fixture.label}: full-opacity cue pixels`);
+    const fullOnly = await renderDocument(buildAssDocument(fixture.captions, staticStyle, width, height, new Set([fixture.fullIndex])), atMs);
+    const neighborOnly = await renderDocument(buildAssDocument(fixture.captions, staticStyle, width, height, new Set([1 - fixture.fullIndex])), atMs);
+    const painted = (frame: Buffer, offset: number) => background.some((channel, i) => frame[offset + i] !== channel);
+    let fullCore = 0, fullEdge = 0, fadedNeighbor = 0;
+    for (let offset = 0; offset < fullOnly.length; offset += 4) {
+      const fullPaint = painted(fullOnly, offset);
+      const neighborPaint = painted(neighborOnly, offset);
+      if (fullPaint && !neighborPaint) {
+        assert.deepEqual(fadeFrame.subarray(offset, offset + 4), staticFrame.subarray(offset, offset + 4),
+          `${fixture.label}: full-only cue pixel at ${(offset / 4) % width},${Math.floor(offset / 4 / width)}`);
+        if (fullOnly[offset] >= 245) fullCore++;
+        else fullEdge++;
+      } else if (neighborPaint && !fullPaint && fadeFrame[offset] < staticFrame[offset]) {
+        fadedNeighbor++;
+      }
+    }
+    assert.ok(fullCore && fullEdge, `${fixture.label}: isolate the full cue's core and antialiased edges`);
+    assert.ok(fadedNeighbor, `${fixture.label}: the neighboring cue's own pixels must fade`);
   }
 });
 

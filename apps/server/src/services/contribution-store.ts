@@ -369,6 +369,10 @@ async function syncPendingInternal() {
           if (!state.withdrawalPending) return;
           state.candidates = state.candidates.map((item) => minimizeRemoteCandidate({ ...item, status: 'withdrawn' }));
           state.verifiedAudioMs = 0;
+          // A confirmed withdrawal permanently retires the remote identity.
+          // Keep it through failures so later attempts authenticate the cleanup.
+          state.contributorId = undefined;
+          state.withdrawalToken = undefined;
           state.withdrawalPending = false;
           state.lastSyncAt = new Date().toISOString();
           state.lastError = undefined;

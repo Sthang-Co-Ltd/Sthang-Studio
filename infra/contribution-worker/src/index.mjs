@@ -314,15 +314,24 @@ async function deleteContributorObjects(env, contributorId) {
 }
 
 async function withdrawContributor(request, env, contributorId) {
-  const auth = await requireContributor(env, request, contributorId);
-  if (auth.error) return auth.error;
+  const tokenHash = await contributorTokenHash(request);
+  if (!tokenHash) return json({ error: 'Contributor authorization required' }, 401);
   const now = new Date().toISOString();
-  await env.DB.batch([
-    env.DB.prepare('UPDATE contributors SET withdrawn_at = COALESCE(withdrawn_at, ?), last_seen_at = ? WHERE id = ?').bind(now, now, contributorId),
+  // An installation can have a local identity before its first upload starts.
+  // Tombstone that ID atomically with the scrub: a late matching upload cannot
+  // register it, and an existing identity can only be changed by its own token.
+  const [claim] = await env.DB.batch([
     env.DB.prepare(
-      "UPDATE samples SET status = 'withdrawn', updated_at = ?, original_text = '', corrected_text = '', rejection_reason = NULL WHERE contributor_id = ?",
-    ).bind(now, contributorId),
+      `INSERT INTO contributors (id, token_hash, created_at, last_seen_at, withdrawn_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET withdrawn_at = COALESCE(contributors.withdrawn_at, excluded.withdrawn_at),
+         last_seen_at = excluded.last_seen_at WHERE contributors.token_hash = excluded.token_hash`,
+    ).bind(contributorId, tokenHash, now, now, now),
+    env.DB.prepare(
+      `UPDATE samples SET status = 'withdrawn', updated_at = ?, original_text = '', corrected_text = '', rejection_reason = NULL
+       WHERE contributor_id = ? AND EXISTS (SELECT 1 FROM contributors WHERE id = ? AND token_hash = ?)`,
+    ).bind(now, contributorId, contributorId, tokenHash),
   ]);
+  if (!claim.meta.changes) return json({ error: 'Contributor authorization failed' }, 403);
   let removed;
   try {
     removed = await deleteContributorObjects(env, contributorId);
