@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after, mock } from 'node:test';
 import express from 'express';
-import { DEFAULT_CAPTION_APPEARANCE, exportContentBasis, type CaptionProject, type CaptionSegment, type TimedToken, type TranscriptionContext } from '@kcs/shared';
+import { DEFAULT_CAPTION_APPEARANCE, exportContentBasis, resolveCaptionWordTiming, type CaptionProject, type CaptionSegment, type TimedToken, type TranscriptionContext } from '@kcs/shared';
 import type { GoogleGenAI } from '@google/genai';
 
 const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'studio-pipeline-audit-'));
@@ -51,6 +51,7 @@ async function seed(id: string, captions = original, tokens = words(captions)) {
 const child = process.argv.includes('--pipeline-fixture');
 let failedVariant = '';
 let useFallbackTiming = false;
+let customAlignWords: ((text: string) => Array<{ text: string; startMs: number; endMs: number; confidence: number }>) | undefined;
 let listens = 0;
 const listenContexts: TranscriptionContext[] = [];
 const alignmentInputs: string[] = [];
@@ -83,8 +84,10 @@ if (child) {
     alignmentGate = undefined;
     await gate?.();
     return { ...diagnostics, ...(useFallbackTiming ? { engine: 'faster-whisper-local', directAlignment: false, model: 'fallback' } : {}),
-      transcript: text, words: text.trim().split(/\s+/u).map((word, i) =>
-      ({ text: word, startMs: i * 500 + 80, endMs: i * 500 + 460, confidence: text === 'strong' ? 0.99 : 0.01 })) };
+      transcript: text, words: customAlignWords
+        ? customAlignWords(text)
+        : text.trim().split(/\s+/u).map((word, i) =>
+          ({ text: word, startMs: i * 500 + 80, endMs: i * 500 + 460, confidence: text === 'strong' ? 0.99 : 0.01 })) };
   } } });
   const settings = await import('../apps/server/src/services/generation-settings.js');
   mock.module(moduleURL('generation-settings'), { namedExports: { ...settings,
@@ -185,6 +188,57 @@ async function queueScenario(scenario: string) {
     useFallbackTiming = true;
     assert.equal((await terminal((await jobStore.create('transcribe', oldClient.id, { force: true })).id)).status, 'completed');
     assert.equal((await store.get(oldClient.id))?.transcript?.timing?.engine, 'faster-whisper-local');
+    useFallbackTiming = false;
+
+    // Unlocked neighbors must clamp instead of encroaching into a timing-locked
+    // caption, keeping every non-overlapping pair separated and word timing valid.
+    const clampedProject = await seed('locked-clamp', [
+      cue('left', 'One two', 0, 900),
+      { ...cue('mid', 'Lock', 1000, 1400), timingLocked: true, approved: true },
+      cue('right', 'Three four', 1500, 2600),
+    ], words(original));
+    clampedProject.transcript!.timing = { ...diagnostics, engine: 'google-cloud-stt-v2', provider: 'google-cloud' };
+    const savedClamped = await store.upsert(clampedProject);
+    customAlignWords = () => [
+      { text: 'One', startMs: 100, endMs: 650, confidence: 0.99 },
+      { text: 'two', startMs: 700, endMs: 1180, confidence: 0.99 },
+      { text: 'Lock', startMs: 1190, endMs: 1280, confidence: 0.99 },
+      { text: 'Three', startMs: 1290, endMs: 1800, confidence: 0.99 },
+      { text: 'four', startMs: 1850, endMs: 2500, confidence: 0.99 },
+    ];
+    try {
+      assert.equal((await terminal((await rebuild(savedClamped)).id)).status, 'completed');
+    } finally { customAlignWords = undefined; }
+    const clampedResult = (await store.get(savedClamped.id))!;
+    assert.deepEqual(clampedResult.captions[1], savedClamped.captions[1]);
+    assert.deepEqual(clampedResult.captions.map(c => [c.startMs, c.endMs]), [[100, 1000], [1000, 1400], [1400, 2500]]);
+    for (const row of [clampedResult.captions[0], clampedResult.captions[2]]) {
+      assert.notEqual(resolveCaptionWordTiming(row).state, 'stale');
+      assert.ok(row.wordTiming?.words.every(w => w.startMs === null || (w.startMs >= row.startMs && w.endMs! <= row.endMs)));
+    }
+
+    // When local alignment lands wholly inside a timing-locked neighbor, keep
+    // the displaced caption at its saved bounds and keep earlier unlocked rows
+    // clear of that preserved span too.
+    const displacedProject = await seed('locked-displaced', [
+      cue('first', 'First', 0, 600),
+      cue('second', 'Second', 650, 950),
+      { ...cue('lock', 'Lock', 1000, 1400), timingLocked: true, approved: true },
+    ], words(original));
+    displacedProject.transcript!.timing = { ...diagnostics, engine: 'google-cloud-stt-v2', provider: 'google-cloud' };
+    const savedDisplaced = await store.upsert(displacedProject);
+    customAlignWords = () => [
+      { text: 'First', startMs: 100, endMs: 800, confidence: 0.99 },
+      { text: 'Second', startMs: 1050, endMs: 1350, confidence: 0.99 },
+      { text: 'Lock', startMs: 1400, endMs: 1700, confidence: 0.99 },
+    ];
+    try {
+      assert.equal((await terminal((await rebuild(savedDisplaced)).id)).status, 'completed');
+    } finally { customAlignWords = undefined; }
+    const displacedResult = (await store.get(savedDisplaced.id))!;
+    assert.deepEqual(displacedResult.captions[1], savedDisplaced.captions[1]);
+    assert.deepEqual(displacedResult.captions[2], savedDisplaced.captions[2]);
+    assert.deepEqual(displacedResult.captions.map(c => [c.startMs, c.endMs]), [[100, 650], [650, 950], [1000, 1400]]);
     assert.equal(listens, 0);
     return;
   }

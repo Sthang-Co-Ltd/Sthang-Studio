@@ -481,17 +481,41 @@ function restorePreview(project: CaptionProject, parsed: CaptionDataDocument, op
   } satisfies CaptionRestorePreview;
 }
 
+export async function probeCaptionMediaDurationMs(project: CaptionProject): Promise<number> {
+  const source = path.join(config.uploadDir, project.media.filename);
+  const { stdout } = await runCommand(config.ffprobePath, [
+    '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,start_time,duration', '-of', 'json', source,
+  ], 'Caption media duration probe', 15_000);
+  const probe = JSON.parse(stdout) as { format?: { duration?: string }; streams?: Array<{ codec_type?: string; start_time?: string; duration?: string }> };
+  let seconds = Number(probe.format?.duration) || 0;
+  for (const stream of probe.streams || []) {
+    if (stream.codec_type !== 'video' && stream.codec_type !== 'audio') continue;
+    const duration = Number(stream.duration);
+    if (duration > 0) seconds = Math.max(seconds, (Number(stream.start_time) || 0) + duration);
+  }
+  if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('Media duration probe returned no usable duration.');
+  return seconds * 1000;
+}
+
+const sharedCaptionMediaDurations = createPrerequisiteCache<string, number>({ maxEntries: 32, ttlMs: 30_000 });
+
+export async function resolveCaptionFileDurationMs(
+  project: CaptionProject,
+  mediaDuration: (project: CaptionProject) => Promise<number> = probeCaptionMediaDurationMs,
+  cache = sharedCaptionMediaDurations,
+): Promise<number | undefined> {
+  const recorded = captionFileDurationMs(project);
+  // Preserve duration-less portable documents. When there is a recorded
+  // bound, include the full video timeline even if only speech was timed.
+  if (recorded === undefined || !isVideoProject(project)) return recorded;
+  const key = JSON.stringify([project.id, project.media.filename, project.media.size, project.media.mimeType]);
+  const sourceMs = await cache.read(key, () => mediaDuration(project)).catch(() => 0);
+  return captionFileDurationMs(project, sourceMs);
+}
+
 export function createCaptionHandoffService(dependencies: CaptionHandoffDependencies) {
   const sourceDurations = createPrerequisiteCache<string, number>({ maxEntries: 32, ttlMs: 30_000 });
-  async function projectDurationMs(project: CaptionProject) {
-    const recorded = captionFileDurationMs(project);
-    // Preserve duration-less portable documents. When there is a recorded
-    // bound, include the full video timeline even if only speech was timed.
-    if (recorded === undefined || !isVideoProject(project)) return recorded;
-    const key = JSON.stringify([project.id, project.media.filename, project.media.size, project.media.mimeType]);
-    const sourceMs = await sourceDurations.read(key, () => dependencies.mediaDuration(project)).catch(() => 0);
-    return captionFileDurationMs(project, sourceMs);
-  }
+  const projectDurationMs = (project: CaptionProject) => resolveCaptionFileDurationMs(project, dependencies.mediaDuration, sourceDurations);
   const withEvidence = async (project: CaptionProject, format: CaptionFileFormat, result: CaptionHandoffExportResult, durationMs?: number) => {
     const recorded = await dependencies.withProjectWrite(project.id, async (current) => current ? recordExportEvidence(project, format, durationMs) : false).catch(() => false);
     return recorded ? result : { ...result, warnings: [...result.warnings, 'The file is ready, but its export history could not be saved. Freshness will be unknown.'] };
@@ -669,21 +693,7 @@ export function defaultCaptionHandoffDependencies(): CaptionHandoffDependencies 
       const capabilities = await probeVideoExportCapabilities(project);
       return { width: capabilities.source.displayWidth, height: capabilities.source.displayHeight };
     },
-    mediaDuration: async (project) => {
-      const source = path.join(config.uploadDir, project.media.filename);
-      const { stdout } = await runCommand(config.ffprobePath, [
-        '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,start_time,duration', '-of', 'json', source,
-      ], 'Caption media duration probe', 15_000);
-      const probe = JSON.parse(stdout) as { format?: { duration?: string }; streams?: Array<{ codec_type?: string; start_time?: string; duration?: string }> };
-      let seconds = Number(probe.format?.duration) || 0;
-      for (const stream of probe.streams || []) {
-        if (stream.codec_type !== 'video' && stream.codec_type !== 'audio') continue;
-        const duration = Number(stream.duration);
-        if (duration > 0) seconds = Math.max(seconds, (Number(stream.start_time) || 0) + duration);
-      }
-      if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('Media duration probe returned no usable duration.');
-      return seconds * 1000;
-    },
+    mediaDuration: probeCaptionMediaDurationMs,
     buildAss: async (captions, appearance, width, height, cacheScope, signal) => {
       signal?.throwIfAborted();
       if (activeAssHandoffs >= 1) throw new CaptionHandoffError('Styled caption export is busy. Try again shortly.', 503);

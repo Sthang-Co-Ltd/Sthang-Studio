@@ -15,6 +15,7 @@ import { analyticsBuckets, captureAnalytics } from '../services/analytics.js';
 import { ensureNormalizedAudio } from '../services/cache.js';
 import { segmentTimedTokens } from '../services/segmenter.js';
 import { recordExportEvidence } from '../services/export-evidence.js';
+import { resolveCaptionFileDurationMs } from '../services/caption-handoff.js';
 import { normalizeTranscriptionContext } from '../services/vocabulary.js';
 import { normalizeKhmerDisplayText, normalizeKhmerTokenSpacing } from '../services/tokenizer.js';
 import { transcriptText } from '../services/transcript.js';
@@ -923,14 +924,14 @@ router.post('/:id/postprocess-timing', admitProcessing(async (req, res) => {
 router.get('/:id/export.srt', async (req, res) => {
   const project = await store.get(req.params.id);
   if (!project) return res.status(404).json({ error: 'Project not found' });
+  const durationMs = await resolveCaptionFileDurationMs(project);
   let srt: string;
-  try { srt = serializeSrt({ captions: project.captions, durationMs: project.transcript?.timing?.audioDurationMs }).text; }
+  try { srt = serializeSrt({ captions: project.captions, durationMs }).text; }
   catch (error) { return res.status(400).json({ error: error instanceof Error ? error.message : 'Could not prepare SRT.' }); }
-  await store.withProjectWrite(project.id, async (current) => current ? recordExportEvidence(project, 'srt') : false).catch(() => false);
-  const durationMs = project.transcript?.timing?.audioDurationMs || 0;
+  await store.withProjectWrite(project.id, async (current) => current ? recordExportEvidence(project, 'srt', durationMs) : false).catch(() => false);
   void captureAnalytics('export_completed', {
     caption_count_bucket: analyticsBuckets.captions(project.captions.length),
-    duration_bucket: analyticsBuckets.durationSeconds(durationMs / 1000),
+    duration_bucket: analyticsBuckets.durationSeconds((durationMs || 0) / 1000),
   });
   res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${project.title.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'captions'}.srt"`);

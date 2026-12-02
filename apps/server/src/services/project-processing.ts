@@ -13,7 +13,7 @@ import type {
   RegenerationStrategy,
   TranscriptionContext,
 } from '@kcs/shared';
-import { buildCaptionWordTimingForExactText, preserveManualCaptionWords, reconcileCaptionWordTiming } from '@kcs/shared';
+import { buildCaptionWordTimingForExactText, preserveManualCaptionWords, reconcileCaptionWordTiming, resolveCaptionWordTiming } from '@kcs/shared';
 import { config } from '../config.js';
 import { store } from './store.js';
 import { profileStore } from './profile-store.js';
@@ -257,7 +257,7 @@ export async function rebuildProjectTiming(projectId: string, expectedRevision: 
   control?.checkCancelled();
   const { tokens, diagnostics } = alignGeminiToTiming(text, timing, normalized.durationMs, parseVocabulary(project.transcriptionContext?.vocabulary));
   let offset = 0;
-  const captions = project.captions.map((caption, index) => {
+  const measuredRows = project.captions.map((_, index) => {
     const row = rows[index];
     const measured = tokens.slice(offset, offset + row.length);
     offset += row.length;
@@ -269,24 +269,92 @@ export async function rebuildProjectTiming(projectId: string, expectedRevision: 
       }
       measured[i].text = token.text;
     }
-    if (!measured.length || caption.timingLocked) return caption;
-    const startMs = measured[0].startMs, endMs = measured.at(-1)!.endMs;
-    if (endMs <= startMs) throw new Error('Local timing could not measure a saved caption. Your captions were kept.');
-    const estimated = measured.some(token => token.timingSource === 'interpolated');
-    const split = measured.some(token => token.timingSource === 'stt-split');
+    if (measured.length && !project.captions[index].timingLocked && measured.at(-1)!.endMs <= measured[0].startMs) {
+      throw new Error('Local timing could not measure a saved caption. Your captions were kept.');
+    }
+    return measured;
+  });
+  if (offset !== tokens.length) throw new Error('Local timing could not match every saved word. Your captions were kept.');
+  const original = project.captions;
+  const originallyOverlapped = (a: number, b: number) => original[a].startMs < original[b].endMs && original[b].startMs < original[a].endMs;
+  const spansOverlap = (a: { startMs: number; endMs: number }, b: { startMs: number; endMs: number }) => a.startMs < b.endMs && b.startMs < a.endMs;
+  const fixed = original.map((caption, index) => !measuredRows[index].length || Boolean(caption.timingLocked));
+  const candidates = original.map((caption, index) => fixed[index]
+    ? { startMs: caption.startMs, endMs: caption.endMs, clamped: false }
+    : { startMs: measuredRows[index][0].startMs, endMs: measuredRows[index].at(-1)!.endMs, clamped: false });
+  // Never let a rebuilt unlocked caption encroach into a timing-locked
+  // neighbor or introduce an overlap between previously separated cues.
+  const keepOriginal = (index: number) => {
+    fixed[index] = true;
+    candidates[index] = { startMs: original[index].startMs, endMs: original[index].endMs, clamped: false };
+  };
+  for (let changed = true; changed;) {
+    changed = false;
+    for (let i = 0; i < original.length; i++) {
+      if (fixed[i]) continue;
+      let lowerBound = 0;
+      let upperBound = Number.POSITIVE_INFINITY;
+      for (let j = 0; j < original.length; j++) {
+        if (i === j || !fixed[j] || originallyOverlapped(i, j)) continue;
+        if (original[j].endMs <= original[i].startMs) lowerBound = Math.max(lowerBound, original[j].endMs);
+        else if (original[j].startMs >= original[i].endMs) upperBound = Math.min(upperBound, original[j].startMs);
+      }
+      const measuredStart = measuredRows[i][0].startMs;
+      const measuredEnd = measuredRows[i].at(-1)!.endMs;
+      const startMs = Math.max(lowerBound, measuredStart);
+      const endMs = Math.min(upperBound, measuredEnd);
+      const clamped = startMs !== measuredStart || endMs !== measuredEnd;
+      const minViableMs = Math.min(40, Math.max(1, original[i].endMs - original[i].startMs), Math.max(1, measuredEnd - measuredStart));
+      const manualWords = original[i].wordTiming?.words?.filter(word => word.source === 'manual' && word.startMs !== null && word.endMs !== null) ?? [];
+      const clampedBreaksManual = clamped && manualWords.some(word => word.startMs! < startMs || word.endMs! > endMs);
+      if (endMs <= startMs || (clamped && endMs - startMs < minViableMs) || clampedBreaksManual) {
+        keepOriginal(i);
+        changed = true;
+        continue;
+      }
+      candidates[i] = { startMs, endMs, clamped };
+    }
+    if (changed) continue;
+    for (let a = 0; a < original.length; a++) {
+      if (fixed[a]) continue;
+      for (let b = a + 1; b < original.length; b++) {
+        if (fixed[b] || originallyOverlapped(a, b) || !spansOverlap(candidates[a], candidates[b])) continue;
+        keepOriginal(a);
+        keepOriginal(b);
+        changed = true;
+        break;
+      }
+      if (changed) break;
+    }
+  }
+  const captions = original.map((caption, index) => {
+    const measured = measuredRows[index];
+    if (fixed[index]) return caption;
+    const { startMs, endMs, clamped } = candidates[index];
+    const alignedTokens = clamped
+      ? measured.map((token) => {
+        const clampedStart = Math.max(startMs, Math.min(endMs, token.startMs));
+        const clampedEnd = Math.max(clampedStart, Math.min(endMs, token.endMs));
+        return clampedStart === token.startMs && clampedEnd === token.endMs
+          ? token
+          : { ...token, startMs: clampedStart, endMs: clampedEnd };
+      })
+      : measured;
+    const estimated = alignedTokens.some(token => token.timingSource === 'interpolated' || token.endMs <= token.startMs);
+    const split = alignedTokens.some(token => token.timingSource === 'stt-split');
+    const rawQuality = estimated || alignedTokens.some(token => (token.alignmentScore ?? 1) < 0.48) ? 'low'
+      : split || alignedTokens.some(token => (token.alignmentScore ?? 1) < 0.7 || (token.confidence ?? 1) < 0.6) ? 'medium' : 'high';
     const next: CaptionSegment = { ...caption, startMs, endMs, confidence: undefined,
       approved: startMs === caption.startMs && endMs === caption.endMs && caption.approved,
       timingSource: estimated ? 'interpolated' : split ? 'stt-split' : 'stt',
-      timingQuality: estimated || measured.some(token => (token.alignmentScore ?? 1) < 0.48) ? 'low'
-        : split || measured.some(token => (token.alignmentScore ?? 1) < 0.7 || (token.confidence ?? 1) < 0.6) ? 'medium' : 'high' };
-    const track = buildCaptionWordTimingForExactText(next, measured);
+      timingQuality: clamped && rawQuality === 'high' ? 'medium' : rawQuality };
+    const track = buildCaptionWordTimingForExactText(next, alignedTokens);
     next.wordTiming = track && preserveManualCaptionWords(caption, track);
-    if (!next.wordTiming && caption.wordTiming?.words?.some(word => word.source === 'manual')) {
+    if (caption.wordTiming?.words?.some(word => word.source === 'manual') && (!next.wordTiming || resolveCaptionWordTiming(next).state === 'stale')) {
       throw new Error('Local timing could not preserve manually timed words. Your captions were kept.');
     }
     return next;
   });
-  if (offset !== tokens.length) throw new Error('Local timing could not match every saved word. Your captions were kept.');
   const fullText = captions.map(caption => caption.text).join('\n');
   const transcript = { language: previousTranscript.language, textModel: 'Saved caption wording',
     fullText, tokens, segments: segmentTimedTokens(tokens, { mode: 'single-line' }), timing: diagnostics };
