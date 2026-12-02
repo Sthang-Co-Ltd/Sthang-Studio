@@ -103,6 +103,7 @@ const KHMER_DIGITS: Record<string, string> = {
   '០': '0', '១': '1', '២': '2', '៣': '3', '៤': '4',
   '៥': '5', '៦': '6', '៧': '7', '៨': '8', '៩': '9',
 };
+const SPOKEN_CHARACTER = /[^\s\p{P}\p{S}\p{Cf}]/u;
 
 function normalizeWordKey(value: string) {
   return value
@@ -114,11 +115,15 @@ function normalizeWordKey(value: string) {
 }
 
 let graphemeSegmenter: Intl.Segmenter | undefined;
+function captionGraphemes(text: string) {
+  graphemeSegmenter ??= new Intl.Segmenter('km', { granularity: 'grapheme' });
+  return graphemeSegmenter.segment(text);
+}
+
 function graphemeBoundaries(text: string) {
   if (typeof Intl.Segmenter !== 'function') return null;
   const boundaries = new Set<number>([0, text.length]);
-  const segmenter = graphemeSegmenter ??= new Intl.Segmenter('km', { granularity: 'grapheme' });
-  for (const item of segmenter.segment(text)) {
+  for (const item of captionGraphemes(text)) {
     boundaries.add(item.index);
     boundaries.add(item.index + item.segment.length);
   }
@@ -151,7 +156,7 @@ function speechUnits(text: string): SpeechUnit[] | null {
 }
 
 function isIgnorableText(value: string) {
-  return /^[\s\p{P}\p{S}\p{Cf}]*$/u.test(value);
+  return !SPOKEN_CHARACTER.test(value);
 }
 
 function hasValidInterval(word: CaptionWord) {
@@ -288,11 +293,17 @@ function skipExactSpacing(text: string, startOffset: number) {
  * Map locally-aligned exact wording back to the user's untouched caption text.
  * `spaceBefore` is intentionally ignored: Khmer spacing normalization may have
  * changed it after alignment even though token lexical text still came from this
- * exact caption. Only original whitespace/ZWSP may be skipped during matching;
- * every other code point (including punctuation, case and spelling) is literal.
+ * exact caption. The aligner may omit the entire leading punctuation/symbol
+ * prefix. A supplied prefix must match literally and stays outside timed spans.
+ * Whitespace/ZWSP may differ throughout.
  */
 function exactTextTokenSpans(caption: CaptionSegment, tokens: TimedToken[]): TimedTokenSpan[] | undefined {
   if (!caption.text || !tokens.length) return undefined;
+  const firstSpokenChar = caption.text.search(SPOKEN_CHARACTER);
+  if (firstSpokenChar < 0) return undefined;
+  // A combining mark or variation selector can belong to the preceding symbol.
+  // Only complete ignorable graphemes may be left outside the first timed word.
+  const firstSpokenOffset = firstSpokenChar === 0 ? 0 : captionGraphemes(caption.text).containing(firstSpokenChar)!.index;
   const spans: TimedTokenSpan[] = [];
   const ids = new Set<string>();
   let cursor = 0;
@@ -305,15 +316,20 @@ function exactTextTokenSpans(caption: CaptionSegment, tokens: TimedToken[]): Tim
     let endOffset: number | null = null;
     for (const tokenChar of token.text) {
       if (exactSpacingChar(tokenChar)) continue;
-      cursor = skipExactSpacing(caption.text, cursor);
-      if (!caption.text.startsWith(tokenChar, cursor)) return undefined;
-      if (startOffset === null) startOffset = cursor;
+      const literalOffset = skipExactSpacing(caption.text, cursor);
+      if (caption.text.startsWith(tokenChar, literalOffset)) {
+        cursor = literalOffset;
+      } else if (cursor === 0 && caption.text.startsWith(tokenChar, firstSpokenOffset)) {
+        cursor = firstSpokenOffset;
+      } else {
+        return undefined;
+      }
+      if (startOffset === null && cursor >= firstSpokenOffset) startOffset = cursor;
       cursor += tokenChar.length;
       endOffset = cursor;
     }
-    // Aligned timing tokens should own at least one literal non-spacing code point.
-    if (startOffset === null || endOffset === null) return undefined;
-    spans.push({ token, startOffset, endOffset });
+    if (endOffset === null) return undefined;
+    if (startOffset !== null) spans.push({ token, startOffset, endOffset });
   }
 
   cursor = skipExactSpacing(caption.text, cursor);

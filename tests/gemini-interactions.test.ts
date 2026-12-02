@@ -22,6 +22,7 @@ import {
   runModel,
   transcriptionRescueEligible,
 } from '../apps/server/src/services/gemini.ts';
+import { GeminiRequestTimeoutError } from '../apps/server/src/services/gemini-request-timeout.ts';
 import { contextRecognitionHints, parseVocabulary } from '../apps/server/src/services/vocabulary.ts';
 
 async function withExperimentalTranscribeRescue<T>(run: () => Promise<T>) {
@@ -425,10 +426,60 @@ test('terminal provider 503 is sanitized when no independent fallback is configu
       { model: 'gemini-3.8-flash', fallbackModel: '' },
     ),
     (error: unknown) => error instanceof GeminiUnavailableError
-      && /temporarily unavailable/.test(error.message)
+      && /temporarily unavailable \(HTTP 503\)/.test(error.message)
       && !/raw provider|private input|key fixture/.test(error.message),
   );
   assert.deepEqual(calls, ['gemini-3.8-flash']);
+});
+
+test('terminal Gemini failures identify the local deadline or provider status in Activity', async (t) => {
+  const cases = [
+    [new GeminiRequestTimeoutError(1_000), 'Studio stopped waiting for Gemini after the request timed out.'],
+    [{ status: 408 }, 'The Gemini request timed out (HTTP 408).'],
+    [{ status: 504 }, 'The Gemini request timed out (HTTP 504).'],
+    [{ rawResponse: { status: 502 } }, 'The Gemini request failed with a server error (HTTP 502).'],
+    [{}, 'Studio could not complete the request to Gemini.'],
+  ] as const;
+  for (const [error, reason] of cases) {
+    await t.test(reason, async () => {
+      const failure = Object.assign(error, {
+        message: 'network failure with private transcript fixture',
+        body: 'private provider body fixture',
+        headers: { 'retry-after': '300' },
+      });
+      const ai = { interactions: { create: async () => { throw failure; } } } as unknown as GoogleGenAI;
+      await assert.rejects(
+        runGeminiModelChain(
+          ai, { uri: 'https://example.test/audio', mimeType: 'audio/wav' },
+          'Transcribe synthetic audio.', [], undefined, { model: 'gemini-3.8-flash', fallbackModel: '' },
+        ),
+        { name: 'GeminiUnavailableError', message: `${reason} Your video and project are safe. Use Resume in Activity to try again.` },
+      );
+    });
+  }
+});
+
+test('a failed compatibility pass reports its own HTTP 503 after earlier timeouts', async () => {
+  const calls: string[] = [];
+  const ai = {
+    interactions: {
+      create: async (request: { model: string }) => {
+        calls.push(request.model);
+        throw { status: request.model === config.geminiTranscriptionRescueModel ? 503 : 504, message: 'private provider fixture' };
+      },
+    },
+  } as unknown as GoogleGenAI;
+  await assert.rejects(
+    withExperimentalTranscribeRescue(() => runGeminiModelChain(
+      ai, { uri: 'https://example.test/audio', mimeType: 'audio/wav' },
+      'Transcribe synthetic audio.', [], undefined, { model: 'gemini-3.8-flash', fallbackModel: 'gemini-3.6-flash' },
+    )),
+    {
+      name: 'GeminiUnavailableError',
+      message: 'Gemini is temporarily unavailable (HTTP 503). Studio also tried a compatibility transcription pass. Your video and project are safe. Use Resume in Activity to try again.',
+    },
+  );
+  assert.deepEqual(calls, ['gemini-3.8-flash', 'gemini-3.6-flash', config.geminiTranscriptionRescueModel]);
 });
 
 test('explicit HTTP 400 remains terminal despite transient-looking provider text', async () => {

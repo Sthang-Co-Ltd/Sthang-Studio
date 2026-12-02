@@ -492,14 +492,26 @@ async function runTranscriptionRescue(
 }
 
 function unavailableMessage(error: unknown, triedCompatibility: boolean) {
-  if (rateLimitedGeminiError(error)) {
+  const status = statusFromError(error);
+  if (status === 429) {
     return triedCompatibility
       ? 'Google is rate-limiting this Gemini key/project. Studio tried the configured context-aware models and one compatibility transcription pass. Your video and project are safe; use Resume in Activity when capacity returns.'
       : 'Google is rate-limiting this Gemini key/project. Studio stopped instead of waiting through repeated Retry-After delays. Your video and project are safe; use Resume in Activity when capacity returns.';
   }
-  return triedCompatibility
-    ? 'Gemini is temporarily unavailable. Studio tried the context-aware caption models and one compatibility transcription pass. Your video and project are safe; use Resume in Activity when the service recovers.'
-    : 'Gemini is temporarily unavailable. Your video and project are safe; use Resume in Activity when the service recovers.';
+  let reason = 'Studio could not complete the request to Gemini.';
+  if (error instanceof GeminiRequestTimeoutError) {
+    reason = 'Studio stopped waiting for Gemini after the request timed out.';
+  } else if (status === 503) {
+    reason = 'Gemini is temporarily unavailable (HTTP 503).';
+  } else if (status === 408 || status === 504) {
+    reason = `The Gemini request timed out (HTTP ${status}).`;
+  } else if (typeof status === 'number' && Number.isInteger(status) && status >= 500 && status <= 599) {
+    reason = `The Gemini request failed with a server error (HTTP ${status}).`;
+  }
+  const compatibility = triedCompatibility
+    ? ' Studio also tried a compatibility transcription pass.'
+    : '';
+  return `${reason}${compatibility} Your video and project are safe. Use Resume in Activity to try again.`;
 }
 
 function contentBlockedGeminiError(error: unknown) {

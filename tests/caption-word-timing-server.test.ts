@@ -703,6 +703,53 @@ test('local sync repairs a legacy track that treated the Khmer repetition sign a
   ]);
 });
 
+test('word sync maps a currency prefix and confirms a pause inside a Khmer display word', async (t) => {
+  const text = '$25 អានោះតាម';
+  const basis: CaptionSegment = { id: 'currency-prefix', startMs: 1_000, endMs: 2_201, text, approved: true };
+  const { project } = projectFixture('currency-prefix-sync');
+  project.transcript = null;
+  project.captions = [basis];
+
+  for (const variant of ['confirmed pause', 'drifting pause'] as const) {
+    await t.test(variant, async () => {
+      const requests: string[] = [];
+      const { dependencies } = fakeDependencies(async () => structuredClone(project), {
+        alignTimingLocally: async (_audio, _work, transcript, _namespace, options) => {
+          requests.push(transcript);
+          assert.equal(options?.allowWhisperFallback, false);
+          const first = requests.length === 1;
+          return {
+            transcript,
+            words: [
+              { text: first ? '$25' : '25', startMs: 20, endMs: 264 },
+              { text: 'អា', startMs: 305, endMs: !first && variant === 'drifting pause' ? 525 : 467 },
+              { text: 'នោះ', startMs: 975, endMs: 1_117 },
+              { text: 'តាម', startMs: 1_157, endMs: 1_320 },
+            ],
+            engine: 'kfa-local', provider: 'local', model: 'fixture', directAlignment: true,
+          };
+        },
+      });
+
+      const result = await syncCaptionWordsLocally(project.id, basis, project.media, dependencies);
+      assert.deepEqual(requests, [text, '25\nអានោះ\nតាម']);
+      assert.deepEqual(result.basis, basis);
+      assert.equal(result.wordTiming.text, text);
+      assert.equal(result.edgeRepair, undefined);
+      const resolved = resolveCaptionWordTiming({ ...basis, wordTiming: result.wordTiming });
+      if (variant === 'drifting pause') {
+        assert.equal(resolved.state, 'partial');
+        assert.equal(resolved.words[1].needsReview, true);
+        return;
+      }
+      assert.equal(resolved.state, 'ready');
+      assert.deepEqual(resolved.words.map(({ startOffset, endOffset, startMs, endMs }) => [text.slice(startOffset, endOffset), startMs, endMs]), [
+        ['25', 1_000, 1_164], ['អា', 1_205, 1_367], ['នោះ', 1_875, 2_017], ['តាម', 2_057, 2_201],
+      ]);
+    });
+  }
+});
+
 test('local sync rebuilds exact Khmer spaces and trailing punctuation after alignment spacing normalization', async () => {
   const text = 'ខ្មែរ ស្រឡាញ់ កម្ពុជា!';
   const basis: CaptionSegment = { id: 'exact-khmer', startMs: 1_000, endMs: 2_500, text };
