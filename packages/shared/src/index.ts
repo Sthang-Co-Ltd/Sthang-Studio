@@ -310,6 +310,7 @@ export interface CorrectionEvent {
   createdAt: string;
   decidedAt?: string;
   /** Evidence captured before the human text edit, used only for local contribution eligibility. */
+  sourceMediaFingerprint?: string;
   sourceTimingSource?: TimingSource;
   sourceTimingQuality?: TimingQuality;
   sourceConfidence?: number;

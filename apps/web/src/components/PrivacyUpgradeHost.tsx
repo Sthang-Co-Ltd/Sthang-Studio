@@ -3,6 +3,7 @@ import { PRIVACY_UPGRADE_NOTICE_VERSION } from '@kcs/shared';
 import type { AppProfile, ConsentState } from '@kcs/shared';
 import { BarChart3, LockKeyhole, ShieldCheck, HandHeart, X } from 'lucide-react';
 import { api } from '../api';
+import type { ProfilePatch } from '../profile-state';
 import { LocaleProvider, messagesFor } from '../i18n';
 import { readInterfaceLanguage } from '../i18n/language-storage';
 import { CONTRIBUTION_PROMPT_SESSION_KEY, shouldShowPrivacyUpgradeNotice } from '../privacy-onboarding';
@@ -31,7 +32,6 @@ export function PrivacyUpgradeHost() {
         if (!shouldShowPrivacyUpgradeNotice(currentProfile)) {
           await api.patchProfile({
             preferences: {
-              ...currentProfile.preferences,
               privacyUpgradeNoticeVersion: PRIVACY_UPGRADE_NOTICE_VERSION,
             },
           }).catch(() => {});
@@ -50,10 +50,8 @@ export function PrivacyUpgradeHost() {
   }, []);
 
   const saveResolution = async (consent?: Exclude<ConsentState, 'unset'>) => {
-    const current = await api.profile();
     const next = await api.patchProfile({
       preferences: {
-        ...current.preferences,
         privacyUpgradeNoticeVersion: PRIVACY_UPGRADE_NOTICE_VERSION,
         ...(consent ? { khmerContributionConsent: consent } : {}),
       },
@@ -102,7 +100,7 @@ export function PrivacyUpgradeHost() {
     }
   };
 
-  const saveReviewPatch = async (patch: Partial<AppProfile>) => {
+  const saveReviewPatch = async (patch: ProfilePatch) => {
     const updated = await api.patchProfile(patch);
     setProfile(updated);
     return updated;

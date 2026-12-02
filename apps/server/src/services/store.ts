@@ -410,6 +410,8 @@ function requireBinned(id: string, instanceId?: string) {
 function uploadNameKey(filename: string) { return filename.replace(/[. ]+$/u, '').toLowerCase(); }
 
 function mayRemoveUpload(id: string, filename: string, scan: StorageScan) {
+  if (scan.directoryUnreadable || storageStatus.directoryUnreadable || storageStatus.legacyUnreadable
+    || storageStatus.unreadableProjectCount || scan.entries.some(({ project }) => !project)) return false;
   const key = uploadNameKey(filename);
   if (!key || key !== filename.toLowerCase() || filename === '.' || filename === '..'
     || /[<>:"/\\|?*\x00-\x1f\x7f]/u.test(filename)
@@ -423,10 +425,15 @@ async function beginPurge(id: string, { instanceId, expiredBy }: { instanceId?: 
   const project = requireBinned(id, instanceId);
   if (expiredBy !== undefined && expiredBy <= Date.parse(project.deletion.restoreUntil)) throw new ProjectBinError('expired');
   const scan = await inspectLifecycleRecord(project);
+  // A migration marker establishes which records are active. If the retained
+  // legacy store is damaged we still cannot establish exclusive source ownership.
+  const legacy = await readStorageJson(config.dataFile);
+  const legacyReadable = legacy.state === 'missing'
+    || (legacy.state === 'ok' && Array.isArray(legacy.value) && legacy.value.every(isLoadableProject));
   if (!project.deletion.purgeStartedAt) {
     await publishDeletion(project, { ...project.deletion, purgeStartedAt: new Date().toISOString() });
   }
-  return { filename: project.media.filename, ownsUpload: (filename: string) => mayRemoveUpload(id, filename, scan) };
+  return { filename: project.media.filename, ownsUpload: (filename: string) => legacyReadable && mayRemoveUpload(id, filename, scan) };
 }
 
 async function finishPurge(id: string) {

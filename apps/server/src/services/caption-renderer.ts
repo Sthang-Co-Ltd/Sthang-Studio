@@ -162,8 +162,18 @@ export function buildAssDocument(
   const glow = Math.round((a.glowWidth1080 || 0) * scale * 10) / 10;
   const glowBlur = Math.round(Math.max(0.5, Math.min(8, glow * 0.5)) * 10) / 10;
   const padding = Math.round(a.backgroundPadding1080 * scale * 10) / 10;
+  const glowEnabled = Boolean(a.glowEnabled && glow > 0 && (a.glowOpacity || 0) > 0);
   const side = Math.max(8, Math.round(width * (100 - a.maxWidthPct) / 200));
-  const bottom = Math.max(8, Math.round(height * a.positionBottomPct / 100));
+  // ASS anchors the line box. Shaped Khmer subscripts and their padded background
+  // can overhang it (up to about a quarter of the font size in the Noto fixture).
+  // Allow three blur widths for the visible halo, then a rounding pixel and a blank row.
+  const decorationDepth = Math.max(
+    outline + shadow,
+    a.backgroundEnabled ? padding : 0,
+    glowEnabled ? glow + 3 * glowBlur : 0,
+  );
+  const minimumBottom = Math.ceil(fontSize / 4 + decorationDepth) + 2;
+  const bottom = Math.max(8, Math.round(height * a.positionBottomPct / 100), minimumBottom);
   const breakOffsets = captions.map((caption) => captionWordBreakOffsets(caption.text));
   const paintSpans = highlightWords ? captions.map((caption) => compileHighlightPlan(caption, 'measured-and-manual').spans) : undefined;
   // Fade and decorative layers repaint the same plain caption text many times. Cache
@@ -180,7 +190,6 @@ export function buildAssDocument(
   // Glow is a paint-only lower glyph layer. A wider translucent outline plus a bounded
   // native blur creates the halo without changing font metrics, wrapping, alignment,
   // or the shaped text run. The blur itself is attached only to Glow events below.
-  const glowEnabled = Boolean(a.glowEnabled && glow > 0 && (a.glowOpacity || 0) > 0);
   if (glowEnabled) styles.unshift(style('Glow', assColor(a.glowColor!, 0), assColor(a.glowColor!, a.glowOpacity), assColor(a.glowColor!, 0), 1, glow, 0));
   // A single block per active interval gives overlaps stable line layout after a seek.
   // Libass collision placement otherwise depends on which earlier frames were rendered.
@@ -227,13 +236,7 @@ export function buildAssDocument(
     }).join('\\N');
     const defaultText = composeText('default', visibilityMask ? '#FFFFFF' : undefined);
     const requestedRisePixels = Math.max(0, Math.round((c.motionTranslateY1080 || 0) * scale));
-    const decorationBottomClearance = Math.ceil(Math.max(
-      outline + shadow,
-      a.backgroundEnabled ? padding : 0,
-      glowEnabled ? glow + glowBlur : 0,
-    ));
-    const risePixels = Math.min(requestedRisePixels, Math.max(0, bottom - decorationBottomClearance - 1));
-    const motionMarginV = risePixels > 0 ? Math.max(1, bottom - risePixels) : 0;
+    const motionMarginV = requestedRisePixels > 0 ? Math.max(minimumBottom, bottom - requestedRisePixels) : 0;
     // Scaling text without shrinking libass's available line width can reflow a
     // near-threshold caption. The proportional margin budget keeps the original
     // 100% line plan while \pos pins the saved alignment anchor/baseline. At 100%

@@ -8,6 +8,7 @@ import { serializeSrt, hasWordTimingEvidence, reconcileCaptionWordTiming, resolv
   type CaptionProject, type CaptionSegment, type CaptionMode, type CaptionWord, type QaProfileSettings, type RegenerationApplyMode } from '@kcs/shared';
 import { config } from '../config.js';
 import { store } from '../services/store.js';
+import { isLoadableCaption } from '../services/project-storage.js';
 import { profileStore } from '../services/profile-store.js';
 import { createProjectFromUpload, ProjectCreationError } from '../services/project-creation.js';
 import { contributionStore } from '../services/contribution-store.js';
@@ -674,7 +675,7 @@ router.put('/:id/context', async (req, res) => {
 });
 
 router.put('/:id/captions', async (req, res) => {
-  const requestedCaptions = Array.isArray(req.body.captions) ? req.body.captions as CaptionSegment[] : null;
+  const requestedCaptions = Array.isArray(req.body?.captions) ? req.body.captions as unknown[] : null;
   if (!requestedCaptions) return res.status(400).json({ error: 'captions must be an array' });
   const expectedMedia = req.body?.expectedMedia;
   if (!expectedMedia || typeof expectedMedia.filename !== 'string' || !Number.isFinite(expectedMedia.size)) {
@@ -724,6 +725,7 @@ router.put('/:id/captions', async (req, res) => {
       }
       const captions: CaptionSegment[] = [];
       for (const caption of requestedCaptions) {
+        if (!isLoadableCaption(caption)) return { status: 'caption-invalid' as const };
         const sanitized = sanitizeSavedCaptionWordTiming(caption, durationMs, retainedTailWords);
         if (!sanitized) return { status: 'word-timing-invalid' as const };
         captions.push(sanitized);
@@ -744,11 +746,14 @@ router.put('/:id/captions', async (req, res) => {
         updatedAt: new Date().toISOString(),
         engineVersion: '0.7.10',
       });
-      const corrections = recordCorrections ? await profileStore.recordCaptionChanges(saved, before, captions) : { created: [] };
+      const corrections = recordCorrections ? await profileStore.recordCaptionChanges(saved, before, captions).catch(() => {
+        console.warn('[profile] Captions saved. Correction memory could not be updated.');
+        return { created: [] };
+      }) : { created: [] };
       // Recovery restores unfinished work; it is not a new correction or approval.
       if (!recoveringDraft) {
-        await contributionStore.captureApprovedCorrections(saved, before, captions).catch((error) => {
-          console.warn('[contribution] Local candidate capture failed without affecting caption save:', error instanceof Error ? error.message : error);
+        await contributionStore.captureApprovedCorrections(saved, before, captions).catch(() => {
+          console.warn('[contribution] Captions saved. Local candidate capture failed.');
         });
         const beforeById = new Map(before.map((caption) => [caption.id, caption]));
         const approvedNow = captions.filter((caption) => caption.approved === true && beforeById.get(caption.id)?.approved !== true).length;
@@ -766,6 +771,9 @@ router.put('/:id/captions', async (req, res) => {
     }
     if (result.status === 'recovery-stale') {
       return res.status(409).json({ error: 'The saved project changed after this draft was restored. Your draft was kept. Download your edits, then reload to review the current project.', code: 'DRAFT_RECOVERY_CHANGED' });
+    }
+    if (result.status === 'caption-invalid') {
+      return res.status(400).json({ error: 'Each caption needs an ID, text, and finite start and end times.' });
     }
     if (result.status === 'word-timing-invalid') {
       return res.status(400).json({ error: 'Caption word timing is invalid.', code: 'WORD_TIMING_INVALID' });

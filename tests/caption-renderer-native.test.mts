@@ -458,34 +458,33 @@ test('native preview concurrency is bounded and cancelled work frees both slots'
   assert.ok(retry.frames[0].bounds);
 });
 
-test('runtime capability probe detects whether setparams alpha_mode is exposed', async () => {
-  resetSetparamsAlphaModeCache();
-  const systemSupports = await probeSetparamsAlphaMode(config.ffmpegPath);
-  assert.equal(typeof systemSupports, 'boolean');
-
-  // Verify against tested portable FFmpeg 7.1 build if present in temp directory
+test('FFmpeg 7.1 uses the compatible alpha rendering path', async (t) => {
   const ffmpeg71Path = path.join(os.tmpdir(), 'ffmpeg-7.1-essentials_build', 'bin', 'ffmpeg.exe');
-  const has71 = await fs.stat(ffmpeg71Path).then(() => true).catch(() => false);
-  if (has71) {
-    const supports71 = await probeSetparamsAlphaMode(ffmpeg71Path);
-    assert.equal(supports71, false, 'Tested FFmpeg 7.1 build must be detected as lacking setparams=alpha_mode');
+  try {
+    await fs.access(ffmpeg71Path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return t.skip('Optional FFmpeg 7.1 fixture is absent');
+    throw error;
+  }
+  resetSetparamsAlphaModeCache();
+  const supports71 = await probeSetparamsAlphaMode(ffmpeg71Path);
+  assert.equal(supports71, false, 'Tested FFmpeg 7.1 build must be detected as lacking setparams=alpha_mode');
 
-    // Test that the compatible rendering path succeeds on the tested 7.1 build
-    const originalFfmpeg = config.ffmpegPath;
-    try {
-      config.ffmpegPath = ffmpeg71Path;
-      resetSetparamsAlphaModeCache();
-      const input = parseCaptionPreviewInput({ captions: cue(), timesMs: [200], appearance, resolution: 'source' });
-      const result = await renderCaptionPreview(input, capabilities);
-      assert.equal(result.frames.length, 1);
-      assert.ok(result.frames[0].bounds);
-      const png = decodePng(result.frames[0].png);
-      const reference = await referenceFrame(cue(), appearance, 640, 360, 200);
-      compareComposite(png, reference, 'ffmpeg-7.1-compatible-path');
-    } finally {
-      config.ffmpegPath = originalFfmpeg;
-      resetSetparamsAlphaModeCache();
-    }
+  // Test that the compatible rendering path succeeds on the tested 7.1 build
+  const originalFfmpeg = config.ffmpegPath;
+  try {
+    config.ffmpegPath = ffmpeg71Path;
+    resetSetparamsAlphaModeCache();
+    const input = parseCaptionPreviewInput({ captions: cue(), timesMs: [200], appearance, resolution: 'source' });
+    const result = await renderCaptionPreview(input, capabilities);
+    assert.equal(result.frames.length, 1);
+    assert.ok(result.frames[0].bounds);
+    const png = decodePng(result.frames[0].png);
+    const reference = await referenceFrame(cue(), appearance, 640, 360, 200);
+    compareComposite(png, reference, 'ffmpeg-7.1-compatible-path');
+  } finally {
+    config.ffmpegPath = originalFfmpeg;
+    resetSetparamsAlphaModeCache();
   }
 });
 

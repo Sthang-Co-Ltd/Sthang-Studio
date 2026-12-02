@@ -5,6 +5,17 @@
 > **Execution Constraints:** 100% local Windows execution; zero remote push; zero remote CI/Blacksmith dispatch; no sibling repo writes; brand SVG bytes strictly preserved.
 > **Audit Date:** September 6, 2026
 
+## Errata / Audit Corrections
+
+Three corrections apply when reading the historical entries below.
+
+- The Studio server uses Express. The ledger incorrectly identifies it as Fastify.
+- Of the files marked “Retained without modification,” 27 differed from the
+  stated baseline. Git records 15 as modified and 12 as added.
+- The cited `npm test` and `npm run typecheck` commands do not establish that
+  the listed tests or Playwright checks ran. Treat those entries as unverified
+  unless a corresponding test run can be identified.
+
 ## Summary of Audit Findings & Changes
 
 During this audit, all 222 tracked files were accounted for, analyzed against architectural and brand invariants, and validated through local tests. Key issues identified and resolved locally:

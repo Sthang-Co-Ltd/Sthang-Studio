@@ -5,23 +5,25 @@ $UpdateRoot = Join-Path $InstallRoot 'updates'
 $ActiveFile = Join-Path $UpdateRoot 'active.json'
 $PendingFile = Join-Path $UpdateRoot 'pending-install.json'
 $BrokerVersion = '1.0.0'
-$ActivationLaunch = [bool]$env:STHANG_STUDIO_UPDATE_ACTIVATION
-$ForceLegacy = $false
+$ActivationLaunch = $env:STHANG_STUDIO_UPDATE_ACTIVATION -eq '1'
 . (Join-Path $PSScriptRoot 'windows-managed-runtime.ps1')
 $Node = Get-StudioManagedNode -NoDownload
 $env:Path = (Split-Path -Parent $Node) + ';' + $env:Path
 
 if (-not $ActivationLaunch) {
   & $Node (Join-Path $InstallRoot 'scripts\update-runtime.mjs') recover $InstallRoot
+  if ($LASTEXITCODE -eq 43) {
+    Write-Host 'A Studio installation or update is in progress.'
+    exit 42 # run-windows.bat closes the redundant launcher without pausing.
+  }
   if ($LASTEXITCODE -ne 0) {
-    Write-Host 'Studio could not complete update recovery. The legacy installed version will be used.' -ForegroundColor Yellow
-    $ForceLegacy = $true
+    throw 'Studio could not complete update recovery. Close any installer and try again.'
   }
 }
 
 $SourceRoot = $InstallRoot
 $ActiveVersion = ''
-if (-not $ForceLegacy -and (Test-Path -LiteralPath $ActiveFile)) {
+if (Test-Path -LiteralPath $ActiveFile) {
   try {
     $Active = Get-Content -LiteralPath $ActiveFile -Raw | ConvertFrom-Json
     $Version = [string]$Active.version
@@ -74,7 +76,7 @@ if (-not (Test-Path -LiteralPath $EnvironmentFile)) {
 
 $TrustRootFile = Join-Path $InstallRoot 'config\update-trust-root.json'
 if (-not (Test-Path -LiteralPath $TrustRootFile)) {
-  throw 'The Studio update trust root is missing. Use the manual Windows installer to repair the installation.'
+  Write-Host 'Automatic updates are disabled because the update verification file is missing. Starting local Studio services.' -ForegroundColor Yellow
 }
 
 $env:STHANG_STUDIO_INSTALL_ROOT = $InstallRoot
@@ -84,6 +86,16 @@ $env:STHANG_STUDIO_UPDATE_TRUST_ROOT_FILE = $TrustRootFile
 $env:STHANG_STUDIO_ACTIVE_VERSION = $ActiveVersion
 $env:STHANG_STUDIO_BROKER_VERSION = $BrokerVersion
 Remove-Item Env:STHANG_STUDIO_UPDATE_ACTIVATION -ErrorAction SilentlyContinue
+
+# Windows puts machine PATH ahead of user PATH. Keep the installer's per-user
+# FFmpeg fallback ahead of an incompatible machine copy on subsequent launches.
+$LocalBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:USERPROFILE }
+$ManagedFFmpegRoot = Join-Path $LocalBase 'Sthang Studio\tools\ffmpeg\'
+$FallbackBin = $env:Path -split ';' | Where-Object {
+  $_.StartsWith($ManagedFFmpegRoot, [StringComparison]::OrdinalIgnoreCase) -and
+    (Test-Path -LiteralPath (Join-Path $_ 'ffmpeg.exe') -PathType Leaf)
+} | Select-Object -Last 1
+if ($FallbackBin) { $env:Path = "$FallbackBin;$env:Path" }
 
 Set-Location $SourceRoot
 & $Node (Join-Path $SourceRoot 'scripts\dev.mjs')

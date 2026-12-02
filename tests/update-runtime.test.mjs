@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { fork, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
-import { EventEmitter, getEventListeners } from 'node:events';
+import { EventEmitter, getEventListeners, once } from 'node:events';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -145,8 +146,16 @@ test('macOS active-version resolution validates immutable marker and falls back 
   }
 });
 
-test('runtime activation keeps rollback material until the new version is healthy', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-runtime-'));
+async function temporaryInstallation(t) {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-install-'));
+  t.after(() => fs.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const root = path.join(profile, 'app');
+  await fs.mkdir(root);
+  return root;
+}
+
+test('a concurrent launcher defers to the live updater until the healthy candidate commits', async (t) => {
+  const root = await temporaryInstallation(t);
   try {
     const updates = path.join(root, 'updates');
     const previous = { schemaVersion: 1, version: '0.7.14', relativePath: 'legacy', manifestDigest: 'a'.repeat(64) };
@@ -155,7 +164,19 @@ test('runtime activation keeps rollback material until the new version is health
       installRoot: root,
       target: { version: '0.8.0', relativePath: 'versions/0.8.0', manifestDigest: 'b'.repeat(64) },
       launch: async () => Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null, killed: false }),
-      healthCheck: async () => true,
+      healthCheck: async () => {
+        const activePath = path.join(updates, 'active.json');
+        const transactionPath = path.join(updates, 'transaction.json');
+        const before = await fs.readFile(activePath, 'utf8');
+        assert.equal(JSON.parse(await fs.readFile(transactionPath, 'utf8')).ownerPid, process.pid);
+        const recover = spawnSync(process.execPath, ['scripts/update-runtime.mjs', 'recover', root]);
+        assert.equal(recover.status, 43);
+        assert.equal(await fs.readFile(activePath, 'utf8'), before);
+        assert.equal(JSON.parse(before).version, '0.8.0');
+        await fs.access(transactionPath);
+        await assert.rejects(fs.access(path.join(updates, 'last-failure.json')), { code: 'ENOENT' });
+        return true;
+      },
       stop: async () => {},
     });
     const rollback = JSON.parse(await fs.readFile(path.join(updates, 'rollback.json'), 'utf8'));
@@ -167,8 +188,8 @@ test('runtime activation keeps rollback material until the new version is health
   }
 });
 
-test('runtime health failure stops the failed process and restores the prior pointer', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-runtime-'));
+test('runtime health failure stops the failed process and restores the prior pointer', async (t) => {
+  const root = await temporaryInstallation(t);
   let stopped = false;
   try {
     const updates = path.join(root, 'updates');
@@ -189,8 +210,8 @@ test('runtime health failure stops the failed process and restores the prior poi
   }
 });
 
-test('startup recovery rolls back an interrupted activation and records a safe notice', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-runtime-'));
+test('startup recovery rolls back an interrupted activation and records a safe notice', async (t) => {
+  const root = await temporaryInstallation(t);
   try {
     const updates = path.join(root, 'updates');
     const previous = { schemaVersion: 1, version: '0.7.14', relativePath: 'legacy', manifestDigest: 'a'.repeat(64) };
@@ -207,8 +228,156 @@ test('startup recovery rolls back an interrupted activation and records a safe n
   }
 });
 
-test('runtime recovery is non-destructive when no transaction exists', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-runtime-'));
+test('recovery rolls back after the recorded updater process has exited', async (t) => {
+  const root = await temporaryInstallation(t);
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const owner = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  assert.equal(owner.status, 0);
+  assert.ok(owner.pid > 0);
+  const updates = path.join(root, 'updates');
+  const previous = { version: '0.7.14' };
+  await writeJsonAtomic(path.join(updates, 'active.json'), { version: '0.8.0' });
+  await writeJsonAtomic(path.join(updates, 'transaction.json'), { status: 'activating', ownerPid: owner.pid, previous, target: { version: '0.8.0' } });
+  assert.equal(await recoverInterruptedActivation(root), true);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(updates, 'active.json'))), previous);
+  await assert.rejects(fs.access(path.join(updates, 'transaction.json')), { code: 'ENOENT' });
+});
+
+test('killing the actual owner releases its lock and concurrent recovery restores the prior pointer once', { timeout: 20_000 }, async (t) => {
+  const root = await temporaryInstallation(t);
+  const updates = path.join(root, 'updates');
+  const previous = { version: '0.7.14' };
+  await writeJsonAtomic(path.join(updates, 'active.json'), previous);
+  const script = path.join(root, 'owner.mjs');
+  await fs.writeFile(script, `
+    import { activateWithRollback } from ${JSON.stringify(pathToFileURL(path.resolve('scripts/update-runtime.mjs')).href)};
+    import { EventEmitter } from 'node:events';
+    await activateWithRollback({
+      installRoot: process.argv[2],
+      target: { version: '0.8.0', relativePath: 'versions/0.8.0', manifestDigest: 'b'.repeat(64) },
+      launch: async () => Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null }),
+      healthCheck: async () => new Promise((resolve) => {
+        process.on('message', resolve);
+        process.send('candidate selected');
+      }),
+      stop: async () => {},
+    });
+  `);
+  const owner = fork(script, [root], { execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+  let stderr = '';
+  owner.stderr?.on('data', (chunk) => { stderr += String(chunk); });
+  const closed = once(owner, 'exit');
+  try {
+    assert.deepEqual(await Promise.race([once(owner, 'message'), closed]), ['candidate selected', undefined]);
+    assert.equal(owner.exitCode, null, stderr);
+    const before = await fs.readFile(path.join(updates, 'transaction.json'));
+    assert.equal(await recoverInterruptedActivation(root), 'activation-in-progress', stderr);
+    assert.deepEqual(await fs.readFile(path.join(updates, 'transaction.json')), before);
+  } finally {
+    owner.kill('SIGKILL');
+    await closed;
+  }
+  const results = await Promise.all([recoverInterruptedActivation(root), recoverInterruptedActivation(root)]);
+  assert.equal(results.filter((result) => result === true).length, 1);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(updates, 'active.json'))), previous);
+  assert.equal(await recoverInterruptedActivation(root), false);
+});
+
+for (const [scenario, startedAt] of [
+  ['a legacy PID reused by an unrelated live process', new Date().toISOString()],
+  ['a journal left by a previous boot', '2000-01-01T00:00:00.000Z'],
+]) {
+  test(`recovery accepts ${scenario} immediately`, async (t) => {
+    const root = await temporaryInstallation(t);
+    const updates = path.join(root, 'updates');
+    const previous = { version: '0.7.14' };
+    const target = { version: '0.8.0', relativePath: 'versions/0.8.0', manifestDigest: 'b'.repeat(64) };
+    await writeJsonAtomic(path.join(updates, 'active.json'), { ...target, activatedAt: startedAt });
+    await writeJsonAtomic(path.join(updates, 'transaction.json'), {
+      schemaVersion: 1, status: 'activating', ownerPid: process.pid, previous, target, startedAt,
+    });
+    assert.equal(await recoverInterruptedActivation(root), true);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(updates, 'active.json'))), previous);
+    assert.equal(await recoverInterruptedActivation(root), false);
+  });
+}
+
+test('recovery rolls back a legacy v0.90.0 activation whose activatedAt was written after startedAt, without touching earlier or newer selections', async (t) => {
+  const root = await temporaryInstallation(t);
+  const updates = path.join(root, 'updates');
+  const activeFile = path.join(updates, 'active.json');
+  const transactionFile = path.join(updates, 'transaction.json');
+  const previous = { schemaVersion: 1, version: '0.9.0', relativePath: 'versions/0.9.0', manifestDigest: 'a'.repeat(64) };
+  const target = { version: '1.0.0', relativePath: 'versions/1.0.0', manifestDigest: 'd'.repeat(64) };
+
+  // Released v0.90.0 wrote transaction.startedAt before writeJsonAtomic(active.json)
+  // generated a separate active.activatedAt timestamp milliseconds later.
+  await writeJsonAtomic(activeFile, { schemaVersion: 1, ...target, activatedAt: '2026-12-02T10:00:00.135Z' });
+  await writeJsonAtomic(transactionFile, {
+    schemaVersion: 1, status: 'activating', previous, target, startedAt: '2026-12-02T10:00:00.100Z',
+  });
+  assert.equal(await recoverInterruptedActivation(root), true);
+  assert.deepEqual(JSON.parse(await fs.readFile(activeFile, 'utf8')), previous);
+  await assert.rejects(fs.access(transactionFile), { code: 'ENOENT' });
+
+  // A pre-existing selection written before the legacy journal started is not rolled back.
+  const preexisting = { schemaVersion: 1, ...target, activatedAt: '2026-12-02T09:59:59.000Z' };
+  await writeJsonAtomic(activeFile, preexisting);
+  await writeJsonAtomic(transactionFile, {
+    schemaVersion: 1, status: 'activating', previous, target, startedAt: '2026-12-02T10:00:00.100Z',
+  });
+  assert.equal(await recoverInterruptedActivation(root), true);
+  assert.deepEqual(JSON.parse(await fs.readFile(activeFile, 'utf8')), preexisting);
+
+  // A newer transactionId-tagged selection of the same release is also preserved.
+  const newer = { schemaVersion: 1, ...target, activatedAt: '2026-12-02T10:05:00.000Z', transactionId: 'newer-id' };
+  await writeJsonAtomic(activeFile, newer);
+  await writeJsonAtomic(transactionFile, {
+    schemaVersion: 1, status: 'activating', previous, target, startedAt: '2026-12-02T10:00:00.100Z',
+  });
+  assert.equal(await recoverInterruptedActivation(root), true);
+  assert.deepEqual(JSON.parse(await fs.readFile(activeFile, 'utf8')), newer);
+});
+
+test('recovery preserves a newer selection of the identical release and a manual baseline reset', async (t) => {
+  const root = await temporaryInstallation(t);
+  const updates = path.join(root, 'updates');
+  const activeFile = path.join(updates, 'active.json');
+  const target = { version: '1.0.0', relativePath: 'versions/1.0.0', manifestDigest: 'd'.repeat(64) };
+  const transaction = { status: 'activating', transactionId: 'interrupted', target, previous: { version: '0.9.0' } };
+  const replacement = { schemaVersion: 1, ...target, transactionId: 'newer' };
+  await writeJsonAtomic(activeFile, replacement);
+  for (const selected of [replacement, null]) {
+    if (!selected) await fs.unlink(activeFile);
+    await writeJsonAtomic(path.join(updates, 'transaction.json'), transaction);
+    assert.equal(await recoverInterruptedActivation(root), true);
+    if (selected) assert.deepEqual(JSON.parse(await fs.readFile(activeFile)), replacement);
+    else await assert.rejects(fs.access(activeFile), { code: 'ENOENT' });
+  }
+});
+
+test('activation cannot record success or overwrite a pointer changed during the health check', async (t) => {
+  const root = await temporaryInstallation(t);
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const updates = path.join(root, 'updates');
+  const active = path.join(updates, 'active.json');
+  const target = { version: '0.8.0', relativePath: 'versions/0.8.0', manifestDigest: 'b'.repeat(64) };
+  const replacement = { ...target, manifestDigest: 'c'.repeat(64) };
+  const child = Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null });
+  let stopped = false;
+  await assert.rejects(activateWithRollback({
+    installRoot: root, target, launch: async () => child,
+    healthCheck: async () => { await writeJsonAtomic(active, replacement); return true; },
+    stop: async () => { stopped = true; },
+  }), /pointer changed/);
+  assert.equal(stopped, true);
+  assert.deepEqual(JSON.parse(await fs.readFile(active)), replacement);
+  await assert.rejects(fs.access(path.join(updates, 'rollback.json')), { code: 'ENOENT' });
+  await assert.rejects(fs.access(path.join(updates, 'transaction.json')), { code: 'ENOENT' });
+});
+
+test('runtime recovery is non-destructive when no transaction exists', async (t) => {
+  const root = await temporaryInstallation(t);
   try {
     assert.equal(await recoverInterruptedActivation(root), false);
   } finally {
@@ -475,8 +644,8 @@ test('activation health abort cancels an unfinished response and all future retr
   assert.equal(f.state.calls, 1);
 });
 
-test('activation rolls back if the launched process exits despite matching healthy listeners', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-runtime-exit-'));
+test('activation rolls back if the launched process exits despite matching healthy listeners', async (t) => {
+  const root = await temporaryInstallation(t);
   const child = Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null, killed: false });
   const previous = { schemaVersion: 1, version: '0.85.5', relativePath: 'versions/0.85.5', manifestDigest: 'a'.repeat(64) };
   let stopped = false;
@@ -519,7 +688,7 @@ test('activation launch identity is fresh and a rollback launch clears inherited
 });
 
 test('activation exit cancels a pending real HTTP probe and restores the previous marker', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-runtime-cancel-'));
+  const root = await temporaryInstallation(t);
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const child = Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null, killed: false });
   const previous = { schemaVersion: 1, version: '0.85.5', relativePath: 'versions/0.85.5', manifestDigest: 'a'.repeat(64) };
@@ -546,7 +715,7 @@ test('activation exit cancels a pending real HTTP probe and restores the previou
 });
 
 test('activation rollback removes the new pointer when no previous pointer existed', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-runtime-first-'));
+  const root = await temporaryInstallation(t);
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await assert.rejects(() => activateWithRollback({
     installRoot: root,
@@ -560,7 +729,7 @@ test('activation rollback removes the new pointer when no previous pointer exist
 });
 
 test('activation catches process exit during durable commit after health succeeds', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-runtime-commit-'));
+  const root = await temporaryInstallation(t);
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const child = Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null, killed: false });
   const previous = { schemaVersion: 1, version: '0.85.5', relativePath: 'versions/0.85.5', manifestDigest: 'a'.repeat(64) };

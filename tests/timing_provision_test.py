@@ -179,8 +179,6 @@ class ProvisionTests(unittest.TestCase):
         calls = []
         def run(args, **kwargs):
             calls.append([str(arg) for arg in args])
-            if args[1:3] == ['-m', 'venv']:
-                Path(args[3]).mkdir()
         with patch.object(m, 'run', side_effect=run), patch.object(m, 'validate', side_effect=[RuntimeError('stale lock'), None, None]):
             m.provision(self.root, PROFILE)
         self.assertTrue(any('--require-hashes' in call and '--no-deps' in call for call in calls))
@@ -188,12 +186,25 @@ class ProvisionTests(unittest.TestCase):
         self.assertIn('--no-build-isolation', runtime_call)
         self.assertTrue(list(self.root.glob('.venv.rollback-*/old.txt')))
 
-    def test_failed_install_does_not_touch_working_environment(self):
+    def test_failed_candidate_is_removed_and_prior_environments_survive(self):
         self.legacy()
-        with patch.object(m, 'validate', side_effect=RuntimeError('stale')), patch.object(m, 'run', side_effect=subprocess.CalledProcessError(1, ['pip'])):
-            with self.assertRaises(subprocess.CalledProcessError): m.provision(self.root, PROFILE)
-        self.assertTrue((self.active / 'old.txt').exists())
-        self.assertFalse(self.active.is_symlink())
+        for stage in ("venv", "tooling.txt", f"{PROFILE}.txt", "validation"):
+            with self.subTest(stage=stage):
+                def run(args, **kwargs):
+                    if args[1:3] == ["-m", "venv"]:
+                        (args[-1] / "partial").write_text("incomplete")
+                        if stage == "venv":
+                            raise RuntimeError(stage)
+                    elif Path(args[-1]).name == stage:
+                        raise RuntimeError(stage)
+
+                with patch.object(m, "validate", side_effect=[RuntimeError("stale"), RuntimeError(stage)]), \
+                     patch.object(m, "run", side_effect=run), patch.object(m, "activate") as activate:
+                    with self.assertRaisesRegex(RuntimeError, stage):
+                        m.provision(self.root, PROFILE)
+                activate.assert_not_called()
+                self.assertEqual(list(self.store.iterdir()), [self.candidate])
+                self.assertEqual((self.active / "old.txt").read_text(), "user-owned prior environment")
 
     def test_exact_ready_shortcut_performs_validation(self):
         self.legacy()

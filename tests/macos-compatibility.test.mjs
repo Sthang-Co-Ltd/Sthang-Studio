@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { activateWithRollback } from '../scripts/update-runtime.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // The source-built Mac tools ZIP must preserve every actual runtime licensePath
@@ -1056,45 +1058,47 @@ test('release installer preserves prior app and launchers when Finder bundle gen
   assert.equal(fs.existsSync(path.join(state, '.manual-install.lock')), false);
 });
 
-test('release installer restores the prior command if app-bundle backup fails mid-publication', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio macos launcher backup rollback '));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const home = path.join(dir, 'home');
-  const state = path.join(dir, 'state');
-  const source = path.join(dir, 'package files');
-  const applications = path.join(home, 'Applications');
-  const installed = path.join(state, 'app');
-  const launcher = path.join(applications, 'Sthang Studio.command');
-  const appBundle = path.join(applications, 'Sthang Studio.app');
-  fs.mkdirSync(installed, { recursive: true });
-  fs.mkdirSync(path.join(appBundle, 'Contents'), { recursive: true });
-  fs.mkdirSync(source, { recursive: true });
-  fs.writeFileSync(path.join(installed, 'old.txt'), 'previous install');
-  fs.writeFileSync(launcher, 'previous launcher\n');
-  fs.writeFileSync(path.join(appBundle, 'Contents', 'old.txt'), 'previous app bundle');
-  fs.writeFileSync(path.join(source, 'new.txt'), 'replacement install');
-  fs.writeFileSync(path.join(source, 'package.json'), '{"version":"test"}\n');
-  fs.writeFileSync(path.join(source, 'INSTALL-MACOS.sh'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(source, 'run-macos.sh'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
-  completeReleaseSource(source);
-
-  const bin = path.join(dir, 'failing-mv-bin');
-  fs.mkdirSync(bin, { recursive: true });
-  const failingMv = path.join(bin, 'mv');
-  fs.writeFileSync(failingMv, '#!/usr/bin/env bash\nset -e\ndest="${@: -1}"\nif [[ "$dest" == *\'.Sthang Studio.app.backup\' ]]; then\n  exit 17\nfi\nexec /usr/bin/mv "$@"\n', { mode: 0o755 });
-  const env = releaseInstallerEnv(dir, home, state, {
-    STHANG_STUDIO_MV: shellPath(failingMv),
+for (const entry of ['command', 'app']) {
+  test(`release installer preserves both launchers if the ${entry} backup move fails`, (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio macos launcher backup rollback '));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const home = path.join(dir, 'home');
+    const state = path.join(dir, 'state');
+    const source = path.join(dir, 'package files');
+    const applications = path.join(home, 'Applications');
+    const installed = path.join(state, 'app');
+    const launcher = path.join(applications, 'Sthang Studio.command');
+    const appBundle = path.join(applications, 'Sthang Studio.app');
+    fs.mkdirSync(installed, { recursive: true });
+    fs.mkdirSync(path.join(appBundle, 'Contents'), { recursive: true });
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(installed, 'old.txt'), 'previous install');
+    fs.writeFileSync(launcher, 'previous launcher\n');
+    fs.writeFileSync(path.join(appBundle, 'Contents', 'old.txt'), 'previous app bundle');
+    fs.writeFileSync(path.join(source, 'new.txt'), 'replacement install');
+    fs.writeFileSync(path.join(source, 'package.json'), '{"version":"test"}\n');
+    fs.writeFileSync(path.join(source, 'INSTALL-MACOS.sh'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(source, 'run-macos.sh'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+    completeReleaseSource(source);
+    const bin = path.join(dir, 'failing-mv-bin');
+    fs.mkdirSync(bin, { recursive: true });
+    const failingMv = path.join(bin, 'mv');
+    fs.writeFileSync(failingMv, '#!/usr/bin/env bash\nset -e\ndest="${@: -1}"\nif [[ "$dest" == *"$FAIL_BACKUP" ]]; then\n  exit 17\nfi\nexec /usr/bin/mv "$@"\n', { mode: 0o755 });
+    const env = releaseInstallerEnv(dir, home, state, {
+      STHANG_STUDIO_MV: shellPath(failingMv),
+      FAIL_BACKUP: `.Sthang Studio.${entry}.backup`,
+    });
+    const installer = path.join(root, 'scripts/install-release-package-macos.sh');
+    const result = spawnSync(shell, [shellPath(installer), shellPath(source)], { env, encoding: 'utf8', timeout: 30_000, windowsHide: true });
+    assert.equal(result.status, 17, 'the injected backup move must be the failing step');
+    assert.equal(fs.readFileSync(path.join(installed, 'old.txt'), 'utf8'), 'previous install');
+    assert.equal(fs.existsSync(path.join(installed, 'new.txt')), false);
+    assert.equal(fs.readFileSync(launcher, 'utf8'), 'previous launcher\n');
+    assert.equal(fs.readFileSync(path.join(appBundle, 'Contents', 'old.txt'), 'utf8'), 'previous app bundle');
+    assert.equal(fs.existsSync(path.join(applications, '.Sthang Studio.command.backup')), false);
+    assert.equal(fs.existsSync(path.join(state, '.manual-install.lock')), false);
   });
-  const installer = path.join(root, 'scripts/install-release-package-macos.sh');
-  const result = spawnSync(shell, [shellPath(installer), shellPath(source)], { env, encoding: 'utf8', timeout: 30_000, windowsHide: true });
-  assert.notEqual(result.status, 0, result.stdout + result.stderr);
-  assert.equal(fs.readFileSync(path.join(installed, 'old.txt'), 'utf8'), 'previous install');
-  assert.equal(fs.existsSync(path.join(installed, 'new.txt')), false);
-  assert.equal(fs.readFileSync(launcher, 'utf8'), 'previous launcher\n');
-  assert.equal(fs.readFileSync(path.join(appBundle, 'Contents', 'old.txt'), 'utf8'), 'previous app bundle');
-  assert.equal(fs.existsSync(path.join(applications, '.Sthang Studio.command.backup')), false);
-  assert.equal(fs.existsSync(path.join(state, '.manual-install.lock')), false);
-});
+}
 
 test('release installer rolls back when launcher creation fails after the app swap', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio macos launcher rollback '));
@@ -1192,6 +1196,48 @@ test('release installer recovers an interrupted prior swap before retrying setup
   assert.equal(fs.existsSync(updateControlBackup), false);
 });
 
+test('Apple Silicon broker defers both launches during activation and recovers a previous-boot PID', {
+  skip: process.platform !== 'darwin' || process.arch !== 'arm64',
+}, async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'studio macos activation '));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const app = path.join(state, 'app');
+  fs.mkdirSync(app);
+  const started = path.join(app, 'started');
+  fs.writeFileSync(path.join(app, 'run-macos.sh'), 'echo baseline >> started\n');
+  const broker = () => spawnSync(process.execPath, [path.join(root, 'scripts/update-runtime.mjs'), 'broker-macos', state], {
+    env: { ...process.env, STHANG_STUDIO_UPDATE_ACTIVATION: '' }, encoding: 'utf8', timeout: 10_000,
+  });
+  const target = { version: '1.2.3', relativePath: 'versions/1.2.3', manifestDigest: 'b'.repeat(64) };
+  const pointer = path.join(state, 'updates/active.json');
+  const journal = path.join(state, 'updates/transaction.json');
+  await activateWithRollback({
+    installRoot: state, target,
+    launch: async () => Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null }),
+    healthCheck: async () => {
+      const before = fs.readFileSync(journal);
+      for (let i = 0; i < 2; i++) {
+        const result = broker();
+        assert.equal(result.status, 0);
+        assert.match(result.stdout, /installation or update is in progress/);
+      }
+      assert.deepEqual(fs.readFileSync(journal), before);
+      assert.equal(JSON.parse(fs.readFileSync(pointer)).version, target.version);
+      assert.equal(fs.existsSync(started), false);
+      return true;
+    },
+    stop: async () => {},
+  });
+  const startedAt = '2000-01-01T00:00:00.000Z';
+  fs.writeFileSync(path.join(state, '.manual-install.lock'), String(process.pid) + '\n');
+  fs.writeFileSync(pointer, JSON.stringify({ ...target, activatedAt: startedAt }));
+  fs.writeFileSync(journal, JSON.stringify({ status: 'activating', ownerPid: process.pid, previous: null, target, startedAt }));
+  assert.equal(broker().status, 0);
+  assert.equal(fs.readFileSync(started, 'utf8').trim(), 'baseline');
+  assert.equal(fs.existsSync(journal), false);
+  assert.equal(fs.existsSync(pointer), false);
+});
+
 test('release installer leaves app state untouched when installation lock is held', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio macos installer contention '));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -1219,6 +1265,32 @@ test('release installer leaves app state untouched when installation lock is hel
   assert.equal(fs.readFileSync(lockFile, 'utf8'), '424242\n');
   assert.equal(fs.existsSync(path.join(state, '.manual-install-backup')), false);
   assert.equal(fs.existsSync(path.join(state, '.manual-install-stage')), false);
+});
+
+test('macOS manual setup holds the recovery lock through the app swap and releases it on rollback', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio macos recovery lock '));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const state = path.join(dir, 'state');
+  const source = path.join(dir, 'source');
+  fs.mkdirSync(path.join(state, 'app'), { recursive: true });
+  fs.mkdirSync(path.join(state, 'updates'));
+  fs.writeFileSync(path.join(state, 'app', 'old.txt'), 'installed');
+  for (const name of ['active', 'transaction', 'pending-install']) fs.writeFileSync(path.join(state, 'updates', name + '.json'), name);
+  completeReleaseSource(source);
+  fs.writeFileSync(path.join(source, 'run-macos.sh'), 'exit 0\n');
+  fs.writeFileSync(path.join(source, 'package.json'), '{}\n');
+  const probe = `/usr/bin/perl -MFcntl=:flock -e 'flock(STDIN, LOCK_EX|LOCK_NB) or exit($!{EWOULDBLOCK} ? 43 : 1)' < "$STHANG_STUDIO_STATE_ROOT/.studio-install.lock"`;
+  fs.writeFileSync(path.join(source, 'INSTALL-MACOS.sh'), [
+    probe, 'echo "$?" > "$STHANG_STUDIO_STATE_ROOT/probe-status"', 'exit 1', '',
+  ].join('\n'));
+  const env = releaseInstallerEnv(dir, path.join(dir, 'home'), state);
+  const install = spawnSync(shell, [shellPath(path.join(root, 'scripts/install-release-package-macos.sh')), shellPath(source)],
+    { env, encoding: 'utf8', timeout: 30_000, windowsHide: true });
+  assert.equal(install.status, 1);
+  assert.equal(fs.readFileSync(path.join(state, 'probe-status'), 'utf8').trim(), '43');
+  assert.equal(fs.readFileSync(path.join(state, 'app/old.txt'), 'utf8'), 'installed');
+  for (const name of ['active', 'transaction', 'pending-install']) assert.equal(fs.readFileSync(path.join(state, 'updates', name + '.json'), 'utf8'), name);
+  assert.equal(spawnSync(shell, ['-c', probe], { env, windowsHide: true }).status, 0);
 });
 
 test('release recovery ignores an interrupted non-authoritative backup cleanup', (t) => {

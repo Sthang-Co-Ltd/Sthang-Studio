@@ -235,15 +235,18 @@ behavior. See [verification and public impact](docs/PREVIEW-UPDATE-SAFETY.md).
 
 Turn on **Word highlighting** in Appearance to check captions using the
 project’s local audio. On an older project with highlighting already on, use
-**Apply to all captions**. Studio shows progress and saves supported timing in
-one guarded step after ordinary caption saves finish.
+**Apply to all captions**. After pending caption edits save, ordinary Apply saves
+supported timing in one guarded write. If more than 5,000 captions need checking
+or the prepared timings exceed the candidate store’s byte budget, Studio can
+save in several guarded chunks. Use History to recover those changes.
 
 Words with their own timing light individually. A measured group lights together.
 Unsupported words keep the normal color. Word-by-word exports require a usable
 interval for each individual word. **Review remaining** opens captions that need
 a listen. While Apply is active for the project, Studio checks affected captions
 after saved text or cue edits. **Cancel** and turning highlighting off stop future
-sync. **Undo** restores the last Apply while its saved tracks still match. See
+sync. For a single-write Apply, **Undo** restores the prior tracks in one click
+while the saved tracks still match. See
 the [Fine Timing guide](docs/FINE-TIMING.md#one-click-apply-unreleased-source).
 
 In v0.90.0, turning on **Word highlighting** in Appearance syncs the

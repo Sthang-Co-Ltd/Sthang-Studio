@@ -324,9 +324,82 @@ test('profile import HTTP rejects corrupt core structure without replacing the p
       assert.deepEqual(await fs.readFile(config.profileFile), bytes);
       assert.deepEqual(await profileStore.get(), before);
     }
+
+    // Once the profile import is durably written, unreadable Contributor data must
+    // stay intact without turning the saved import into a failure or skipping analytics reset.
+    const corruptContribution = Buffer.from('{broken contribution state');
+    await fs.mkdir(path.dirname(config.contributionStateFile), { recursive: true });
+    await fs.writeFile(config.contributionStateFile, corruptContribution);
+    await fs.mkdir(path.dirname(config.analyticsIdentityFile), { recursive: true });
+    await fs.writeFile(config.analyticsIdentityFile, JSON.stringify({ version: 1, distinctId: '1234567890abcdef', createdAt: '2026-01-01T00:00:00Z' }));
+    try {
+      const backup = { ...before, defaultVocabulary: ['Imported despite unreadable contributor'] };
+      const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(backup) });
+      assert.equal(response.status, 200);
+      const imported = await response.json();
+      assert.deepEqual(imported.defaultVocabulary, backup.defaultVocabulary);
+      assert.equal(imported.preferences.khmerContributionConsent, 'unset');
+      assert.equal(imported.preferences.analyticsConsent, 'unset');
+      assert.deepEqual(await profileStore.get(), imported);
+      assert.deepEqual(await fs.readFile(config.contributionStateFile), corruptContribution);
+      await assert.rejects(fs.access(config.analyticsIdentityFile), { code: 'ENOENT' });
+    } finally {
+      await fs.rm(config.contributionStateFile, { force: true });
+      await fs.rm(config.analyticsIdentityFile, { force: true });
+    }
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await profileStore.replace(original);
+  }
+});
+
+test('a failed quarantine or replacement leaves the damaged profile in place until an atomic import succeeds', async (t) => {
+  const original = await profileStore.get();
+  const dir = path.dirname(config.profileFile);
+  const damaged = Buffer.from('{incomplete');
+  const copies = async () => (await fs.readdir(dir)).filter((name) => /^profile\.corrupt-.*\.json$/.test(name));
+  const backup = { ...original, defaultVocabulary: ['Recovered term'] };
+  try {
+    await fs.writeFile(config.profileFile, damaged);
+    const copyFailure = t.mock.method(fs, 'copyFile', async () => { throw new Error('Cannot preserve original'); });
+    await assert.rejects(profileStore.importProfile(backup));
+    assert.deepEqual(await fs.readFile(config.profileFile), damaged);
+    assert.deepEqual(await copies(), []);
+    copyFailure.mock.restore();
+
+    let verifiedStagedFile = false;
+    const renameFailure = t.mock.method(fs, 'rename', async (from, to) => {
+      assert.equal(to, config.profileFile);
+      assert.equal(path.dirname(String(from)), dir);
+      const staged = JSON.parse(await fs.readFile(from, 'utf8'));
+      assert.deepEqual(staged.defaultVocabulary, backup.defaultVocabulary);
+      assert.deepEqual(await fs.readFile(config.profileFile), damaged);
+      const quarantines = await copies();
+      assert.equal(quarantines.length, 1);
+      assert.deepEqual(await fs.readFile(path.join(dir, quarantines[0])), damaged);
+      verifiedStagedFile = true;
+      throw new Error('Cannot replace destination');
+    });
+    await assert.rejects(profileStore.importProfile(backup));
+    assert.equal(verifiedStagedFile, true);
+    assert.deepEqual(await fs.readFile(config.profileFile), damaged);
+    assert.equal((await fs.readdir(dir)).some((name) => name.endsWith('.tmp')), false);
+    renameFailure.mock.restore();
+
+    // The patch started behind the retry must apply to the installed backup.
+    const [imported, patched] = await Promise.all([
+      profileStore.importProfile(backup),
+      profileStore.patch({ preferences: { waveformZoom: 19 } }),
+    ]);
+    assert.deepEqual(imported.defaultVocabulary, backup.defaultVocabulary);
+    assert.deepEqual(patched.defaultVocabulary, backup.defaultVocabulary);
+    assert.equal((await profileStore.get()).preferences.waveformZoom, 19);
+    const quarantines = await copies();
+    assert.equal(quarantines.length, 2);
+    for (const name of quarantines) assert.deepEqual(await fs.readFile(path.join(dir, name)), damaged);
+  } finally {
+    t.mock.restoreAll();
+    await fs.writeFile(config.profileFile, JSON.stringify(original));
   }
 });
 

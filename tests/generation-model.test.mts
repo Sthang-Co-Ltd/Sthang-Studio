@@ -28,6 +28,7 @@ const { withProcessingRun } = await import('../apps/server/src/services/run-cont
 const { saveLlmSettings, publicLlmSettings } = await import('../apps/server/src/services/llm-settings.js');
 const { store } = await import('../apps/server/src/services/store.js');
 const { jobStore } = await import('../apps/server/src/services/job-store.js');
+await jobStore.start();
 const { config } = await import('../apps/server/src/config.js');
 const { cancelScheduledProjectPrewarm } = await import('../apps/server/src/services/prewarm.js');
 const { runGeminiModelChain, geminiCheckpointSignature } = await import('../apps/server/src/services/gemini.js');
@@ -173,6 +174,7 @@ test('a legacy queued job acquires Automatic once after process restart, indepen
   const script = path.join(legacyRoot, 'restart.mts');
   await fs.writeFile(script, `import fs from 'node:fs/promises';
 const { jobStore } = await import(${JSON.stringify(new URL('../apps/server/src/services/job-store.js', import.meta.url).href)});
+await jobStore.start();
 const deadline = Date.now() + 4000;
 while ((await jobStore.get('legacy-job'))?.status !== 'failed' && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
 const jobs = JSON.parse(await fs.readFile(${JSON.stringify(path.join(legacyRoot, 'data/jobs.json'))}, 'utf8'));

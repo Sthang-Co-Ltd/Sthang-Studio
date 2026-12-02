@@ -41,17 +41,7 @@ function Add-UserPath([string]$PathToAdd) {
     [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
   }
 
-  $sessionEntries = @($env:Path -split ';' | Where-Object { $_ -and $_.Trim() })
-  $sessionPresent = $false
-  foreach ($entry in $sessionEntries) {
-    if ([string]::Equals($entry.TrimEnd('\'), $PathToAdd.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
-      $sessionPresent = $true
-      break
-    }
-  }
-  if (-not $sessionPresent) {
-    $env:Path = "$PathToAdd;$env:Path"
-  }
+  $env:Path = "$PathToAdd;$env:Path"
 }
 
 function Download-File([string]$Url, [string]$Destination, [string]$Label) {
@@ -91,8 +81,15 @@ function Test-Node {
   }
 }
 
-function Test-FFmpeg {
-  return [bool](Get-Command ffmpeg -ErrorAction SilentlyContinue) -and [bool](Get-Command ffprobe -ErrorAction SilentlyContinue)
+function Test-FFmpeg([string]$Encoder = 'ffmpeg', [string]$Probe = 'ffprobe') {
+  try {
+    $ffmpeg = Get-Command $Encoder -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $ffprobe = Get-Command $Probe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    & $ffprobe.Source -version *> $null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $help = (& $ffmpeg.Source -hide_banner -h filter=ass 2>&1) -join "`n"
+    return $LASTEXITCODE -eq 0 -and $help -match '\bfontsdir\b' -and $help -match '\bshaping\b' -and $help -match '\bcomplex\b'
+  } catch { return $false }
 }
 
 function Test-VCRuntime {
@@ -147,29 +144,25 @@ function Install-FFmpegFallback {
   $archive = Join-Path $TempRoot $archiveName
   $target = Join-Path $ToolsRoot 'ffmpeg'
   $expectedSha256 = 'fec81ae03971d9dd4be3ebe02e263bd2ec1d789483f931bdba5f5715e65da2e9'
-  $ffmpegExe = $null
+  $bin = Join-Path $target "ffmpeg-$version-essentials_build\bin"
+  $ffmpegExe = Join-Path $bin 'ffmpeg.exe'
+  $ffprobeExe = Join-Path $bin 'ffprobe.exe'
 
-  if (Test-Path $target) {
-    $ffmpegExe = Get-ChildItem -Path $target -Filter ffmpeg.exe -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-  }
-
-  if (-not $ffmpegExe) {
+  if (-not (Test-FFmpeg $ffmpegExe $ffprobeExe)) {
     Download-File "https://github.com/GyanD/codexffmpeg/releases/download/$version/$archiveName" $archive "FFmpeg $version essentials build"
 
     $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
     if ($actual -ne $expectedSha256) { throw "FFmpeg download checksum did not match. Delete the installer download and try again." }
 
-    if (Test-Path $target) { Remove-Item $target -Recurse -Force }
     New-Item -ItemType Directory -Path $target -Force | Out-Null
     Expand-StudioArchive -LiteralPath $archive -DestinationPath $target -Force
-    $ffmpegExe = Get-ChildItem -Path $target -Filter ffmpeg.exe -File -Recurse | Select-Object -First 1
+    if (-not (Test-FFmpeg $ffmpegExe $ffprobeExe)) { throw "The reviewed FFmpeg build failed its Khmer shaping check." }
   }
 
-  if (-not $ffmpegExe) { throw "FFmpeg direct setup did not contain ffmpeg.exe." }
-  $bin = Split-Path -Parent $ffmpegExe.FullName
-  if (-not (Test-Path (Join-Path $bin 'ffprobe.exe'))) { throw "FFmpeg direct setup did not contain ffprobe.exe." }
   Add-UserPath $bin
-  if (-not (Test-FFmpeg)) { throw "FFmpeg direct setup did not finish correctly." }
+  if (-not (Test-FFmpeg)) {
+    throw 'The selected FFmpeg and ffprobe do not provide the complex ASS shaping required for Khmer captions. Check the FFmpeg installation and PATH order, then run setup again.'
+  }
   Write-Host "[OK] FFmpeg + ffprobe ready (direct per-user setup)." -ForegroundColor Green
 }
 
@@ -206,8 +199,11 @@ function Ensure-Python {
 
 function Ensure-FFmpeg {
   if (Test-FFmpeg) {
-    Write-Host "[OK] FFmpeg already available." -ForegroundColor Green
+    Write-Host "[OK] FFmpeg and ffprobe are ready for Khmer caption rendering." -ForegroundColor Green
     return
+  }
+  if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
+    Write-Warning 'The current FFmpeg installation did not pass the ffprobe and complex ASS shaping checks. Looking for a compatible build.'
   }
   if (Try-WingetPackage 'Gyan.FFmpeg' 'FFmpeg' { Test-FFmpeg }) { return }
   Install-FFmpegFallback

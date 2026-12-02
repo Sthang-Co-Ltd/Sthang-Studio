@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -27,10 +28,10 @@ async function until(predicate) {
  * on an ephemeral loopback port. No app state, real services or cloud calls are used.
  * VM modules are test-only, enabled by npm run test:startup.
  */
-async function fixture(t, { platform = 'win32', openBrowser = true, registeredBrowser = true, browserStatus = 0, timeout = 2000, sourceWatch = false, onSpawn } = {}) {
+async function fixture(t, { platform = 'win32', openBrowser = true, registeredBrowser = true, browserStatus = 0, timeout = 2000, sourceWatch = false, refuse = false, onSpawn } = {}) {
   const state = {
     backend: { ...waiting }, web: { status: 200, body: '<html>Studio fixture</html>' },
-    calls: [], children: [], commands: [], logs: [], exits: [], proxyStatus: [], connectionErrors: [], refuse: false,
+    calls: [], children: [], commands: [], logs: [], exits: [], proxyStatus: [], connectionErrors: [], refuse,
   };
   const timers = new Set();
   const sockets = new Set();
@@ -60,6 +61,12 @@ async function fixture(t, { platform = 'win32', openBrowser = true, registeredBr
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
+  // Node's http.get treats port 0 as port 80, which can be bound (e.g. IIS on Windows CI).
+  // Reserve and immediately release an ephemeral loopback port to guarantee ECONNREFUSED.
+  const closedServer = net.createServer();
+  await new Promise((resolve) => closedServer.listen(0, '127.0.0.1', resolve));
+  const refusedOrigin = `http://127.0.0.1:${closedServer.address().port}`;
+  await new Promise((resolve) => closedServer.close(resolve));
   const processDouble = new EventEmitter();
   Object.assign(processDouble, {
     platform, execPath: process.execPath, argv: ['node', 'scripts/dev.mjs', ...(sourceWatch ? ['--source-watch'] : [])], env: { KCS_OPEN_BROWSER: openBrowser ? 'true' : 'false' },
@@ -83,7 +90,7 @@ async function fixture(t, { platform = 'win32', openBrowser = true, registeredBr
       const service = target.port === '8787' ? 'backend' : 'web';
       state.calls.push(service);
       const request = http.get(state.refuse && service === 'backend'
-        ? 'http://127.0.0.1:0/' : `${origin}/${service}${target.pathname}`, options, callback);
+        ? `${refusedOrigin}/` : `${origin}/${service}${target.pathname}`, options, callback);
       request.on('error', (error) => state.connectionErrors.push(error.code));
       return request;
     } } },
@@ -209,8 +216,7 @@ test('Linux/manual startup uses the same backend gate without opening a browser'
 });
 
 test('connection refusal is retried before Vite starts, not hidden by suppressing proxy logs', async (t) => {
-  const f = await fixture(t);
-  f.state.refuse = true;
+  const f = await fixture(t, { refuse: true });
   await until(() => f.state.connectionErrors.includes('ECONNREFUSED'));
   assert.deepEqual(f.names(), ['server']);
   f.state.refuse = false;

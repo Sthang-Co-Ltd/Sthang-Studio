@@ -16,6 +16,7 @@ const { config } = await import('../apps/server/src/config.js');
 const { store } = await import('../apps/server/src/services/store.js');
 const { cancelScheduledProjectPrewarm } = await import('../apps/server/src/services/prewarm.js');
 const { jobStore } = await import('../apps/server/src/services/job-store.js');
+await jobStore.start();
 const { fontCapabilities } = await import('../apps/server/src/services/caption-renderer.js');
 const { exportFingerprint, readExportEvidence } = await import('../apps/server/src/services/export-evidence.js');
 const font = (await fontCapabilities()).find((value) => value.available);

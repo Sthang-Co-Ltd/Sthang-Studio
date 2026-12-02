@@ -14,15 +14,14 @@ router.get('/', async (_req, res) => {
 
 router.patch('/', async (req, res) => {
   try {
-    const before = await profileStore.get();
     const updated = await profileStore.patch(req.body);
-    const previousContribution = before.preferences.khmerContributionConsent || 'unset';
-    const nextContribution = updated.preferences.khmerContributionConsent || 'unset';
-    if (previousContribution !== nextContribution) await contributionStore.syncConsent(nextContribution);
-
-    const previousAnalytics = before.preferences.analyticsConsent || 'unset';
-    const nextAnalytics = updated.preferences.analyticsConsent || 'unset';
-    if (previousAnalytics !== nextAnalytics && nextAnalytics !== 'granted') await resetAnalyticsIdentity();
+    const preferences = req.body?.preferences || {};
+    if (Object.hasOwn(preferences, 'khmerContributionConsent')) {
+      await contributionStore.syncConsent();
+    }
+    if (Object.hasOwn(preferences, 'analyticsConsent') && updated.preferences.analyticsConsent !== 'granted') {
+      await resetAnalyticsIdentity();
+    }
     res.json(updated);
   } catch (error) {
     res.status(400).json({ error: error instanceof Error ? error.message : 'Profile update failed' });
@@ -67,14 +66,20 @@ router.get('/export', async (_req, res) => {
 });
 
 router.post('/import', async (req, res) => {
+  let profile;
   try {
-    const profile = await profileStore.replace(req.body);
-    await contributionStore.syncConsent('unset');
-    await resetAnalyticsIdentity();
-    res.json(profile);
+    profile = await profileStore.importProfile(req.body);
   } catch (error) {
-    res.status(400).json({ error: error instanceof Error ? error.message : 'Profile import failed' });
+    return res.status(400).json({ error: error instanceof Error ? error.message : 'Profile import failed' });
   }
+  // The imported profile is already durably saved with both cloud consents reset
+  // to unset. Unreadable Contributor data must not turn a saved import into an
+  // error or skip resetting the analytics identity.
+  await contributionStore.syncConsent().catch(() => {
+    console.warn('[profile import] Profile imported, but saved Contributor data could not be synchronized.');
+  });
+  await resetAnalyticsIdentity();
+  res.json(profile);
 });
 
 router.post('/corrections/:id/action', async (req, res) => {

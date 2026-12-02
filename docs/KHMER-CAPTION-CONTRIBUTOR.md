@@ -82,7 +82,11 @@ Local upload state is fail-open for caption work: network errors keep eligible s
 
 Turning contribution off stops future candidate creation and removes unsent local contribution candidates. **Request deletion** additionally asks Sthang to remove contribution data already sent under that contributor identity.
 
-The Sthang intake service deletes the contributor's private R2 audio objects and blanks contributed caption text before marking stored sample rows withdrawn. If the service is unavailable, Studio keeps a local pending-withdrawal state and can retry later without requiring a Sthang account.
+The Sthang intake service marks stored sample rows withdrawn, blanks contributed caption text, and deletes the contributor's private R2 audio before confirming deletion. If the service is unavailable, Studio keeps a local pending-withdrawal state and can retry later without requiring a Sthang account.
+
+After confirmed deletion, rejoining uses a fresh Contributor identity. Older desktops kept the previous identity on disk. During upgrade, an inactive enrollment with a completed deletion and a nonempty history consisting entirely of withdrawn candidates can be recognized locally. If the old desktop kept no receipts and rejoining fails, use **Privacy → Request deletion**, wait for confirmation, then enable Contributor again. Turning Contributor off and on alone preserves the credentials needed to delete outstanding contributions.
+
+For this update, deploy and verify the contribution Worker before releasing the desktop change. The older Worker returns HTTP 403 when a desktop requests deletion before its first upload registers its identity. The updated Worker can record that withdrawal and acknowledge retries with the same credentials. A 403 or a lost response leaves deletion pending on the desktop until the service confirms it.
 
 If verified contribution data has already influenced a trained model, deleting the stored source sample cannot literally rewind an already-trained model. Withdrawal excludes the sample from retained source data and future training/retraining. This limitation must remain disclosed before any production model is trained from the corpus.
 

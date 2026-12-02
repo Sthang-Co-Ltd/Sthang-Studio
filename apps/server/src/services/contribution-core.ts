@@ -32,12 +32,16 @@ export interface CorrectionLineage {
 
 export function resolveCorrectionLineage(
   events: CorrectionEvent[],
-  projectId: string,
+  project: Pick<CaptionProject, 'id' | 'mediaAlignment'>,
   captionId: string,
   finalText: string,
+  mediaFingerprint: string,
 ): CorrectionLineage | null {
   const relevant = events
-    .filter((event) => event.projectId === projectId && event.captionId === captionId)
+    .filter((event) => event.projectId === project.id && event.captionId === captionId
+      && (event.sourceMediaFingerprint === undefined
+        ? !project.mediaAlignment
+        : event.sourceMediaFingerprint === mediaFingerprint))
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   if (!relevant.length) return null;
 
@@ -88,7 +92,7 @@ export function approvedContributionCandidates(input: {
     const durationMs = caption.endMs - caption.startMs;
     if (durationMs < MIN_AUDIO_MS || durationMs > MAX_AUDIO_MS) continue;
 
-    const lineage = resolveCorrectionLineage(correctionEvents, project.id, caption.id, caption.text);
+    const lineage = resolveCorrectionLineage(correctionEvents, project, caption.id, caption.text, mediaFingerprint);
     if (!lineage) continue;
     if (Date.parse(lineage.sourceEvent.createdAt) < consentTime) continue;
     if (lineage.finalEvent.suggestionKind === 'formatting') continue;
