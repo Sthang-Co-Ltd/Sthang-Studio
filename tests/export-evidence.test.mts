@@ -37,6 +37,29 @@ test('data and bundle track exported review metadata and appearance', () => {
   const base = project(); const next = structuredClone(base); next.captions[0].approved = true;
   for (const format of ['data', 'bundle'] as const) assert.notEqual(exportFingerprint(base, format), exportFingerprint(next, format));
 });
+
+test('persisted v1 data and bundle receipts compare without migration and detect a changed exported duration', async () => {
+  const p = project('legacy');
+  p.captions[0].text = 'Legacy caption';
+  p.transcript = { language: 'en', fullText: '', segments: [], timing: {
+    engine: 'kfa-local', provider: 'local', model: 'fixture', sttTranscript: '', audioDurationMs: 1500,
+    totalTokens: 0, anchoredTokens: 0, interpolatedTokens: 0, lowConfidenceTokens: 0, alignmentCoverage: 0, meanAlignmentScore: 0,
+  } };
+  // Fingerprints produced by 9ca9025 from this project with its recorded duration.
+  const receipts = [
+    { format: 'data', fingerprint: '39ee889e67a87055f2fc2e60476af50d4f65611297263dae7c4864420f7c3a97' },
+    { format: 'bundle', fingerprint: 'ae8368d003be737bc4218895d10b7cf446b3059f4c1da77d8747cee1a86d2687' },
+  ].map(entry => ({ ...entry, version: 1, preparedAt: '2026-01-01T00:00:00Z' }));
+  const dir = path.join(config.historyDir, p.id);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'export-receipts.json'), JSON.stringify(receipts));
+  const entries = await readExportEvidence(p.id);
+  assert.deepEqual(entries, receipts);
+  for (const entry of entries) {
+    assert.equal(exportFingerprint(p, entry.format, 1500), entry.fingerprint);
+    assert.notEqual(exportFingerprint(p, entry.format, 4000), entry.fingerprint);
+  }
+});
 test('video tracks ready word-paint timing without treating word identity as a pixel change', () => {
   const base = project(); base.captions[0].text = 'Hello';
   base.captionAppearance = { highlightMode: 'word' } as any;

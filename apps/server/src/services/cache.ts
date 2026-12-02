@@ -88,8 +88,12 @@ async function ensureNormalizedAudioInternal(project: ProjectMedia, options: { f
         : undefined;
       let metaDirty = false;
       if (audioOrdinal === undefined) {
-        const probed = await probeDefaultAudioOrdinal(path.join(config.uploadDir, project.media.filename)).catch(() => 0);
-        if (probed !== null && probed !== 0) {
+        // An old WAV proves track 0 was normalized, not that track 0 is the
+        // source's default. Leave the legacy metadata intact on probe failure.
+        const probed = await probeDefaultAudioOrdinal(path.join(config.uploadDir, project.media.filename))
+          .catch(() => { throw new Error('Studio could not verify the default audio track. Try again.'); });
+        if (probed === null) throw new Error('The uploaded media does not contain usable audio.');
+        if (probed !== 0) {
           audioOrdinalMismatch = true;
           console.warn(`[audio cache] Legacy normalized WAV for project ${project.id} used track 0:a:0 instead of default track 0:a:${probed}; rebuilding it.`);
         } else {

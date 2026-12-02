@@ -17,7 +17,7 @@ import {
 } from '@kcs/shared';
 import { Download, FileText, Film, HardDrive, LoaderCircle, Palette, RefreshCw, Save, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react';
 import { api } from '../api';
-import { ExportHistory } from './ExportHistory';
+import { ExportHistory, useExportHistory } from './ExportHistory';
 import type { AppearanceReconciliation } from '../caption-appearance-reconciliation';
 import { CaptionHandoffPanel } from './CaptionHandoffPanel';
 import { CaptionRestoreReview, type CaptionRestoreReviewState } from './CaptionRestoreReview';
@@ -300,12 +300,16 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
     void loadCapabilities();
   }, [project.id, project.media.filename, project.media.size, fontRevision]);
 
+  const h264Available = Boolean(capabilities?.encoders.some((encoder) => encoder.codec === 'h264' && encoder.available));
+  const hevcAvailable = Boolean(capabilities?.encoders.some((encoder) => encoder.codec === 'hevc' && encoder.available));
+  const codecAvailable = settings.codec === 'h264' ? h264Available : hevcAvailable;
   useEffect(() => {
     if (!capabilities?.supported || !session.settingsHydrated) return;
-    const codecAvailable = capabilities.encoders.some((encoder) => encoder.codec === settings.codec && encoder.available);
-    if (!codecAvailable && settings.codec === 'hevc') {
-      setSettings((current) => ({ ...current, codec: 'h264', encoder: 'auto' }), false);
-      setPresetNotice(t('export.workspace.hevcFallback'));
+    if (!codecAvailable) {
+      const fallback = h264Available ? 'h264' : hevcAvailable ? 'hevc' : undefined;
+      if (!fallback) return;
+      setSettings((current) => ({ ...current, codec: fallback, encoder: 'auto' }), false);
+      setPresetNotice(t(fallback === 'h264' ? 'export.workspace.hevcFallback' : 'export.workspace.h264Fallback'));
       return;
     }
     if (settings.encoder !== 'auto' && !capabilities.encoders.some((encoder) => encoder.codec === settings.codec && encoder.id === settings.encoder && encoder.available)) {
@@ -313,12 +317,11 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
       setSettings((current) => ({ ...current, encoder: 'auto' }), false);
       setPresetNotice(t('export.workspace.encoderFallback', { encoder: unavailable }));
     }
-  }, [capabilities, settings.codec, settings.encoder, session.settingsHydrated]);
+  }, [capabilities, codecAvailable, h264Available, hevcAvailable, settings.codec, settings.encoder, session.settingsHydrated]);
 
   const resolution = useMemo(() => capabilities?.resolutions.find((item) => item.id === settings.resolution), [capabilities, settings.resolution]);
   const estimatedBytes = useMemo(() => capabilities ? estimateVideoExportBytes(capabilities.source, settings) : 0, [capabilities, settings]);
   const availableEncoders = useMemo(() => capabilities?.encoders.filter((item) => item.codec === settings.codec && item.available) || [], [capabilities, settings.codec]);
-  const hevcAvailable = Boolean(capabilities?.encoders.some((encoder) => encoder.codec === 'hevc' && encoder.available));
   const source = capabilities?.source;
   const appearanceFontUnavailable = Boolean(capabilities && !capabilities.fonts.some((font) => font.available && font.name === appearance.fontFamily && (!appearance.bold || font.boldAvailable)));
   const plainWordCaptions = useMemo(() => appearance.highlightMode === 'word'
@@ -351,13 +354,8 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
   const layoutMessage = currentLayout?.error || (layoutState === 'stale' && layoutCheck?.result?.status === 'blocked'
       ? t('export.workspace.staleLayoutHelp') : undefined);
 
-  // Match the handoff serializer's persisted duration authority, including
-  // full video timeline duration so valid outro captions are not falsely blocked.
-  const fileDurationMs = Math.max(
-    project.transcript?.timing?.audioDurationMs ?? 0,
-    source?.durationMs ?? 0,
-    'durationMs' in project.media && typeof project.media.durationMs === 'number' ? project.media.durationMs : 0,
-  ) || undefined;
+  const history = useExportHistory(project, activeExportJob?.id);
+  const fileDurationMs = history.fileDurationMs;
   const captionIssues = useMemo(() => buildExportCaptionIssues({ captions: project.captions, reviewIssues, format: selectedFormat,
     appearance, durationMs: fileDurationMs }), [project.captions, reviewIssues, selectedFormat, appearance, fileDurationMs]);
   const invalidCaptionFiles = useMemo(() => buildExportCaptionIssues({ captions: project.captions, reviewIssues: [], format: 'srt',
@@ -385,7 +383,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
   }, [checksAppearance, layoutCheck, layoutKey, project.captions, appearanceFontUnavailable, appearance, captionIssues, t]);
   const nativeLayoutBlocked = checksAppearance && currentLayout?.result?.status === 'blocked';
   const waitingForVideoSettings = loadingProfile && !session.settingsHydrated;
-  const exportBlocked = Boolean(!videoProject || !capabilities?.supported || loadingCapabilities || loadingAppearance
+  const exportBlocked = Boolean(!videoProject || !capabilities?.supported || !codecAvailable || loadingCapabilities || loadingAppearance
     || waitingForVideoSettings || appearanceSaveBlocked || appearanceFontUnavailable || nativeLayoutBlocked || saveBlocked
     || activeExportJob || busy || startingExport || checkingLayoutKey || !project.captions.some((caption) => caption.text.trim()));
 
@@ -728,7 +726,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
               <label htmlFor="export-codec-select">
                 <span>{t('export.workspace.codec')}</span>
                 <select id="export-codec-select" aria-label={t('export.workspace.codec')} value={settings.codec} onChange={(event) => setCodec(event.target.value as VideoCodec)}>
-                  <option value="h264">{t('export.workspace.h264')}</option>
+                  {h264Available && <option value="h264">{t('export.workspace.h264')}</option>}
                   {hevcAvailable && <option value="hevc">{t('export.workspace.hevc')}</option>}
                 </select>
               </label>
@@ -780,7 +778,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
         </div>
       </>}
     </>}
-    <ExportHistory project={project} appearance={appearanceState} activeJobId={activeExportJob?.id}
+    <ExportHistory project={project} appearance={appearanceState} history={history}
       appearanceRecovery={appearanceError ? {
         message: appearanceError === 'save'
           ? t('export.workspace.compareNeedsSave')

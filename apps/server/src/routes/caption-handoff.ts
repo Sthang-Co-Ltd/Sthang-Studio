@@ -1,6 +1,6 @@
 import { Router, type Response } from 'express';
 import { readExportEvidence } from '../services/export-evidence.js';
-import type { CaptionFileFormat, CaptionProject } from '@kcs/shared';
+import { EXPORT_HISTORY_WITH_TIMELINE, type CaptionFileFormat, type CaptionProject } from '@kcs/shared';
 import {
   CaptionHandoffError,
   createCaptionHandoffService,
@@ -73,7 +73,14 @@ export function createCaptionHandoffRouter(service: CaptionHandoffService = crea
     const id = projectId(req.params.id);
     if (!id) return res.status(400).json({ error: 'Project id is required.' });
     try {
-      await service.requireProject(id);
+      const project = await service.requireProject(id);
+      res.vary('Accept');
+      if (req.get('Accept') === EXPORT_HISTORY_WITH_TIMELINE) {
+        // Caption-file checks still use the source timeline if receipt storage is unreadable.
+        const [timeline, entries] = await Promise.all([service.timeline(project), readExportEvidence(id).catch(() => null)]);
+        res.status(entries === null ? 503 : 200).type(EXPORT_HISTORY_WITH_TIMELINE).json({ timeline, entries });
+        return;
+      }
       res.json(await readExportEvidence(id));
     } catch {
       res.status(503).json({ error: 'Export history is unavailable. Your exports and project were not changed.' });

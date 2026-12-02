@@ -10,6 +10,7 @@ import {
   buildCaptionWordTiming,
   captionFileBlockers,
   createCaptionData,
+  EXPORT_HISTORY_WITH_TIMELINE,
   hydrateCaptionWordTimings,
   normalizeCaptionAppearance,
   parseCaptionData,
@@ -141,6 +142,7 @@ test('export findings match the shared handoff guard for malformed saved word ev
 let activeService: CaptionHandoffService = makeHarness(projectFixture()).service;
 const proxyService: CaptionHandoffService = {
   requireProject: (...args) => activeService.requireProject(...args),
+  timeline: (...args) => activeService.timeline(...args),
   summary: (...args) => activeService.summary(...args),
   export: (...args) => activeService.export(...args),
   restorePreview: (...args) => activeService.restorePreview(...args),
@@ -254,7 +256,39 @@ test('export receipts survive a reload while corrupt receipt storage cannot bloc
   assert.equal(await fs.readFile(file, 'utf8'), '{corrupt');
   const unavailable = await fetch(`${baseUrl}/${project.id}/export-history`);
   assert.equal(unavailable.status, 503); assert.equal(JSON.stringify(await unavailable.json()).includes(root), false);
+  const partial = await fetch(`${baseUrl}/${project.id}/export-history`, { headers: { Accept: EXPORT_HISTORY_WITH_TIMELINE } });
+  assert.equal(partial.status, 503);
+  assert.deepEqual(await partial.json(), { entries: null, timeline: { projectId: project.id, media: {
+    filename: project.media.filename, size: project.media.size, mimeType: project.media.mimeType,
+  } } });
   assert.equal(harness.counts().persists, 0);
+});
+
+test('history and the handoff summary return the same current-media bound, even when a saved cue later blocks serialization', async () => {
+  const project = projectFixture('history-timeline');
+  project.transcript = { language: 'en', fullText: '', segments: [], timing: {
+    engine: 'kfa-local', provider: 'local', model: 'fixture', sttTranscript: '', audioDurationMs: 1500,
+    totalTokens: 0, anchoredTokens: 0, interpolatedTokens: 0, lowConfidenceTokens: 0, alignmentCoverage: 0, meanAlignmentScore: 0,
+  } };
+  const harness = makeHarness(project, { durationMs: 4000 });
+  activeService = harness.service;
+  const handoff = await (await summary(project.id)).json();
+  assert.equal(handoff.durationMs, 4000);
+  for (const format of ['data', 'bundle']) {
+    const file = await post(project.id, 'export', { format, ...precondition(project, handoff.revision) });
+    assert.equal(file.status, 200);
+    const body = Buffer.from(await file.arrayBuffer());
+    const data = format === 'data' ? body : readStoreZip(body).get('caption-data.json')!;
+    assert.equal(JSON.parse(data.toString()).durationMs, handoff.durationMs);
+  }
+  project.captions[0].endMs = 4100;
+  harness.setCurrent(project);
+  const response = await fetch(`${baseUrl}/${project.id}/export-history`, { headers: { Accept: EXPORT_HISTORY_WITH_TIMELINE } });
+  assert.equal(response.status, 200);
+  const { timeline, entries } = await response.json();
+  assert.deepEqual(timeline, { projectId: project.id, media: { ...handoff.media, mimeType: project.media.mimeType }, durationMs: handoff.durationMs });
+  assert.deepEqual(entries.map((entry: { format: string }) => entry.format), ['data', 'bundle']);
+  assert.equal(harness.counts().mediaDuration, 1);
 });
 
 test('history reads a large project identity without preparing portable caption content', async () => {

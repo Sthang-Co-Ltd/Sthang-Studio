@@ -293,6 +293,7 @@ router.post('/:id/transcribe', admitProcessing(async (req, res) => {
   try {
     res.json(await transcribeProject(req.params.id, req.body?.transcriptionContext, req.body?.force === true));
   } catch (error) {
+    if (error instanceof StaleProjectRevisionError) return res.status(409).json({ error: error.message, code: 'CAPTION_REVISION_CHANGED' });
     console.error('Local hybrid transcription failed:', error);
     if (error instanceof StaleProjectMediaError) return res.status(409).json({ error: error.message });
     res.status(500).json({ error: error instanceof Error ? error.message : 'Local hybrid transcription failed' });

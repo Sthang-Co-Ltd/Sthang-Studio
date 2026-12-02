@@ -70,11 +70,12 @@ test('a draft typed during regrouping cannot autosave over the accepted grouping
   } finally { gate.resolve(); }
 });
 
-test('Review preference rejection rolls back the control and reports a localized error', async ({ page }) => {
+test('Review preference rejection rolls back only its control and reports a localized error', async ({ page }) => {
   const gate = deferred();
   let saving = false;
   await page.route('**/api/profile', async route => {
     if (route.request().method() !== 'PATCH') return route.fallback();
+    if (!('autoLoopReview' in route.request().postDataJSON().preferences)) return route.fallback();
     saving = true;
     await gate.promise;
     return route.fulfill({ status: 500, json: { error: 'raw profile failure detail' } });
@@ -87,10 +88,14 @@ test('Review preference rejection rolls back the control and reports a localized
     await loop.check();
     await expect.poll(() => saving).toBe(true);
     await expect(loop).toBeChecked();
+    const focus = page.getByLabel('Review focus', { exact: true });
+    await focus.selectOption('off');
+    await expect.poll(() => state.profile.preferences.reviewFocusMode).toBe('off');
     gate.resolve();
     await expect(loop).not.toBeChecked();
     await expect(page.locator('.toast-stack')).toContainText('Could not save this preference.');
     await expect(page.locator('.toast-stack')).not.toContainText('raw profile failure detail');
+    await expect(focus).toHaveValue('off');
   } finally { gate.resolve(); }
 });
 

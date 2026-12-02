@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after, mock } from 'node:test';
 import express from 'express';
-import { DEFAULT_CAPTION_APPEARANCE, exportContentBasis, type CaptionProject, type CaptionSegment, type TimedToken } from '@kcs/shared';
+import { DEFAULT_CAPTION_APPEARANCE, exportContentBasis, type CaptionProject, type CaptionSegment, type TimedToken, type TranscriptionContext } from '@kcs/shared';
 import type { GoogleGenAI } from '@google/genai';
 
 const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'studio-pipeline-audit-'));
@@ -21,7 +21,7 @@ const { store } = await import('../apps/server/src/services/store.js');
 const { cancelScheduledProjectPrewarm } = await import('../apps/server/src/services/prewarm.js');
 const { proposalStore } = await import('../apps/server/src/services/proposal-store.js');
 const { writeStageCache, readStageCache, projectCacheDir } = await import('../apps/server/src/services/cache.js');
-const { preserveCaptionLocks } = await import('../apps/server/src/services/caption-locks.js');
+const { distributeCaptionWording, preserveCaptionLocks } = await import('../apps/server/src/services/caption-locks.js');
 const { rebuildDiagnostics } = await import('../apps/server/src/services/transcript.js');
 const { profileStore } = await import('../apps/server/src/services/profile-store.js');
 const gemini = await import('../apps/server/src/services/gemini.js');
@@ -50,11 +50,21 @@ async function seed(id: string, captions = original, tokens = words(captions)) {
 // transaction execute normally, with no provider or local model process.
 const child = process.argv.includes('--pipeline-fixture');
 let failedVariant = '';
+let useFallbackTiming = false;
 let listens = 0;
+const listenContexts: TranscriptionContext[] = [];
+const alignmentInputs: string[] = [];
+let alignmentGate: (() => Promise<void>) | undefined;
+function holdNextAlignment() {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  alignmentGate = () => { entered.resolve(); return release.promise; };
+  return { entered: entered.promise, release: release.resolve };
+}
 if (child) {
   const moduleURL = (name: string) => new URL('../apps/server/src/services/' + name + '.ts', import.meta.url).href;
-  mock.module(moduleURL('gemini'), { namedExports: { ...gemini, transcribeTextWithGemini: async (_: string, _context: unknown, guidance?: { variant: string }) => {
+  mock.module(moduleURL('gemini'), { namedExports: { ...gemini, transcribeTextWithGemini: async (_: string, context: TranscriptionContext, guidance?: { variant: string }) => {
     listens++;
+    listenContexts.push(structuredClone(context));
     if (guidance?.variant === failedVariant) throw new Error('synthetic-private-provider-detail');
     const text = guidance?.variant === 'contextual' ? 'strong' : 'weak';
     return { language: 'km', fullText: text, alignmentText: text, textModel: 'fixture', fallbackUsed: false,
@@ -67,12 +77,21 @@ if (child) {
   const media = await import('../apps/server/src/services/media.js');
   mock.module(moduleURL('media'), { namedExports: { ...media, makeAudioChunk: async () => {} } });
   const local = await import('../apps/server/src/services/local-timing.js');
-  mock.module(moduleURL('local-timing'), { namedExports: { ...local, alignTimingLocally: async (_: string, _dir: string, text: string) => ({
-    ...diagnostics, transcript: text, words: [{ text, startMs: 0, endMs: 2500, confidence: text === 'strong' ? 0.99 : 0.01 }],
-  }) } });
+  mock.module(moduleURL('local-timing'), { namedExports: { ...local, alignTimingLocally: async (_: string, _dir: string, text: string) => {
+    alignmentInputs.push(text);
+    const gate = alignmentGate;
+    alignmentGate = undefined;
+    await gate?.();
+    return { ...diagnostics, ...(useFallbackTiming ? { engine: 'faster-whisper-local', directAlignment: false, model: 'fallback' } : {}),
+      transcript: text, words: text.trim().split(/\s+/u).map((word, i) =>
+      ({ text: word, startMs: i * 500 + 80, endMs: i * 500 + 460, confidence: text === 'strong' ? 0.99 : 0.01 })) };
+  } } });
   const settings = await import('../apps/server/src/services/generation-settings.js');
   mock.module(moduleURL('generation-settings'), { namedExports: { ...settings,
-    resolveGenerationSettings: async () => ({ model: 'fixture', fallbackModel: '', configured: true }) } });
+    resolveGenerationSettings: async () => {
+      if (process.argv.at(-1) === 'local-rebuild') throw new Error('Local alignment unexpectedly requested AI settings');
+      return { model: 'fixture', fallbackModel: '', configured: true };
+    } } });
 }
 const pipeline = await import('../apps/server/src/services/project-processing.js');
 async function proposal(project: CaptionProject, slots = proposed, startMs = 0, endMs = 3000, tokens = words(slots)) {
@@ -87,7 +106,157 @@ async function proposal(project: CaptionProject, slots = proposed, startMs = 0, 
   return id;
 }
 
-if (child) {
+async function editedLegacyProject(id: string) {
+  const project = await seed(id, [
+    cue('edited', 'Saved  edit', 0, 980),
+    { ...cue('locked', 'Keep', 1100, 1450), textLocked: true, timingLocked: true, approved: true },
+    { ...cue('text-lock', 'Also locked', 1530, 2800), textLocked: true },
+  ], words(original));
+  project.transcript!.timing = { ...diagnostics, engine: 'google-cloud-stt-v2', provider: 'google-cloud' };
+  return store.upsert(project);
+}
+
+async function queueScenario(scenario: string) {
+  const saved = { description: 'Before', vocabulary: ['Old'] };
+  const newer = { description: 'New', vocabulary: ['New'] };
+  const empty = { description: '', vocabulary: [] };
+  const legacy = await editedLegacyProject('edited-legacy');
+  const legacyJob = await seed('old-payload');
+  if (scenario === 'glossary') {
+    await store.upsert({ ...legacyJob, transcriptionContext: newer });
+    // A real serialized pre-upgrade row has an execution input but no record
+    // of whether that input was explicitly submitted or read from the project.
+    const interrupted = { id: 'old-job', type: 'transcribe', projectId: legacyJob.id,
+      projectTitle: legacyJob.title, createdAt: legacyJob.createdAt, updatedAt: legacyJob.updatedAt, progress: 0,
+      status: 'interrupted', stage: 'interrupted', canResume: true, message: '', payload: { transcriptionContext: saved,
+        sourceMediaFilename: legacyJob.media.filename, sourceMediaSize: legacyJob.media.size } };
+    const resumed = await store.upsert({ ...await seed('resumed'), transcriptionContext: newer });
+    await fs.writeFile(config.jobsFile, JSON.stringify([interrupted, { ...interrupted, id: 'resumed-job', projectId: resumed.id,
+      payload: { ...interrupted.payload, sourceMediaFilename: resumed.media.filename,
+        transcriptionContext: empty, contextAdmission: { saved, explicit: true } } }]));
+  }
+  const { jobStore } = await import('../apps/server/src/services/job-store.js');
+  const { historyStore } = await import('../apps/server/src/services/history-store.js');
+  const { setTimeout: delay } = await import('node:timers/promises');
+  async function terminal(id: string) {
+    for (const deadline = Date.now() + 8000; Date.now() < deadline; ) {
+      const job = await jobStore.get(id);
+      if (job && !['queued', 'running'].includes(job.status)) return job;
+      await delay(5);
+    }
+    throw new Error('Job did not reach a terminal state');
+  }
+  const rebuild = (project: CaptionProject) => jobStore.create('transcribe', project.id, { rebuildTimingRevision: project.updatedAt });
+  if (scenario === 'local-rebuild') {
+    const app = express().use(express.json()).use('/jobs', (await import('../apps/server/src/routes/jobs.js')).default);
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      assert.ok(address && typeof address === 'object');
+      const post = (basis: object) => fetch(`http://127.0.0.1:${address.port}/jobs/rebuild-timing`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectId: legacy.id, ...basis }),
+      });
+      const expectedMedia = { filename: legacy.media.filename, size: legacy.media.size };
+      assert.equal((await post({ expectedMedia })).status, 428);
+      assert.equal((await post({ expectedMedia, expectedUpdatedAt: 'older revision' })).status, 409);
+      assert.equal((await post({ expectedUpdatedAt: legacy.updatedAt, expectedMedia: { ...expectedMedia, size: 999 } })).status, 409);
+      const accepted = await post({ expectedMedia, expectedUpdatedAt: legacy.updatedAt });
+      assert.equal(accepted.status, 202);
+      assert.equal((await terminal((await accepted.json()).id)).status, 'completed');
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+    const result = (await store.get(legacy.id))!;
+    assert.deepEqual(alignmentInputs, ['Saved  edit\nKeep\nAlso locked']);
+    assert.deepEqual(result.captions.map(c => [c.id, c.text, c.textLocked, c.timingLocked]), legacy.captions.map(c => [c.id, c.text, c.textLocked, c.timingLocked]));
+    assert.deepEqual(result.captions[1], legacy.captions[1]);
+    assert.deepEqual(result.captions.map(c => [c.startMs, c.endMs]), [[80, 960], [1100, 1450], [1580, 2460]]);
+    assert.equal(result.transcript?.timing?.engine, 'kfa-local');
+    assert.equal(result.transcript?.timing?.provider, 'local');
+    assert.equal(result.transcript?.timing?.totalTokens, 5);
+    assert.equal(result.transcript?.tokens?.map(t => t.text).join(' '), 'Saved edit Keep Also locked');
+    assert.equal(result.captions[0].wordTiming?.text, 'Saved  edit');
+    const history = await historyStore.list(legacy.id);
+    assert.equal(history.length, 1);
+    assert.deepEqual((await historyStore.get(legacy.id, history[0].id, legacy.media))?.snapshot, JSON.parse(JSON.stringify(legacy)));
+    const oldClient = await editedLegacyProject('old-client');
+    useFallbackTiming = true;
+    assert.equal((await terminal((await jobStore.create('transcribe', oldClient.id, { force: true })).id)).status, 'completed');
+    assert.equal((await store.get(oldClient.id))?.transcript?.timing?.engine, 'faster-whisper-local');
+    assert.equal(listens, 0);
+    return;
+  }
+  const gate = holdNextAlignment();
+  const running = await rebuild(legacy);
+  await gate.entered;
+  try {
+    if (scenario === 'rebuild-races') {
+      const edited = await editedLegacyProject('queued-edit'), cancelled = await editedLegacyProject('queued-cancel');
+      const stale = await rebuild(edited), stopped = await rebuild(cancelled);
+      await jobStore.cancel(stopped.id);
+      async function edit(project: CaptionProject) {
+        return store.upsert({ ...project, captions: project.captions.map((c, i) => i === 0 ? { ...c, text: 'Newer wording' } : c) });
+      }
+      const newRunning = await edit(legacy), newQueued = await edit(edited);
+      gate.release();
+      for (const id of [running.id, stale.id]) {
+        const job = await terminal(id);
+        assert.equal(job.status, 'failed'); assert.equal(job.canResume, false);
+        await assert.rejects(jobStore.resume(id), pipeline.StaleProjectRevisionError);
+      }
+      assert.equal((await terminal(stopped.id)).status, 'cancelled');
+      assert.deepEqual(alignmentInputs, ['Saved  edit\nKeep\nAlso locked']);
+      for (const latest of [newRunning, newQueued, cancelled]) {
+        assert.deepEqual(await store.get(latest.id), latest);
+        assert.deepEqual(await historyStore.list(latest.id), []);
+      }
+      const atCommit = Promise.withResolvers<void>(), releaseCommit = Promise.withResolvers<void>();
+      const checkpoint = mock.method(historyStore, 'checkpoint', async () => { atCommit.resolve(); await releaseCommit.promise; });
+      try {
+        const active = await rebuild(newRunning);
+        await atCommit.promise;
+        await jobStore.cancel(active.id);
+        releaseCommit.resolve();
+        assert.equal((await terminal(active.id)).status, 'cancelled');
+        assert.deepEqual(await store.get(legacy.id), newRunning);
+      } finally { releaseCommit.resolve(); checkpoint.mock.restore(); }
+      assert.equal(listens, 0);
+      return;
+    }
+    const project = await store.upsert({ ...await seed('omitted'), transcriptionContext: saved });
+    const clear = await store.upsert({ ...await seed('clear'), transcriptionContext: saved });
+    const range = await store.upsert({ ...await seed('range'), transcriptionContext: saved });
+    const profile = await profileStore.get();
+    mock.method(profileStore, 'get', async () => ({ ...profile, defaultVocabulary: ['Default'] }));
+    const omitted = await jobStore.create('transcribe', project.id, {});
+    const explicit = await jobStore.create('transcribe', clear.id, { transcriptionContext: empty });
+    const proposed = await jobStore.create('regenerate-range', range.id, { startMs: 0, endMs: 3000 });
+    assert.equal((await jobStore.get(omitted.id))?.status, 'queued');
+    await store.upsert({ ...project, transcriptionContext: newer });
+    await store.upsert({ ...range, transcriptionContext: newer });
+    const duplicate = await jobStore.createWithDisposition('transcribe', project.id, { transcriptionContext: saved });
+    assert.equal(duplicate.created, false);
+    assert.equal(duplicate.job.id, omitted.id, 'the saved publication baseline is separate from the paid input identity');
+    await jobStore.resume('old-job');
+    await jobStore.resume('resumed-job');
+    gate.release();
+    for (const id of [omitted.id, explicit.id, proposed.id, 'old-job', 'resumed-job']) assert.equal((await terminal(id)).status, 'completed');
+    assert.deepEqual(listenContexts.map(c => c.vocabulary), [['Old', 'Default'], ['Default'], ['Old', 'Default'], ['Old', 'Default'], ['Default']]);
+    assert.deepEqual((await store.get(project.id))?.transcriptionContext, newer);
+    assert.deepEqual((await store.get(clear.id))?.transcriptionContext, empty);
+    const applied = await pipeline.applyRegenerationProposal(range.id, (await jobStore.get(proposed.id))!.proposalId!, 'all');
+    assert.deepEqual(applied.transcriptionContext, newer);
+    assert.deepEqual((await store.get(legacyJob.id))?.transcriptionContext, newer);
+    assert.deepEqual((await store.get('resumed'))?.transcriptionContext, newer);
+  } finally { gate.release(); }
+}
+
+if (child && process.argv.at(-1) !== '--pipeline-fixture') {
+  try { await queueScenario(process.argv.at(-1)!); }
+  finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 5 }); }
+} else if (child) {
   try {
     const project = await seed('listens');
     const parent = await proposal(project);
@@ -106,6 +275,13 @@ if (child) {
       }
     }
     assert.equal(listens, 6);
+    const legacy = await editedLegacyProject('legacy-range');
+    const range = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 1000);
+    const partial = await pipeline.applyRegenerationProposal(legacy.id, range.id, 'all');
+    assert.equal(partial.transcript?.timing?.engine, 'google-cloud-stt-v2');
+    assert.deepEqual(partial.captions.find(c => c.id === 'locked'), legacy.captions[1]);
+    const full = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 3000);
+    assert.equal((await proposalStore.get(full.id))!.proposedTranscript?.timing?.engine, 'kfa-local');
     const files = await fs.readdir(config.proposalDir);
     await assert.rejects(pipeline.createRangeRegenerationProposal(project.id, 0, 3000, undefined, undefined,
       { checkCancelled() {}, beforeCommit() { throw new Error('cancel at publication'); } }), /cancel at publication/);
@@ -155,15 +331,37 @@ if (child) {
       await continueSaving.promise;
       return save(value);
     });
+    const nextStarted = Promise.withResolvers<void>();
+    const drainBacklog = Promise.withResolvers<void>();
+    const pendingMedia = mock.method(store, 'getMedia');
     try {
       const job = await jobStore.create('regenerate-range', race.id, { startMs: 0, endMs: 3000 });
       await publishing.promise;
-      await jobStore.cancel(job.id);
+      pendingMedia.mock.mockImplementation(async () => {
+        nextStarted.resolve();
+        await drainBacklog.promise;
+        return null; // Following jobs never touch audio or the mocked provider.
+      });
+      for (let i = 0; i < 81; i++) {
+        await jobStore.create('regenerate-range', race.id, { startMs: i + 1, endMs: 3000 });
+      }
+      await jobStore.cancel(job.id); // Too late: publication already started.
       continueSaving.resolve();
-      const completed = await finished(job.id);
-      assert.equal(completed.status, 'completed');
-      assert.ok(await proposalStore.get(completed.proposalId!));
-    } finally { continueSaving.resolve(); publication.mock.restore(); }
+      await nextStarted.promise;
+      const completed = await jobStore.get(job.id);
+      assert.equal(completed?.status, 'completed', 'the paid result must be visible even with more than 80 active jobs');
+      assert.ok(completed.proposalId && await proposalStore.get(completed.proposalId));
+      const disk = JSON.parse(await fs.readFile(config.jobsFile, 'utf8'));
+      assert.ok(disk.some((row: { id: string; status: string }) => row.id === job.id && row.status === 'completed'));
+    } finally {
+      continueSaving.resolve();
+      drainBacklog.resolve();
+      try { await finished('drain-backlog'); }
+      finally {
+        pendingMedia.mock.restore();
+        publication.mock.restore();
+      }
+    }
   } finally {
     await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -182,6 +380,16 @@ if (child) {
     server.closeAllConnections();
     await new Promise<void>((done) => server.close(() => done()));
     await fs.rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  });
+
+  for (const [scenario, name] of [
+    ['local-rebuild', 'local rebuild uses saved rows, preserves locks, checkpoints History and makes zero provider calls'],
+    ['rebuild-races', 'queued and running rebuilds protect concurrent edits and respect cancellation through publication'],
+    ['glossary', 'queued generation, range Apply and resumed legacy jobs retain glossary ownership'],
+  ]) test(name, () => {
+    const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--import', 'tsx', fileURLToPath(import.meta.url), '--pipeline-fixture', scenario],
+      { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+    assert.equal(result.status, 0, result.stderr);
   });
 
   test('Deep Verify persists partial evidence, ranks KFA path scores, and cancelled proposals never publish', () => {
@@ -286,6 +494,19 @@ if (child) {
     const ctx = await pipeline.resolveRequestedContext(await seed('terms'), { vocabulary: [...defaults, 'Widget | project alias', 'Specific'] });
     assert.deepEqual(ctx.vocabulary.slice(0, 2), ['Widget | project alias | profile alias', 'Specific']);
     assert.equal(ctx.vocabulary.length, 100);
+  });
+
+  test('wording redistribution keeps interior opening symbols and preserves repeated lock occurrences', () => {
+    const two = [cue('a', 'old', 0, 1000), cue('b', '$25', 1000, 2000)];
+    const locked = [two[0], { ...two[1], textLocked: true }];
+    const texts = (result: CaptionSegment[]) => result.map((item) => item.text);
+    assert.deepEqual(texts(distributeCaptionWording('Pay $25', two)), ['Pay', '$25']);
+    assert.deepEqual(texts(distributeCaptionWording('Pay $25', locked)), ['Pay', '$25']);
+    assert.deepEqual(texts(distributeCaptionWording('Say “yes”', two)), ['Say', '“yes”']);
+    const repeated = [{ ...original[0], text: 'alpha OK beta' },
+      { ...original[1], text: 'OK', textLocked: true }, { ...original[2], text: 'gamma' }];
+    assert.deepEqual(texts(distributeCaptionWording('alpha OK beta OK gamma', repeated)), texts(repeated));
+    assert.throws(() => distributeCaptionWording('alpha OK revised OK gamma', repeated), /ambiguous/i);
   });
 
   test('rebuilt diagnostics identify the actual local aligner after regenerating a legacy range', () => {

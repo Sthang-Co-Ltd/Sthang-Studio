@@ -13,7 +13,7 @@ import type {
   RegenerationStrategy,
   TranscriptionContext,
 } from '@kcs/shared';
-import { reconcileCaptionWordTiming } from '@kcs/shared';
+import { buildCaptionWordTimingForExactText, preserveManualCaptionWords, reconcileCaptionWordTiming } from '@kcs/shared';
 import { config } from '../config.js';
 import { store } from './store.js';
 import { profileStore } from './profile-store.js';
@@ -24,7 +24,7 @@ import { makeAudioChunk, removeWorkingDir } from './media.js';
 import { ensureNormalizedAudio, readStageCache, stageSignature, writeStageCache } from './cache.js';
 import { segmentTimedTokens } from './segmenter.js';
 import { mergeVocabulary, normalizeTranscriptionContext, parseVocabulary } from './vocabulary.js';
-import { levenshteinSimilarity, normalizeForMatch, normalizeKhmerDisplayText } from './tokenizer.js';
+import { levenshteinSimilarity, normalizeForMatch, normalizeKhmerDisplayText, tokenizeText } from './tokenizer.js';
 import { offsetTokens, rebuildDiagnostics, replaceTimedRange, transcriptText } from './transcript.js';
 import type { TimingResult } from './timing-types.js';
 import { distributeCaptionWording, partitionCaptionRange, preserveCaptionLocks } from './caption-locks.js';
@@ -39,6 +39,12 @@ export type ProgressReporter = (stage: string, progress: number, message: string
 interface CaptionJobControl {
   checkCancelled(): void;
   beforeCommit(): Promise<void> | void;
+  contextAdmission?: ContextAdmission;
+}
+
+export interface ContextAdmission {
+  saved?: TranscriptionContext;
+  explicit: boolean;
 }
 
 type ExpectedMedia = Pick<CaptionProject['media'], 'filename' | 'size'>;
@@ -77,15 +83,26 @@ function uniqueVocabulary(...groups: Array<string[] | undefined>) {
   return out;
 }
 
-export async function resolveRequestedContext(project: CaptionProject, value: unknown): Promise<TranscriptionContext> {
+async function processingContext(project: CaptionProject, value: unknown, admission?: ContextAdmission) {
   const profile = await profileStore.get();
   const requested = normalizeTranscriptionContext(value ?? project.transcriptionContext, profile.defaultVocabulary);
-  return {
+  const request = {
     description: requested.description,
     // Keep the active request glossary targeted. Explicit project/request terms
     // win over profile defaults; stored profile vocabulary can remain larger.
     vocabulary: mergeVocabulary([...requested.vocabulary, ...profile.defaultVocabulary]),
   };
+  // Profile defaults are recognition hints. A queued request can publish only
+  // an explicitly submitted form whose saved baseline it still owns.
+  const canPublish = admission
+    ? admission.explicit && JSON.stringify(admission.saved) === JSON.stringify(project.transcriptionContext)
+    : value != null;
+  const publication = canPublish ? requested : project.transcriptionContext;
+  return { request, publication };
+}
+
+export async function resolveRequestedContext(project: CaptionProject, value: unknown): Promise<TranscriptionContext> {
+  return (await processingContext(project, value)).request;
 }
 
 function currentCacheInfo(project: CaptionProject, normalized: Awaited<ReturnType<typeof ensureNormalizedAudio>>) {
@@ -135,6 +152,11 @@ export async function commitTranscriptionResult(
   });
 }
 
+export function hasLegacyTranscript(project: CaptionProject) {
+  const transcript = project.transcript;
+  return Boolean(transcript && (!transcript.tokens?.length || !transcript.timing || transcript.timing.engine === 'google-cloud-stt-v2'));
+}
+
 export async function transcribeProject(
   projectId: string,
   contextValue: unknown,
@@ -144,13 +166,15 @@ export async function transcribeProject(
 ) {
   const project = await store.get(projectId);
   if (!project) throw new Error('Project not found');
+  // Older clients submitted a forced transcription for this same rebuild action.
+  if (force && hasLegacyTranscript(project)) return rebuildProjectTiming(projectId, project.updatedAt, progress, control);
   const expectedMedia = { filename: project.media.filename, size: project.media.size };
   const initialContext = structuredClone(project.transcriptionContext);
 
   await progress('audio', 8, 'Preparing normalized audio…');
   const normalized = await ensureNormalizedAudio(project);
-  const context = await resolveRequestedContext(project, contextValue);
-  project.transcriptionContext = context;
+  const { request: context, publication } = await processingContext(project, contextValue, control?.contextAdmission);
+  project.transcriptionContext = publication;
   project.pipelineCache = currentCacheInfo(project, normalized);
 
   await progress('transcription', 22, 'Transcribing Khmer text with Gemini…');
@@ -213,6 +237,69 @@ export async function transcribeProject(
   const saved = await commitTranscriptionResult(project, expectedMedia, initialContext, control);
   await progress('complete', 100, 'Captions are ready for review.');
   return saved;
+}
+
+/** Align the complete saved wording once, retaining each editor row and its locks. */
+export async function rebuildProjectTiming(projectId: string, expectedRevision: string, progress: ProgressReporter, control?: CaptionJobControl) {
+  const project = await store.get(projectId);
+  if (!project || project.updatedAt !== expectedRevision) throw new StaleProjectRevisionError();
+  const previousTranscript = project.transcript;
+  if (!previousTranscript || !project.captions.length) throw new Error('Save captions before rebuilding their timing.');
+  control?.checkCancelled();
+  const rows = project.captions.map(caption => tokenizeText(caption.text));
+  const text = project.captions.filter((_, index) => rows[index].length).map(caption => caption.text).join('\n');
+  if (!text) throw new Error('There are no saved words to align.');
+  await progress('audio', 8, 'Preparing normalized audio…');
+  const normalized = await ensureNormalizedAudio(project);
+  await progress('alignment', 45, 'Aligning your saved caption wording locally…');
+  control?.checkCancelled();
+  const timing = await alignTimingLocally(normalized.outputPath, normalized.dir, text, project.id);
+  control?.checkCancelled();
+  const { tokens, diagnostics } = alignGeminiToTiming(text, timing, normalized.durationMs, parseVocabulary(project.transcriptionContext?.vocabulary));
+  let offset = 0;
+  const captions = project.captions.map((caption, index) => {
+    const row = rows[index];
+    const measured = tokens.slice(offset, offset + row.length);
+    offset += row.length;
+    for (const [i, token] of row.entries()) {
+      // Whole-transcript tokenization can attach punctuation across a cue
+      // boundary. Only map the same lexical word back onto its saved row.
+      if (!measured[i] || (token.text !== measured[i].text && normalizeForMatch(token.text) !== normalizeForMatch(measured[i].text))) {
+        throw new Error('Local timing could not match the saved caption boundaries. Your captions were kept.');
+      }
+      measured[i].text = token.text;
+    }
+    if (!measured.length || caption.timingLocked) return caption;
+    const startMs = measured[0].startMs, endMs = measured.at(-1)!.endMs;
+    if (endMs <= startMs) throw new Error('Local timing could not measure a saved caption. Your captions were kept.');
+    const estimated = measured.some(token => token.timingSource === 'interpolated');
+    const split = measured.some(token => token.timingSource === 'stt-split');
+    const next: CaptionSegment = { ...caption, startMs, endMs, confidence: undefined,
+      approved: startMs === caption.startMs && endMs === caption.endMs && caption.approved,
+      timingSource: estimated ? 'interpolated' : split ? 'stt-split' : 'stt',
+      timingQuality: estimated || measured.some(token => (token.alignmentScore ?? 1) < 0.48) ? 'low'
+        : split || measured.some(token => (token.alignmentScore ?? 1) < 0.7 || (token.confidence ?? 1) < 0.6) ? 'medium' : 'high' };
+    const track = buildCaptionWordTimingForExactText(next, measured);
+    next.wordTiming = track && preserveManualCaptionWords(caption, track);
+    if (!next.wordTiming && caption.wordTiming?.words?.some(word => word.source === 'manual')) {
+      throw new Error('Local timing could not preserve manually timed words. Your captions were kept.');
+    }
+    return next;
+  });
+  if (offset !== tokens.length) throw new Error('Local timing could not match every saved word. Your captions were kept.');
+  const fullText = captions.map(caption => caption.text).join('\n');
+  const transcript = { language: previousTranscript.language, textModel: 'Saved caption wording',
+    fullText, tokens, segments: segmentTimedTokens(tokens, { mode: 'single-line' }), timing: diagnostics };
+  const compact = (value: string) => value.normalize('NFC').replace(/\s/gu, '');
+  return store.withProjectWrite(projectId, async (current, persist) => {
+    if (!current || !matchesMedia(current, project.media) || current.updatedAt !== expectedRevision) throw new StaleProjectRevisionError();
+    control?.checkCancelled();
+    await historyStore.checkpoint(current, 'Before rebuilding local timing', 'timing-fix');
+    await control?.beforeCommit();
+    return persist({ ...current, captions, transcript, pipelineCache: currentCacheInfo(current, normalized),
+      transcriptNeedsSync: compact(fullText) !== compact(transcriptText(tokens)),
+      engineVersion: '0.7.10', updatedAt: new Date().toISOString() });
+  });
 }
 
 function center(caption: CaptionSegment) {
@@ -302,7 +389,7 @@ interface GeminiCandidateDraft {
 
 interface ProposalBuildOptions {
   strategy: RegenerationStrategy;
-  parent?: StoredRegenerationProposal;
+  parent?: StoredRegenerationProposal & { requestContext?: TranscriptionContext };
   accuracyHint?: string;
   editedText?: string;
   useProposalAsBaseline?: boolean;
@@ -486,7 +573,7 @@ async function buildRangeRegenerationProposal(
     const chunkPath = path.join(workDir, 'selected-range.wav');
     await makeAudioChunk(normalized.outputPath, chunkPath, chunkStart, chunkDuration);
 
-    const context = await resolveRequestedContext(project, contextValue ?? options.parent?.context);
+    const { request: context, publication } = await processingContext(project, contextValue, control?.contextAdmission);
     const parentText = options.parent ? captionsText(options.parent.summary.proposedCaptions) : '';
     const acceptedBaselineText = options.useProposalAsBaseline
       ? normalizeKhmerDisplayText(options.editedText?.trim() || parentText).trim()
@@ -617,7 +704,10 @@ async function buildRangeRegenerationProposal(
       vocabularyTerms,
       tokens: replaced.tokens,
       segments: segmentTimedTokens(replaced.tokens, { mode: 'single-line', protectedPhrases: vocabularyTerms }),
-      timing: rebuildDiagnostics(replaced.tokens, project.transcript.timing, normalized.durationMs, selected.aligned.diagnostics),
+      // Timing diagnostics describe the complete transcript, not the selected
+      // excerpt. Partial replacement must not enable the full local workflow.
+      timing: rebuildDiagnostics(replaced.tokens, project.transcript.timing, normalized.durationMs,
+        startMs === 0 && endMs === normalized.durationMs ? selected.aligned.diagnostics : undefined),
     };
     const { changes, unchangedCount } = buildDiff(originalRange, proposedRange);
     const now = new Date();
@@ -657,7 +747,8 @@ async function buildRangeRegenerationProposal(
       proposedTokens: replaced.tokens,
       proposedTranscript,
       proposedTiming: proposedTranscript.timing!,
-      context,
+      requestContext: context,
+      context: options.parent ? options.parent.context : publication,
     };
     await control?.beforeCommit();
     await proposalStore.save(stored);
@@ -698,14 +789,14 @@ export async function refineRegenerationProposal(
 ) {
   const project = await store.get(projectId);
   if (!project) throw new Error('Project not found');
-  const parent = await proposalStore.get(proposalId);
+  const parent: ProposalBuildOptions['parent'] | null = await proposalStore.get(proposalId);
   if (!parent || parent.summary.projectId !== project.id) throw new Error('The proposal expired or could not be found. Generate a fresh preview.');
   if (!['alternative', 'deep-verify', 'manual-realign'].includes(input.strategy)) throw new Error('Unsupported refinement strategy.');
   return buildRangeRegenerationProposal(
     project,
     parent.summary.startMs,
     parent.summary.endMs,
-    parent.context,
+    parent.requestContext ?? parent.context,
     {
       strategy: input.strategy,
       parent,

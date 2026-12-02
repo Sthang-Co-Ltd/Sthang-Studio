@@ -15,7 +15,8 @@ import { config } from '../config.js';
 import { jobAdmission, JobAdmissionError } from './job-admission.js';
 import { store } from './store.js';
 import { analyticsBuckets, captureAnalytics } from './analytics.js';
-import { createRangeRegenerationProposal, refineRegenerationProposal, transcribeProject } from './project-processing.js';
+import { createRangeRegenerationProposal, hasLegacyTranscript, rebuildProjectTiming, refineRegenerationProposal,
+  StaleProjectRevisionError, transcribeProject, type ContextAdmission } from './project-processing.js';
 import { withProcessingRun } from './run-context.js';
 import { removeRunCheckpoints } from './run-checkpoints.js';
 import { renderCaptionedVideo } from './video-export.js';
@@ -31,6 +32,8 @@ interface JobPayload {
   sourceMediaFilename?: string;
   sourceMediaSize?: number;
   transcriptionContext?: TranscriptionContext;
+  contextAdmission?: ContextAdmission;
+  rebuildTimingRevision?: string;
   force?: boolean;
   startMs?: number;
   endMs?: number;
@@ -133,17 +136,29 @@ function active(job: StoredJob) {
   return job.status === 'queued' || job.status === 'running';
 }
 
-function pruneHistory(rows: StoredJob[]) {
-  if (rows.length <= 80) return rows;
-  const protectedRow = (job: StoredJob) => active(job) || job.stage === 'checking-export-completion';
-  let terminalSlots = Math.max(0, 80 - rows.filter(protectedRow).length);
-  return rows.filter((job) => protectedRow(job) || terminalSlots-- > 0);
+const terminalHistoryLimit = 80;
+
+function protectedHistoryRow(job: StoredJob) {
+  return active(job) || job.stage === 'checking-export-completion';
+}
+
+function pruneHistory(rows: StoredJob[], justUpdated?: StoredJob) {
+  if (rows.length <= terminalHistoryLimit) return rows;
+  const terminal = rows.filter((job) => !protectedHistoryRow(job));
+  if (terminal.length <= terminalHistoryLimit) return rows;
+  // Keep terminal results independently of queued/running work. Rank by last
+  // update, with the just-published row winning even when clocks tie.
+  terminal.sort((a, b) => a === b ? 0 : a === justUpdated ? -1 : b === justUpdated ? 1
+    : b.updatedAt.localeCompare(a.updatedAt));
+  const keep = new Set(terminal.slice(0, terminalHistoryLimit));
+  // Preserve the original admission order used by the FIFO lane.
+  return rows.filter((job) => protectedHistoryRow(job) || keep.has(job));
 }
 
 function sameOperation(type: ProcessingJobType, left: JobPayload, right: JobPayload) {
   const basis = (payload: JobPayload) => [
     payload.sourceMediaFilename, payload.sourceMediaSize, payload.generationModel ?? 'automatic', payload.geminiModels,
-    payload.force ?? false, payload.transcriptionContext, payload.startMs, payload.endMs,
+    payload.force ?? false, payload.transcriptionContext, payload.rebuildTimingRevision, payload.startMs, payload.endMs,
     payload.proposalId, payload.strategy, payload.accuracyHint, payload.editedText, payload.useProposalAsBaseline ?? false,
     ...(type === 'export-video' ? [payload.exportSettings, payload.exportAppearance, payload.exportCaptions,
       payload.exportMediaFilename, payload.exportMediaSize] : []),
@@ -340,7 +355,7 @@ async function patchNow(id: string, value: Partial<StoredJob>, progressOnly = fa
   const index = jobs.findIndex((job) => job.id === id);
   if (index < 0 || expectedStatuses && !expectedStatuses.includes(jobs[index].status)) return null;
   const updated = { ...jobs[index], ...value, updatedAt: new Date().toISOString() };
-  jobs = pruneHistory(jobs.map((job, position) => position === index ? updated : job));
+  jobs = pruneHistory(jobs.map((job, position) => position === index ? updated : job), updated);
   if (publishBeforePersist) {
     publishedJobs = jobs;
     notifySubscribers();
@@ -497,16 +512,20 @@ async function executeJobOperation(job: StoredJob) {
   };
   const control = {
     checkCancelled,
+    // Older payloads retain their input for Resume. Without an admission
+    // baseline a saved glossary cannot safely be replaced by that input.
+    contextAdmission: job.payload.contextAdmission ?? { explicit: false },
     beforeCommit: () => serializeMutation(async () => {
       checkCancelled();
       committingCaptionJobs.add(job.id);
     }),
   };
   if (job.type === 'transcribe') {
-    const result = await transcribeProject(job.projectId, job.payload.transcriptionContext, job.payload.force,
-      progress, control);
+    const result = job.payload.rebuildTimingRevision
+      ? await rebuildProjectTiming(job.projectId, job.payload.rebuildTimingRevision, progress, control)
+      : await transcribeProject(job.projectId, job.payload.transcriptionContext, job.payload.force, progress, control);
     await completeJob(job, {
-      message: 'Full transcription and local timing completed.',
+      message: job.payload.rebuildTimingRevision ? 'Saved captions aligned locally.' : 'Full transcription and local timing completed.',
       resultProjectId: result.id,
     }, result.captions.length);
     return;
@@ -581,7 +600,7 @@ async function execute(job: StoredJob) {
   try {
     // Older jobs predate per-project selection. Snapshot Automatic once on their
     // first execution/resume, then retain it just like newly admitted jobs.
-    if (job.type !== 'export-video' && !job.payload.geminiModels) {
+    if (job.type !== 'export-video' && !job.payload.rebuildTimingRevision && !job.payload.geminiModels) {
       const { model, fallbackModel } = await resolveGenerationSettings('automatic');
       job = { ...job, payload: { ...job.payload, geminiModels: { model, fallbackModel } } };
       await patch(job.id, { payload: job.payload });
@@ -601,7 +620,7 @@ async function execute(job: StoredJob) {
         : job.type === 'export-video' ? 'Video export failed. The source project and captions are unchanged.' : 'Processing failed. Saved checkpoints remain available for retry.',
       error: cancelled ? undefined : error instanceof Error ? error.message : 'Processing failed',
       completedAt: new Date().toISOString(),
-      canResume: !cancelled && !(error instanceof StaleJobMediaError),
+      canResume: !cancelled && !(error instanceof StaleJobMediaError || error instanceof StaleProjectRevisionError),
       performance: finalPerformance,
     });
     if (!cancelled && job.type !== 'export-video') {
@@ -645,11 +664,16 @@ async function createWithDisposition(type: ProcessingJobType, projectId: string,
     const project = await store.get(projectId);
     if (!project) throw new Error('Project not found');
     if (payload.generationModel !== undefined && !isCaptionGenerationModel(payload.generationModel)) throw new Error('Unsupported caption model choice.');
-    const settings = type === 'export-video' ? undefined : await resolveGenerationSettings(payload.generationModel ?? project.generationModel);
+    const rebuildTimingRevision = payload.rebuildTimingRevision
+      ?? (type === 'transcribe' && payload.force && hasLegacyTranscript(project) ? project.updatedAt : undefined);
+    if (rebuildTimingRevision !== undefined && rebuildTimingRevision !== project.updatedAt) throw new StaleProjectRevisionError();
+    const settings = type === 'export-video' || rebuildTimingRevision ? undefined : await resolveGenerationSettings(payload.generationModel ?? project.generationModel);
     const operation: JobPayload = {
-      ...payload,
-      ...(type === 'transcribe' || type === 'regenerate-range'
-        ? { transcriptionContext: payload.transcriptionContext ?? project.transcriptionContext } : {}),
+      ...(rebuildTimingRevision ? { rebuildTimingRevision } : payload),
+      ...(!rebuildTimingRevision && (type === 'transcribe' || type === 'regenerate-range') ? {
+        transcriptionContext: payload.transcriptionContext ?? project.transcriptionContext ?? { description: '', vocabulary: [] },
+        contextAdmission: { saved: project.transcriptionContext, explicit: payload.transcriptionContext != null },
+      } : {}),
       ...(settings ? {
         generationModel: payload.generationModel ?? project.generationModel ?? 'automatic',
         geminiModels: { model: settings.model, fallbackModel: settings.fallbackModel },
@@ -772,6 +796,9 @@ export const jobStore = {
         throw new Error('Another job of this kind is already active for this project. Finish or cancel it before resuming this saved job.');
       }
       await assertJobMediaCurrent(job.projectId, job.payload);
+      if (job.payload.rebuildTimingRevision && (await store.get(job.projectId))?.updatedAt !== job.payload.rebuildTimingRevision) {
+        throw new StaleProjectRevisionError();
+      }
       if (job.type === 'export-video' && (!job.payload.exportCaptions || !job.payload.exportSettings || !job.payload.exportAppearance)) {
         throw new Error('This older export job no longer has a complete render snapshot. Start a new export.');
       }
@@ -817,7 +844,6 @@ export const jobStore = {
           ? 'Cancellation requested. Stopping the local video encoder…' : 'Cancellation requested. The current external stage may finish first.' }, false, undefined, true);
       }
     }, true, false);
-    // An oversubscribed history can prune the newly terminal row at this same write.
     return cancelled ? publicJob(cancelled) : (await this.get(id))!;
   },
 };

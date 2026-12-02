@@ -106,6 +106,50 @@ test('normalization and playback both use the default audio when the first track
   for (const file of [normalized.outputPath, playback]) assert.ok(peak(file, '0:a:0') > 1000);
 });
 
+test('a transient probe failure leaves the legacy audio cache unverified and the next request rebuilds it', async (t) => {
+  const project = await fixture('legacy-two-tracks', [...blackVideo,
+    '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono:d=3',
+    '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=16000:duration=3',
+    '-map', '0:v', '-map', '1:a', '-map', '2:a', ...h264, '-c:a', 'aac',
+    '-disposition:a:0', '0', '-disposition:a:1', 'default']);
+  const current = await ensureNormalizedAudio(project);
+  assert.equal(current.audioOrdinal, 1);
+  const defaultWav = await fs.readFile(current.outputPath);
+  ffmpeg(['-i', sourceFile(project), '-map', '0:a:0', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le',
+    '-af', 'aresample=async=1:first_pts=0', current.outputPath]);
+  const legacyWav = await fs.readFile(current.outputPath);
+  assert.notDeepEqual(legacyWav, defaultWav);
+  const metaPath = path.join(current.dir, 'audio-meta.json');
+  const metadata = JSON.parse(await fs.readFile(metaPath, 'utf8'));
+  delete metadata.audioOrdinal;
+  const legacyMeta = JSON.stringify(metadata);
+  await fs.writeFile(metaPath, legacyMeta, 'utf8');
+
+  const spawn = childProcess.spawn;
+  let failedProbes = 0;
+  const stub = t.mock.method(childProcess, 'spawn', (exe: string, args: string[], options: childProcess.SpawnOptions) => {
+    if (exe === config.ffprobePath && args.includes('stream=codec_type:stream_disposition=default')) {
+      failedProbes++;
+      return spawn(process.execPath, ['-e', 'process.exit(1)'], options);
+    }
+    return spawn(exe, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(ensureNormalizedAudio(project), /could not verify the default audio track/);
+    assert.equal(failedProbes, 1);
+    assert.equal(await fs.readFile(metaPath, 'utf8'), legacyMeta);
+    assert.deepEqual(await fs.readFile(current.outputPath), legacyWav);
+  } finally { stub.mock.restore(); syncBuiltinESMExports(); }
+
+  const rebuilt = await ensureNormalizedAudio(project);
+  assert.equal(rebuilt.cacheHit, false);
+  assert.equal(rebuilt.audioOrdinal, 1);
+  assert.deepEqual(await fs.readFile(rebuilt.outputPath), defaultWav);
+  assert.equal(JSON.parse(await fs.readFile(metaPath, 'utf8')).audioOrdinal, 1);
+  assert.equal((await ensureNormalizedAudio(project)).cacheHit, true);
+});
+
 function frameTimes(file: string): number[] {
   const raw = execFileSync(config.ffprobePath, ['-v', 'error', '-select_streams', 'v:0',
     '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'json', file], { encoding: 'utf8', windowsHide: true });
