@@ -136,6 +136,7 @@ async function queueScenario(scenario: string) {
         transcriptionContext: empty, contextAdmission: { saved, explicit: true } } }]));
   }
   const { jobStore } = await import('../apps/server/src/services/job-store.js');
+  await jobStore.start();
   const { historyStore } = await import('../apps/server/src/services/history-store.js');
   const { setTimeout: delay } = await import('node:timers/promises');
   async function terminal(id: string) {
