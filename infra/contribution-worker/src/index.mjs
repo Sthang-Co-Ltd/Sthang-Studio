@@ -1,13 +1,16 @@
+import { deleteTerminalAudio } from './retention.mjs';
+
 const WORKER_VERSION = '1';
 const MAX_REQUEST_BYTES = 1_650_000;
 const MAX_AUDIO_BYTES = 1_200_000;
 const MAX_TEXT = 1000;
 const ID_RE = /^[A-Za-z0-9_-]{8,80}$/;
 const CANDIDATE_RE = /^[a-f0-9]{32}$/;
-const FORBIDDEN_PAYLOAD_FIELDS = [
-  'projectId', 'projectTitle', 'filename', 'originalName', 'filePath', 'path',
-  'context', 'transcriptionContext', 'apiKey', 'geminiApiKey', 'posthogId',
-];
+const SUBMISSION_FIELDS = new Set([
+  'schemaVersion', 'contributorId', 'candidateId', 'captionStartMs', 'captionEndMs',
+  'clipStartMs', 'clipEndMs', 'originalText', 'correctedText', 'sourceTimingSource',
+  'sourceTextModel', 'sourceEngineVersion', 'appVersion', 'audioBase64', 'audioSha256', 'audioDurationMs',
+]);
 
 function json(value, status = 200) {
   return new Response(JSON.stringify(value), {
@@ -37,11 +40,37 @@ function base64Bytes(value) {
   return bytes;
 }
 
-function isWave(bytes) {
-  if (bytes.length < 44) return false;
-  const ascii = (start, end) => String.fromCharCode(...bytes.slice(start, end));
-  const riff = ascii(0, 4);
-  return ['RIFF', 'RF64'].includes(riff) && ascii(8, 12) === 'WAVE';
+function pcmDurationMs(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (offset) => String.fromCharCode(...bytes.subarray(offset, offset + 4));
+  if (bytes.length < 44 || bytes.length > MAX_AUDIO_BYTES || tag(0) !== 'RIFF' || tag(8) !== 'WAVE'
+      || view.getUint32(4, true) !== bytes.length - 8) throw new Error('audio must be a bounded WAV');
+
+  let hasFormat = false;
+  let dataSize;
+  for (let offset = 12; offset < bytes.length;) {
+    const start = offset + 8;
+    if (start > bytes.length) throw new Error('invalid WAV chunk header');
+    const size = view.getUint32(offset + 4, true);
+    const next = start + size + (size % 2);
+    if (next > bytes.length) throw new Error('invalid WAV chunk length');
+    if (tag(offset) === 'fmt ') {
+      if (hasFormat || !(size === 16 || (size === 18 && view.getUint16(start + 16, true) === 0))
+          || view.getUint16(start, true) !== 1 || view.getUint16(start + 2, true) !== 1
+          || view.getUint32(start + 4, true) !== 16000 || view.getUint32(start + 8, true) !== 32000
+          || view.getUint16(start + 12, true) !== 2 || view.getUint16(start + 14, true) !== 16) {
+        throw new Error('audio must be mono 16 kHz 16-bit PCM WAV');
+      }
+      hasFormat = true;
+    } else if (tag(offset) === 'data') {
+      if (!hasFormat || dataSize !== undefined || size % 2) throw new Error('invalid PCM data chunk');
+      dataSize = size;
+    }
+    offset = next;
+  }
+  // Each millisecond is 16 two-byte frames. Enforce the limit before rounding.
+  if (!(dataSize >= 250 * 32 && dataSize <= 16000 * 32)) throw new Error('audio duration out of range');
+  return Math.round(dataSize / 32);
 }
 
 function compact(value) {
@@ -54,9 +83,7 @@ function hasKhmer(value) {
 
 export async function validateSubmission(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('body must be an object');
-  for (const key of FORBIDDEN_PAYLOAD_FIELDS) {
-    if (Object.prototype.hasOwnProperty.call(raw, key)) throw new Error(`forbidden contribution field: ${key}`);
-  }
+  if (Object.keys(raw).some((key) => !SUBMISSION_FIELDS.has(key))) throw new Error('forbidden contribution field');
   if (raw.schemaVersion !== 1) throw new Error('unsupported schemaVersion');
   const contributorId = String(raw.contributorId || '');
   const candidateId = String(raw.candidateId || '');
@@ -86,11 +113,10 @@ export async function validateSubmission(raw) {
   if (!appVersion) throw new Error('appVersion is required');
 
   const audio = base64Bytes(raw.audioBase64);
-  if (audio.length > MAX_AUDIO_BYTES || !isWave(audio)) throw new Error('audio must be a bounded WAV');
+  const audioDurationMs = pcmDurationMs(audio);
+  if (raw.audioDurationMs !== audioDurationMs) throw new Error('declared audio duration does not match PCM data');
   const audioSha256 = String(raw.audioSha256 || '').toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(audioSha256) || await sha256(audio) !== audioSha256) throw new Error('audio hash mismatch');
-  const audioDurationMs = Math.round(Number(raw.audioDurationMs));
-  if (!Number.isFinite(audioDurationMs) || audioDurationMs < 250 || audioDurationMs > 16_000) throw new Error('audio duration out of range');
 
   return {
     contributorId,
@@ -134,16 +160,74 @@ async function requireContributor(env, request, contributorId) {
 }
 
 async function claimContributor(env, contributorId, tokenHash, now) {
-  await env.DB.prepare(
-    `INSERT OR IGNORE INTO contributors (id, token_hash, created_at, last_seen_at, withdrawn_at)
-     VALUES (?, ?, ?, ?, NULL)`,
+  const result = await env.DB.prepare(
+    `INSERT INTO contributors (id, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded.last_seen_at
+     WHERE contributors.token_hash = excluded.token_hash AND contributors.withdrawn_at IS NULL`,
   ).bind(contributorId, tokenHash, now, now).run();
-  const row = await env.DB.prepare('SELECT token_hash FROM contributors WHERE id = ?').bind(contributorId).first();
-  if (!row || row.token_hash !== tokenHash) return false;
-  await env.DB.prepare(
-    'UPDATE contributors SET last_seen_at = ?, withdrawn_at = NULL WHERE id = ? AND token_hash = ?',
-  ).bind(now, contributorId, tokenHash).run();
-  return true;
+  return result.meta.changes === 1;
+}
+
+function readSample(env, candidateId) {
+  return env.DB.prepare(
+    'SELECT contributor_id, receipt_id, status, rejection_reason, audio_sha256 FROM samples WHERE candidate_id = ?',
+  ).bind(candidateId).first();
+}
+
+function uploadPending(row) {
+  return row.status === 'submitted' && row.rejection_reason === 'upload-pending';
+}
+
+function receipt(row, httpStatus = 200) {
+  if (row.status === 'withdrawn') return json({ error: 'Contributor is withdrawn' }, 403);
+  return json({ receiptId: row.receipt_id, status: row.status }, httpStatus);
+}
+
+async function finishUpload(env, sample, reservation, objectKey) {
+  // Capture the R2 reservation *before* rechecking D1. Each creation needs
+  // distinct bytes: R2 ETags depend on content, so a delayed duplicate that
+  // recreates a removed marker must never revive a previous writer's ETag.
+  const marker = await env.CORPUS.put(objectKey, crypto.randomUUID(), {
+    onlyIf: { etagDoesNotMatch: '*' },
+    customMetadata: { uploadReservation: reservation.receipt_id },
+  });
+  const existing = marker || await env.CORPUS.head(objectKey);
+  const row = await readSample(env, sample.candidateId);
+  if (!uploadPending(row)) {
+    if (marker && ['withdrawn', 'rejected'].includes(row.status)) {
+      await deleteTerminalAudio(env, [{ candidate_id: sample.candidateId, object_key: objectKey }]);
+    }
+    return receipt(row);
+  }
+
+  const isMarker = existing?.customMetadata?.uploadReservation === reservation.receipt_id;
+  const stored = isMarker && await env.CORPUS.put(objectKey, sample.audio, {
+    onlyIf: { etagMatches: existing.etag },
+    httpMetadata: { contentType: 'audio/wav' },
+    customMetadata: {
+      receiptId: reservation.receipt_id, candidateId: sample.candidateId,
+      audioSha256: sample.audioSha256, appVersion: sample.appVersion,
+    },
+  });
+  if (!stored) {
+    // Another attempt may have written this reservation's audio before its D1 commit.
+    const audio = existing && !isMarker ? existing : await env.CORPUS.head(objectKey);
+    if (audio?.size !== sample.audio.byteLength || audio.customMetadata?.receiptId !== reservation.receipt_id
+        || audio.customMetadata?.audioSha256 !== sample.audioSha256) {
+      const current = await readSample(env, sample.candidateId);
+      if (['withdrawn', 'rejected'].includes(current.status)) {
+        await deleteTerminalAudio(env, [{ candidate_id: sample.candidateId, object_key: objectKey }]);
+        return receipt(current);
+      }
+      return json({ error: 'Upload did not complete' }, 409);
+    }
+  }
+  const committed = await env.DB.prepare(
+    `UPDATE samples SET rejection_reason = NULL WHERE candidate_id = ? AND receipt_id = ?
+     AND status = 'submitted' AND rejection_reason = 'upload-pending'`,
+  ).bind(sample.candidateId, reservation.receipt_id).run();
+  if (committed.meta.changes) return receipt(reservation, 201);
+  return receipt(await readSample(env, sample.candidateId));
 }
 
 async function acceptContribution(request, env) {
@@ -161,58 +245,35 @@ async function acceptContribution(request, env) {
     return json({ error: 'Contributor authorization failed' }, 403);
   }
 
-  const existingSample = await env.DB.prepare(
-    'SELECT contributor_id, receipt_id, status FROM samples WHERE candidate_id = ?',
-  ).bind(sample.candidateId).first();
-  if (existingSample) {
-    if (existingSample.contributor_id !== sample.contributorId) return json({ error: 'Candidate id is already registered' }, 409);
-    return json({ receiptId: existingSample.receipt_id, status: existingSample.status });
-  }
-
   const since = new Date(Date.now() - 86_400_000).toISOString();
-  const recent = await env.DB.prepare(
-    'SELECT COUNT(*) AS count FROM samples WHERE contributor_id = ? AND created_at >= ?',
-  ).bind(sample.contributorId, since).first();
-  if (Number(recent?.count || 0) >= 500) return json({ error: 'Daily contribution limit reached' }, 429);
-
   const receiptId = crypto.randomUUID();
   const objectKey = `contributors/${sample.contributorId}/${sample.candidateId}.wav`;
-  await env.CORPUS.put(objectKey, sample.audio, {
-    httpMetadata: { contentType: 'audio/wav' },
-    customMetadata: {
-      receiptId,
-      candidateId: sample.candidateId,
-      audioSha256: sample.audioSha256,
-      appVersion: sample.appVersion,
-    },
-  });
-
-  try {
-    await env.DB.prepare(
-      `INSERT INTO samples (
+  await env.DB.prepare(
+    `INSERT INTO samples (
         candidate_id, contributor_id, receipt_id, status, original_text, corrected_text,
         caption_start_ms, caption_end_ms, clip_start_ms, clip_end_ms,
         source_timing_source, source_text_model, source_engine_version, app_version,
-        audio_sha256, audio_duration_ms, object_key, created_at, updated_at
-      ) VALUES (?, ?, ?, 'submitted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(
-      sample.candidateId, sample.contributorId, receiptId, sample.originalText, sample.correctedText,
-      sample.captionStartMs, sample.captionEndMs, sample.clipStartMs, sample.clipEndMs,
-      sample.sourceTimingSource, sample.sourceTextModel, sample.sourceEngineVersion, sample.appVersion,
-      sample.audioSha256, sample.audioDurationMs, objectKey, now, now,
-    ).run();
-  } catch (error) {
-    await env.CORPUS.delete(objectKey).catch(() => {});
-    const existing = await env.DB.prepare(
-      'SELECT contributor_id, receipt_id, status FROM samples WHERE candidate_id = ?',
-    ).bind(sample.candidateId).first();
-    if (existing?.contributor_id === sample.contributorId) {
-      return json({ receiptId: existing.receipt_id, status: existing.status });
-    }
-    throw error;
+        audio_sha256, audio_duration_ms, object_key, created_at, updated_at, rejection_reason
+      ) SELECT ?, id, ?, 'submitted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'upload-pending'
+        FROM contributors WHERE id = ? AND token_hash = ? AND withdrawn_at IS NULL
+        AND (SELECT COUNT(*) FROM samples WHERE contributor_id = contributors.id AND created_at >= ?) < 500
+        ON CONFLICT(candidate_id) DO NOTHING`,
+  ).bind(
+    sample.candidateId, receiptId, sample.originalText, sample.correctedText,
+    sample.captionStartMs, sample.captionEndMs, sample.clipStartMs, sample.clipEndMs,
+    sample.sourceTimingSource, sample.sourceTextModel, sample.sourceEngineVersion, sample.appVersion,
+    sample.audioSha256, sample.audioDurationMs, objectKey, now, now, sample.contributorId, tokenHash, since,
+  ).run();
+  const row = await readSample(env, sample.candidateId);
+  if (!row) {
+    const contributor = await env.DB.prepare('SELECT withdrawn_at FROM contributors WHERE id = ?').bind(sample.contributorId).first();
+    if (contributor.withdrawn_at) return json({ error: 'Contributor is withdrawn' }, 403);
+    return json({ error: 'Daily contribution limit reached' }, 429);
   }
-
-  return json({ receiptId, status: 'submitted' }, 201);
+  if (row.contributor_id !== sample.contributorId) return json({ error: 'Candidate id is already registered' }, 409);
+  if (!uploadPending(row)) return receipt(row);
+  if (row.audio_sha256 !== sample.audioSha256) return json({ error: 'Different audio is already reserved' }, 409);
+  return finishUpload(env, sample, row, objectKey);
 }
 
 async function contributionStatus(request, env, contributorId) {
@@ -220,7 +281,8 @@ async function contributionStatus(request, env, contributorId) {
   if (auth.error) return auth.error;
   const rows = await env.DB.prepare(
     `SELECT candidate_id, receipt_id, status, verified_at, rejected_at, rejection_reason, audio_duration_ms
-     FROM samples WHERE contributor_id = ? ORDER BY created_at DESC LIMIT 5000`,
+     FROM samples WHERE contributor_id = ? AND NOT (status = 'submitted' AND rejection_reason IS 'upload-pending')
+     ORDER BY created_at DESC LIMIT 5000`,
   ).bind(contributorId).all();
   return json({
     samples: (rows.results || []).map((row) => ({
@@ -254,14 +316,22 @@ async function deleteContributorObjects(env, contributorId) {
 async function withdrawContributor(request, env, contributorId) {
   const auth = await requireContributor(env, request, contributorId);
   if (auth.error) return auth.error;
-  const removed = await deleteContributorObjects(env, contributorId);
   const now = new Date().toISOString();
   await env.DB.batch([
+    env.DB.prepare('UPDATE contributors SET withdrawn_at = COALESCE(withdrawn_at, ?), last_seen_at = ? WHERE id = ?').bind(now, now, contributorId),
     env.DB.prepare(
       "UPDATE samples SET status = 'withdrawn', updated_at = ?, original_text = '', corrected_text = '', rejection_reason = NULL WHERE contributor_id = ?",
     ).bind(now, contributorId),
-    env.DB.prepare('UPDATE contributors SET withdrawn_at = ?, last_seen_at = ? WHERE id = ?').bind(now, now, contributorId),
   ]);
+  let removed;
+  try {
+    removed = await deleteContributorObjects(env, contributorId);
+  } catch {
+    return json({ error: 'Withdrawal recorded. Audio cleanup is pending.' }, 503);
+  }
+  await env.DB.prepare(
+    "UPDATE samples SET object_key = 'deleted/' || candidate_id WHERE contributor_id = ? AND status = 'withdrawn' AND object_key NOT LIKE 'deleted/%'",
+  ).bind(contributorId).run();
   return json({ withdrawn: true, removed });
 }
 
@@ -273,7 +343,7 @@ async function adminStatus(request, env, candidateId) {
   try { body = await readBoundedJson(request); } catch { return json({ error: 'Invalid status request' }, 400); }
   const status = String(body.status || '');
   if (!['verified', 'rejected'].includes(status)) return json({ error: 'Status must be verified or rejected' }, 400);
-  const sample = await env.DB.prepare('SELECT object_key FROM samples WHERE candidate_id = ?').bind(candidateId).first();
+  const sample = await env.DB.prepare('SELECT candidate_id, object_key FROM samples WHERE candidate_id = ?').bind(candidateId).first();
   if (!sample) return json({ error: 'Sample not found' }, 404);
   const reason = status === 'rejected' ? compact(body.reason).slice(0, 160) : '';
   const now = new Date().toISOString();
@@ -281,13 +351,20 @@ async function adminStatus(request, env, candidateId) {
     `UPDATE samples SET status = ?, updated_at = ?, verified_at = ?, rejected_at = ?, rejection_reason = ?,
        original_text = CASE WHEN ? = 'rejected' THEN '' ELSE original_text END,
        corrected_text = CASE WHEN ? = 'rejected' THEN '' ELSE corrected_text END
-     WHERE candidate_id = ? AND status != 'withdrawn'`,
+     WHERE candidate_id = ? AND ((status = 'submitted' AND rejection_reason IS NULL) OR status = 'verified'
+       OR (status = 'rejected' AND ? = 'rejected'))`,
   ).bind(
     status, now, status === 'verified' ? now : null, status === 'rejected' ? now : null, reason || null,
-    status, status, candidateId,
+    status, status, candidateId, status,
   ).run();
-  if (!result.meta?.changes) return json({ error: 'Sample is already withdrawn' }, 409);
-  if (status === 'rejected' && sample.object_key) await env.CORPUS.delete(sample.object_key).catch(() => {});
+  if (!result.meta.changes) return json({ error: 'Sample cannot transition to this status' }, 409);
+  if (status === 'rejected' && !sample.object_key.startsWith('deleted/')) {
+    try {
+      await deleteTerminalAudio(env, [sample]);
+    } catch {
+      return json({ error: 'Rejection recorded. Audio cleanup is pending.' }, 503);
+    }
+  }
   return json({ candidateId, status });
 }
 

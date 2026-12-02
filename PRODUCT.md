@@ -11,9 +11,9 @@ The published release state is governed separately by release evidence. A featur
 being present on `main` is not proof that it is available in the current public
 download.
 
-Current source includes a staged Khmer interface option on Home and in Settings →
-Profile. This first stage remembers the choice, applies Khmer interface
-typography, and uses English copy until Khmer translations are added.
+Current source includes English and Khmer UI catalogs. Creators can choose the
+interface language on Home or in Settings → Profile. Studio remembers the
+choice and applies Khmer interface typography when Khmer is selected.
 
 ## Primary users
 
@@ -245,15 +245,18 @@ supported words light individually, measured groups share one highlight interval
 and unsupported words keep the normal color. Word-by-word files require separate
 usable intervals. Ordinary SRT uses caption text and cue timing.
 
-Studio prepares project audio locally, checks eligible captions, and publishes
-the results in one guarded write after normal saves settle. Apply arms the
+Studio prepares project audio locally and checks eligible captions after normal
+saves settle. Ordinary Apply saves the results in one guarded write. When more
+than 5,000 captions need checking or the prepared timings exceed the candidate
+store’s byte budget, Apply can save the results in several guarded chunks.
+History provides recovery for a multi-chunk Apply. Apply arms the
 project to recheck affected captions and neighbors after later saved wording
 or cue changes. Armed projects can resume on reopen. Presets affect appearance.
 **Review remaining** prioritizes uncertain and plain captions and opens Fine
 Timing. **Sync words** uses the armed project’s guarded check for one caption.
 
 **Cancel** keeps the saved paint and ends follow. Turning the effect off also
-disables paint. **Undo** restores the exact prior tracks for the accepted Apply
+disables paint. For a single-write Apply, one click on **Undo** restores the exact prior tracks
 when the targets still match and stops follow. History is the recovery path when
 later timing or wording edits prevent the guarded inverse. The Word highlighting
 summary retains focus when its explicit controls disappear.

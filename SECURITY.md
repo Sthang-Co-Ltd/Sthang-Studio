@@ -191,9 +191,9 @@ above.
 ## Supported versions
 
 Security fixes target the latest accepted `main` branch and the most recent
-published release. Older development ZIPs and historical builds are not treated
-as supported releases. The current `v0.86` source is **prepublication**; it does
-not replace the published `v0.85.6` release or validate a new Mac runtime.
+published release. The published baseline is the **v0.90.0 public Beta** for
+Windows x64 and Apple Silicon macOS. Its release evidence identifies the
+source revision included in the downloads. See [v0.90.0 release evidence](docs/V0.90-RELEASE.md).
 Signed-update availability still depends on the matching separately
 verified and deliberately promoted platform `latest.json` pointer; publication of
 the recovery package alone does not make a Mac OTA offer live.

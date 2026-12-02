@@ -12,16 +12,21 @@ const ALLOWED_EVENTS = new Set([
   'export_completed',
 ]);
 
-const ALLOWED_PROPERTIES = new Set([
-  'app_version',
-  'platform',
-  'job_type',
-  'caption_count_bucket',
-  'duration_bucket',
-  'timing_ms_bucket',
-  'approval_count_bucket',
-  'warning_count_bucket',
-  'result',
+function buckets(...limits) {
+  return new Set([...limits.map((limit) => `<=${limit}`), `>${limits.at(-1)}`]);
+}
+
+// Mirror the labels emitted by the local server and the fixed ingestion probe.
+const PROPERTY_VALUES = new Map([
+  ['app_version', /^(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}(?:-(?:alpha|beta|rc)(?:\.\d{1,3})?)?$|^0\.8\.0-synthetic$/],
+  ['platform', new Set(['win32', 'darwin', 'linux', 'aix', 'android', 'freebsd', 'openbsd', 'sunos', 'netbsd', 'haiku', 'cygwin', 'synthetic-validation'])],
+  ['job_type', new Set(['transcribe', 'regenerate-range', 'refine-proposal'])],
+  ['caption_count_bucket', buckets(5, 10, 25, 50, 100, 250)],
+  ['duration_bucket', buckets(15, 30, 60, 120, 300, 600)],
+  ['timing_ms_bucket', buckets(1000, 3000, 10000, 30000, 60000, 180000)],
+  ['approval_count_bucket', buckets(1, 5, 10, 25, 50, 100)],
+  ['warning_count_bucket', buckets(0, 1, 3, 5, 10, 25)],
+  ['result', new Set(['captioned-video', 'synthetic-validation'])],
 ]);
 
 const FORBIDDEN_PROPERTY_NAMES = [
@@ -40,13 +45,6 @@ function json(value, status = 200) {
   });
 }
 
-function safePropertyValue(value) {
-  if (typeof value === 'string') return value.length <= 80 ? value : null;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'boolean') return value;
-  return null;
-}
-
 export function validateAnalyticsEvent(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('body must be an object');
   const keys = Object.keys(raw).sort();
@@ -55,11 +53,11 @@ export function validateAnalyticsEvent(raw) {
   }
   if (raw.schemaVersion !== 1) throw new Error('unsupported schemaVersion');
 
-  const installationId = String(raw.installationId || '');
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(installationId)) {
+  const installationId = raw.installationId;
+  if (typeof installationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(installationId)) {
     throw new Error('invalid installationId');
   }
-  const event = String(raw.event || '');
+  const event = raw.event;
   if (!ALLOWED_EVENTS.has(event)) throw new Error('analytics event is not allow-listed');
   if (!raw.properties || typeof raw.properties !== 'object' || Array.isArray(raw.properties)) {
     throw new Error('analytics properties must be an object');
@@ -67,16 +65,18 @@ export function validateAnalyticsEvent(raw) {
 
   const properties = {};
   for (const [key, value] of Object.entries(raw.properties)) {
-    if (!ALLOWED_PROPERTIES.has(key)) {
+    const allowed = PROPERTY_VALUES.get(key);
+    if (!allowed) {
       const lowered = key.toLowerCase();
       if (FORBIDDEN_PROPERTY_NAMES.some((part) => lowered.includes(part))) {
         throw new Error(`forbidden analytics property: ${key}`);
       }
       throw new Error(`analytics property is not allow-listed: ${key}`);
     }
-    const safe = safePropertyValue(value);
-    if (safe == null) throw new Error(`analytics property value is invalid: ${key}`);
-    properties[key] = safe;
+    if (typeof value !== 'string' || !(allowed instanceof Set ? allowed.has(value) : allowed.test(value))) {
+      throw new Error(`analytics property value is invalid: ${key}`);
+    }
+    properties[key] = value;
   }
 
   if (typeof properties.app_version !== 'string' || !properties.app_version) throw new Error('app_version is required');

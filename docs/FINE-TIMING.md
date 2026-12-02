@@ -167,9 +167,11 @@ project already has highlighting on, choose **Apply to all captions**. Loading
 a preset can change the appearance. Apply gives the project permission to check
 timing after later caption saves.
 
-Studio reuses local audio preparation, checks eligible captions, and saves the
-supported evidence together after pending edits save. It keeps the caption
-wording, outer timing, Review approvals, and manual word anchors. Supported
+Studio reuses local audio preparation and checks eligible captions. Ordinary
+Apply saves supported timing in one guarded write after pending edits save.
+If more than 5,000 captions need checking or prepared timings exceed the
+candidate store’s byte budget, Apply can save in several guarded chunks. Both
+paths preserve caption wording, outer timing, Review approvals, and manual word anchors. Supported
 individual words light separately, measured groups light together, and words
 without usable timing keep their normal color. A group has one measured interval
 and needs separate confirmed times for word-by-word SRT or VTT. Standard SRT
@@ -190,9 +192,10 @@ outstanding work when reopened. **Cancel** keeps the selected look and saved
 timing. Turning the look off also turns off paint. Both stop automatic sync
 until the next Apply.
 
-**Undo** restores the exact tracks changed by the last Apply if those tracks
-still match. It also stops automatic sync. If intervening edits prevent Undo,
-**Before applying word highlights** in History is the earlier recovery point.
+For a single-write Apply, one click on **Undo** restores the exact tracks
+changed by Apply if those tracks still match. It also stops automatic sync.
+For a multi-chunk Apply, or if intervening edits prevent Undo, use the
+**Before applying word highlights** checkpoints in History.
 Automatic timing updates record their own History checkpoint.
 
 ### Automatic preparation in v0.90.0

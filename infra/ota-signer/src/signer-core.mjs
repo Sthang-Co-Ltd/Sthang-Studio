@@ -374,7 +374,7 @@ function decodeZipName(decoder, bytes, start, end) {
   catch { throw new SignerError('Archive path encoding is invalid.'); }
 }
 
-export async function parseZip(inputBytes, { stripFirstSegment = false, allowProtectedRuntimeState = false } = {}) {
+export async function parseZip(inputBytes, { stripFirstSegment = false, allowProtectedRuntimeState = false, windowsRecovery = false } = {}) {
   const bytes = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
   if (bytes.byteLength < 22 || bytes.byteLength > MAX_ARCHIVE_BYTES) throw new SignerError('Archive size is not supported.');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -397,6 +397,7 @@ export async function parseZip(inputBytes, { stripFirstSegment = false, allowPro
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const entries = new Map();
   const lowerPaths = new Set();
+  const directories = [];
   let offset = centralOffset;
   let totalUnpacked = 0;
 
@@ -424,9 +425,12 @@ export async function parseZip(inputBytes, { stripFirstSegment = false, allowPro
     if (nameEnd + extraLength + commentLength > bytes.byteLength) throw new SignerError('Archive entry metadata is invalid.');
     const rawName = decodeZipName(decoder, bytes, nameStart, nameEnd);
     offset = nameEnd + extraLength + commentLength;
-    if (rawName.endsWith('/')) continue;
-
-    let path = assertSafeArchivePath(rawName, { allowProtectedRuntimeState });
+    // Windows .NET ZipFile versions can store backslashes. Compare the raw local
+    // and central names below, then use one canonical path for the source check.
+    const name = windowsRecovery ? rawName.replaceAll('\\', '/') : rawName;
+    const directory = name.endsWith('/');
+    if (directory && !windowsRecovery) continue;
+    let path = assertSafeArchivePath(name, { allowProtectedRuntimeState });
     if (stripFirstSegment) {
       const slash = path.indexOf('/');
       if (slash < 0) continue;
@@ -456,9 +460,23 @@ export async function parseZip(inputBytes, { stripFirstSegment = false, allowPro
       : await inflateRawBounded(compressed, uncompressedSize);
     if (content.byteLength !== uncompressedSize || crc32(content) !== expectedCrc) throw new SignerError('Archive entry integrity check failed.');
     totalUnpacked += content.byteLength;
-    entries.set(path, content);
+    if (directory) {
+      if (content.length) throw new SignerError('Archive directory has unexpected content.');
+      directories.push(path);
+    } else {
+      entries.set(path, content);
+    }
   }
 
+  if (directories.length) {
+    const parents = new Set();
+    for (const file of entries.keys()) {
+      for (let slash = file.indexOf('/'); slash !== -1; slash = file.indexOf('/', slash + 1)) {
+        parents.add(file.slice(0, slash));
+      }
+    }
+    if (directories.some((path) => !parents.has(path))) throw new SignerError('Unexpected directory in Windows recovery package.');
+  }
   return { entries, totalUnpacked };
 }
 
@@ -1102,7 +1120,19 @@ async function fetchExactPublic(url, expectedBytes, label) {
   if (!compareBytes(bytes, expectedBytes)) throw new SignerError(`${label} does not match verified immutable bytes.`, 502);
 }
 
-function validateReleaseStatus(value, issueNumber, commit, version) {
+function validateReleaseStatus(value, { issueNumber, commit, version, manifestSha256, packageSha256, packageSizeBytes }) {
+  // A failed promotion replaces the issue's progress record, including on older
+  // deployments. Only the independently verified signed objects authorize retry.
+  if (value?.operation === 'latest-promotion-failed') {
+    const failure = exactObjectKeys(value, [
+      'schemaVersion', 'product', 'operation', 'issueNumber', 'message', 'failedAt',
+    ], 'failed promotion status');
+    if (failure.schemaVersion !== 1 || failure.product !== 'sthang-studio' || failure.issueNumber !== issueNumber
+        || typeof failure.message !== 'string' || !Number.isFinite(Date.parse(failure.failedAt))) {
+      throw new SignerError('Failed promotion status does not match the release issue.', 409);
+    }
+    return;
+  }
   const status = exactObjectKeys(value, [
     'schemaVersion', 'product', 'operation', 'issueNumber', 'version', 'sourceCommit',
     'manifestSha256', 'packageSha256', 'packageSizeBytes', 'verifiedAt',
@@ -1114,13 +1144,11 @@ function validateReleaseStatus(value, issueNumber, commit, version) {
     || status.issueNumber !== issueNumber
     || status.version !== version
     || status.sourceCommit !== commit
-    || !/^[0-9a-f]{64}$/.test(status.manifestSha256)
-    || !/^[0-9a-f]{64}$/.test(status.packageSha256)
-    || !Number.isSafeInteger(status.packageSizeBytes)
-    || status.packageSizeBytes <= 0
+    || status.manifestSha256 !== manifestSha256
+    || status.packageSha256 !== packageSha256
+    || status.packageSizeBytes !== packageSizeBytes
     || !Number.isFinite(Date.parse(status.verifiedAt))
   ) throw new SignerError('Release signing status does not match the current accepted release.', 409);
-  return status;
 }
 
 function validateAttestation(value, { issueNumber, commit, version, manifestSha256, packageSha256, packageSizeBytes, platform = 'windows-x64' }) {
@@ -1154,6 +1182,50 @@ function validateAttestation(value, { issueNumber, commit, version, manifestSha2
   return attestation;
 }
 
+function recoveryPayload(entries, sourceEntries, version, platform) {
+  const windows = platform === 'windows-x64';
+  const family = windows ? 'windows' : 'macos';
+  const installer = windows ? 'Install Sthang Studio.bat' : 'Install Sthang Studio.command';
+  const outer = `Sthang Studio ${version}/`;
+  const files = `${outer}Sthang Studio Files/`;
+  const actualInstaller = entries.get(outer + installer);
+  const actualReadme = entries.get(outer + 'Read Me.txt');
+  const template = `packaging/${family}/`;
+  const expectedInstaller = sourceEntries.get(template + installer);
+  const expectedReadme = sourceEntries.get(template + 'Read Me.txt');
+  const normalized = (bytes) => textDecoder.decode(bytes).replace(/\r\n/g, '\n');
+  if (!actualInstaller || !actualReadme || !expectedInstaller || !expectedReadme) {
+    throw new SignerError('The GitHub recovery package is missing its installer or readme.', 409);
+  }
+  const versionedReadme = normalized(expectedReadme).replaceAll('{{VERSION}}', version);
+  // PowerShell Set-Content -Encoding UTF8 adds one newline. Its UTF-8 BOM
+  // depends on the PowerShell edition and TextDecoder removes it.
+  const matches = windows
+    ? compareBytes(actualInstaller, expectedInstaller) && normalized(actualReadme) === versionedReadme + '\n'
+    : normalized(actualInstaller).trimEnd() === normalized(expectedInstaller).trimEnd()
+      && normalized(actualReadme).trimEnd() === versionedReadme.trimEnd();
+  if (!matches) throw new SignerError('The GitHub recovery handoff does not match accepted source.', 409);
+
+  const payload = new Map();
+  for (const [path, bytes] of entries) {
+    if (path === outer + installer || path === outer + 'Read Me.txt') continue;
+    if (!path.startsWith(files)) throw new SignerError('The GitHub recovery package contains unexpected content.', 409);
+    payload.set(path.slice(files.length), bytes);
+  }
+  return payload;
+}
+
+export async function verifyWindowsRecoveryPackage(archiveBytes, sourceEntries, version) {
+  const { entries } = await parseZip(archiveBytes, { windowsRecovery: true });
+  const payload = recoveryPayload(entries, sourceEntries, version, 'windows-x64');
+  const guide = 'docs/OTA-UPDATES.md';
+  if (!sourceEntries.has(guide) || !payload.has(guide) || !compareBytes(payload.get(guide), sourceEntries.get(guide))) {
+    throw new SignerError('The Windows recovery updater guide does not match accepted source.', 409);
+  }
+  payload.delete(guide);
+  assertPackageMatchesSource(payload, sourceEntries);
+}
+
 async function verifyGithubRecoveryRelease(version, commit, platform = 'windows-x64') {
   const source = await sourceArchive(commit);
   const tagArchiveBytes = await fetchCodeloadArchive(`refs/tags/v${version}`, 'GitHub recovery tag archive');
@@ -1175,46 +1247,11 @@ async function verifyGithubRecoveryRelease(version, commit, platform = 'windows-
     if (await sha256Hex(archiveBytes) !== expected) {
       throw new SignerError(`The matching GitHub recovery release asset is not verified: ${archiveName}.`, 409);
     }
-    if (platform === 'macos-arm64') {
+    if (archiveName === `Sthang-Studio-Windows-v${version}.zip`) {
+      await verifyWindowsRecoveryPackage(archiveBytes, source.entries, version);
+    } else if (platform === 'macos-arm64') {
       const recovery = await parseZip(archiveBytes);
-      const outer = `Sthang Studio ${version}/`;
-      const filesPrefix = `${outer}Sthang Studio Files/`;
-      const installerPath = `${outer}Install Sthang Studio.command`;
-      const readmePath = `${outer}Read Me.txt`;
-      const payload = new Map();
-      let installerBytes = null;
-      let readmeBytes = null;
-      for (const [entryPath, entryBytes] of recovery.entries.entries()) {
-        if (entryPath === installerPath) {
-          installerBytes = entryBytes;
-          continue;
-        }
-        if (entryPath === readmePath) {
-          readmeBytes = entryBytes;
-          continue;
-        }
-        if (entryPath.startsWith(filesPrefix)) {
-          const relative = entryPath.slice(filesPrefix.length);
-          if (!relative) throw new SignerError('The GitHub macOS recovery package layout is invalid.', 409);
-          payload.set(relative, entryBytes);
-          continue;
-        }
-        throw new SignerError(`The GitHub macOS recovery package contains unexpected content: ${entryPath}.`, 409);
-      }
-      if (!installerBytes || !readmeBytes || !payload.size) {
-        throw new SignerError('The GitHub macOS recovery package is missing its three-item handoff.', 409);
-      }
-      const normalizedText = (bytes) => textDecoder.decode(bytes).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trimEnd();
-      const expectedInstaller = source.entries.get('packaging/macos/Install Sthang Studio.command');
-      const expectedReadme = source.entries.get('packaging/macos/Read Me.txt');
-      if (
-        !expectedInstaller
-        || normalizedText(installerBytes) !== normalizedText(expectedInstaller)
-        || !expectedReadme
-        || normalizedText(readmeBytes) !== normalizedText(expectedReadme).replaceAll('{{VERSION}}', version)
-      ) {
-        throw new SignerError('The GitHub macOS recovery handoff does not match accepted source.', 409);
-      }
+      const payload = recoveryPayload(recovery.entries, source.entries, version, platform);
       const tree = await acceptedTree(commit);
       await assertMacPackageMatchesSource(payload, source.entries, { commit, tree });
     }
@@ -1359,10 +1396,12 @@ async function verifyPromotionEvidence(env, requestContext, platform = 'windows-
     bucketBytes(env.STUDIO_UPDATES, `${prefix}/release.json`, 'Signed release manifest', 64 * 1024),
     bucketBytes(env.STUDIO_UPDATES, `${prefix}/release-attestation.json`, 'Signed release attestation', 64 * 1024),
   ]);
-  const status = validateReleaseStatus(safeJsonParse(statusObject.bytes, 'Release signing status'), requestContext.issueNumber, commit, version);
-  if (status.packageSizeBytes !== packageObject.bytes.byteLength || status.packageSha256 !== await sha256Hex(packageObject.bytes)) {
-    throw new SignerError('Immutable OTA package does not match release signing status.', 409);
-  }
+  const manifestSha256 = await sha256Hex(manifestObject.bytes);
+  const packageSha256 = await sha256Hex(packageObject.bytes);
+  const packageSizeBytes = packageObject.bytes.byteLength;
+  validateReleaseStatus(safeJsonParse(statusObject.bytes, 'Release signing status'), {
+    issueNumber: requestContext.issueNumber, commit, version, manifestSha256, packageSha256, packageSizeBytes,
+  });
   const packageZip = await parseZip(packageObject.bytes);
   const tree = platform === 'macos-arm64' ? await acceptedTree(commit) : '';
   if (platform === 'macos-arm64') await assertMacPackageMatchesSource(packageZip.entries, source.entries, { commit, tree });
@@ -1370,8 +1409,6 @@ async function verifyPromotionEvidence(env, requestContext, platform = 'windows-
 
   const manifest = safeJsonParse(manifestObject.bytes, 'Signed release manifest');
   await verifySignedDocument(manifest, 'Signed release manifest');
-  const manifestSha256 = await sha256Hex(manifestObject.bytes);
-  if (manifestSha256 !== status.manifestSha256) throw new SignerError('Signed release manifest does not match release signing status.', 409);
   const expectedManifest = platform === 'macos-arm64'
     ? await buildMacManifest(source.entries, packageZip.entries, packageObject.bytes, packageZip.totalUnpacked, { commit, tree, publishedAt: manifest.publishedAt })
     : await buildManifest(source.entries, packageObject.bytes, packageZip.totalUnpacked, { publishedAt: manifest.publishedAt });
@@ -1386,8 +1423,8 @@ async function verifyPromotionEvidence(env, requestContext, platform = 'windows-
     commit,
     version,
     manifestSha256,
-    packageSha256: status.packageSha256,
-    packageSizeBytes: status.packageSizeBytes,
+    packageSha256,
+    packageSizeBytes,
     platform,
   });
 
@@ -1397,7 +1434,7 @@ async function verifyPromotionEvidence(env, requestContext, platform = 'windows-
     fetchExactPublic(`https://${STUDIO_UPDATE_HOST}/${prefix}/${packageName}`, packageObject.bytes, 'Public immutable OTA package'),
     fetchExactPublic(`https://${STUDIO_UPDATE_HOST}/${prefix}/release-attestation.json`, attestationObject.bytes, 'Public immutable release attestation'),
   ]);
-  return { commit, version, manifest, manifestBytes: manifestObject.bytes, manifestSha256, packageSha256: status.packageSha256 };
+  return { commit, version, manifest, manifestBytes: manifestObject.bytes, manifestSha256, packageSha256 };
 }
 
 async function processPromotion(env, requestContext, deliveryId, platform = 'windows-x64') {
@@ -1454,6 +1491,32 @@ async function processPromotion(env, requestContext, deliveryId, platform = 'win
   return status;
 }
 
+async function legacyDeliveryCutoff(bucket) {
+  // Old receipts are keyed only by delivery, with no comment-ID index. Find
+  // the newest such delivery once, using R2 object metadata only. A command
+  // authored after it cannot be in that history.
+  const key = 'audit/comment-index-cutover.json';
+  let cutoff = await bucket.get(key);
+  if (!cutoff) {
+    let cursor;
+    let latest = 0;
+    do {
+      const page = await bucket.list({ prefix: 'audit/webhook/', cursor });
+      for (const object of page.objects) {
+        if (!object.key.endsWith('.result.json')) latest = Math.max(latest, object.uploaded.getTime());
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    if (!Number.isSafeInteger(latest)) throw new SignerError('Webhook receipt history is unavailable.', 503);
+    const stored = await bucket.put(key, JSON.stringify(latest), { onlyIf: { etagDoesNotMatch: '*' } });
+    if (stored) return latest;
+    cutoff = await bucket.get(key);
+  }
+  const time = await cutoff?.json();
+  if (!Number.isSafeInteger(time) || time < 0) throw new SignerError('Webhook receipt history is unavailable.', 503);
+  return time;
+}
+
 async function handleWebhook(request, env) {
   const bodyBytes = await readBoundedBody(request, MAX_WEBHOOK_BYTES);
   await verifyGithubWebhook(request, bodyBytes, env.STUDIO_GITHUB_WEBHOOK_SECRET);
@@ -1478,13 +1541,20 @@ async function handleWebhook(request, env) {
   const context = operation.platform === 'macos-arm64'
     ? operation.action === 'sign' ? macReleaseIssueCommand(payload) : macPromotionIssueCommand(payload)
     : operation.action === 'sign' ? releaseIssueCommand(payload) : promotionIssueCommand(payload);
+  const cutoff = await legacyDeliveryCutoff(env.STUDIO_UPDATES);
+  if (cutoff && !(Date.parse(payload.comment.created_at) > cutoff)) {
+    throw new SignerError('Submit a fresh owner comment after the previous signer delivery.', 409);
+  }
   const replayKey = `audit/webhook/${deliveryId}.json`;
   const replayBytes = textEncoder.encode(`${JSON.stringify({ receivedAt: new Date().toISOString(), issueNumber: context.issueNumber, commentId: context.commentId })}\n`);
-  const replay = await env.STUDIO_UPDATES.put(replayKey, replayBytes, {
+  const createOnce = {
     onlyIf: { etagDoesNotMatch: '*' },
     httpMetadata: { contentType: 'application/json; charset=utf-8' },
-  });
-  if (!replay) return json({ ok: true, duplicate: true }, 202);
+  };
+  if (!await env.STUDIO_UPDATES.put(`audit/comments/${context.commentId}.json`, replayBytes, createOnce)
+      || !await env.STUDIO_UPDATES.put(replayKey, replayBytes, createOnce)) {
+    return json({ ok: true, duplicate: true }, 202);
+  }
 
   try {
     const status = operation.action === 'sign'
