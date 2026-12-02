@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import express from 'express';
 import { normalizeCaptionAppearance, normalizeVideoExportSettings, type CaptionProject } from '@kcs/shared';
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-media-export-'));
@@ -17,8 +19,11 @@ const { mediaPreviewFile, mediaPreviewStatus, startMediaPreview } = await import
 const { chooseEncoder, decodeSpotCheck, probeVideoExportCapabilities, renderCaptionedVideo, validateVideoExportProbe } = await import('../apps/server/src/services/video-export.js');
 const { fontCapabilities } = await import('../apps/server/src/services/caption-renderer.js');
 const { createCaptionHandoffService, defaultCaptionHandoffDependencies } = await import('../apps/server/src/services/caption-handoff.js');
+const { exportFingerprint, readExportEvidence } = await import('../apps/server/src/services/export-evidence.js');
 const { createMediaReplacementService } = await import('../apps/server/src/services/media-replacement.js');
+const { cancelScheduledProjectPrewarm } = await import('../apps/server/src/services/prewarm.js');
 const { store } = await import('../apps/server/src/services/store.js');
+const { default: projectsRouter } = await import('../apps/server/src/routes/projects.js');
 await fs.mkdir(config.uploadDir, { recursive: true });
 after(async () => { await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
@@ -235,6 +240,28 @@ test('handoff accepts closing captions over a silent video outro and rejects cue
     const file = await service.export(project.id, { format, expectedMedia: project.media, expectedRevision: summary.revision });
     assert.match(file.body.toString(), /Closing credit/);
     if (format === 'data') assert.equal(JSON.parse(file.body.toString()).durationMs, 3000);
+  }
+  // Legacy GET /:id/export.srt must use the same full-video duration basis.
+  await store.upsert(structuredClone(project));
+  cancelScheduledProjectPrewarm(project.id);
+  const app = express().use('/api/projects', projectsRouter);
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const legacyOk = await fetch(`http://127.0.0.1:${address.port}/api/projects/${project.id}/export.srt`);
+    assert.equal(legacyOk.status, 200);
+    assert.match(await legacyOk.text(), /Closing credit/);
+    const evidence = await readExportEvidence(project.id);
+    assert.equal(evidence.find(entry => entry.format === 'srt')?.fingerprint, exportFingerprint(project, 'srt', 3000));
+    await store.upsert({ ...structuredClone(project), captions: [{ ...project.captions[0], endMs: 3200 }] });
+    cancelScheduledProjectPrewarm(project.id);
+    const legacyTooLong = await fetch(`http://127.0.0.1:${address.port}/api/projects/${project.id}/export.srt`);
+    assert.equal(legacyTooLong.status, 400);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
   }
   project.captions[0].endMs = 3200;
   await assert.rejects(service.summary(project.id), /duration|media/i);
