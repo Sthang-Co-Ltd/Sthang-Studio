@@ -5,9 +5,10 @@ import { spawn } from 'node:child_process';
 import type { CaptionProject } from '@kcs/shared';
 import { config } from '../config.js';
 import { jobAdmission } from './job-admission.js';
+import { defaultAudioOrdinal } from './media.js';
 
 type ProjectMedia = Pick<CaptionProject, 'id' | 'media'>;
-interface Probe { duration: number; start: number; videoCodec: string; audio: boolean }
+interface Probe { duration: number; start: number; videoCodec: string; audioOrdinal: number | null }
 export interface MediaPreviewStatus {
   source: string;
   state: 'original' | 'processing' | 'ready' | 'failed' | 'cancelled';
@@ -133,7 +134,7 @@ async function sourceIdentity(project: ProjectMedia) {
   const source = path.join(config.uploadDir, filename);
   const stat = await fs.lstat(source).catch(() => null);
   if (!stat?.isFile() || stat.isSymbolicLink()) throw new MediaPreviewError('Source media is unavailable.', 404);
-  const signature = crypto.createHash('sha256').update(JSON.stringify(['preview-h264-aac-v1', filename, project.media.size, stat.size, stat.mtimeMs, stat.ino])).digest('hex');
+  const signature = crypto.createHash('sha256').update(JSON.stringify(['preview-h264-aac-v2', filename, project.media.size, stat.size, stat.mtimeMs, stat.ino])).digest('hex');
   return { source, signature };
 }
 
@@ -184,13 +185,13 @@ async function probe(source: string, signal: AbortSignal, input = true): Promise
   if (probing >= 2) throw new MediaPreviewError('Playback tools are busy. Try again shortly.', 409);
   probing++;
   try {
-    const raw = await previewProcess(config.ffprobePath, ['-v', 'error', '-protocol_whitelist', 'file,pipe', ...(input ? ['-format_whitelist', INPUT_FORMATS] : []), '-show_entries', 'format=duration,start_time:stream=codec_type,codec_name,duration', '-of', 'json', source], signal, 20_000);
-    let value: { format?: { duration?: string; start_time?: string }; streams?: Array<{ codec_type?: string; codec_name?: string; duration?: string }> };
+    const raw = await previewProcess(config.ffprobePath, ['-v', 'error', '-protocol_whitelist', 'file,pipe', ...(input ? ['-format_whitelist', INPUT_FORMATS] : []), '-show_entries', 'format=duration,start_time:stream=codec_type,codec_name,duration:stream_disposition=default', '-of', 'json', source], signal, 20_000);
+    let value: { format?: { duration?: string; start_time?: string }; streams?: Array<{ codec_type?: string; codec_name?: string; duration?: string; disposition?: { default?: number } }> };
     try { value = JSON.parse(raw); } catch { throw new MediaPreviewError('Source media information is unavailable.'); }
     const video = value.streams?.find((stream) => stream.codec_type === 'video');
     const duration = Number(value.format?.duration || video?.duration);
     if (!video || !Number.isFinite(duration) || duration <= 0 || duration > MAX_DURATION_SECONDS) throw new MediaPreviewError('Playback preparation supports videos up to two hours.');
-    return { duration, start: Number(value.format?.start_time) || 0, videoCodec: video.codec_name || '', audio: Boolean(value.streams?.some((stream) => stream.codec_type === 'audio')) };
+    return { duration, start: Number(value.format?.start_time) || 0, videoCodec: video.codec_name || '', audioOrdinal: defaultAudioOrdinal(value.streams || []) };
   } finally { probing--; }
 }
 
@@ -401,7 +402,7 @@ async function prepareMediaPreview(project: ProjectMedia, options: { force?: boo
       await previewProcess(config.ffmpegPath, [
         '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-protocol_whitelist', 'file,pipe', '-format_whitelist', INPUT_FORMATS,
         '-threads', '2', '-copyts', '-i', source,
-        '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn', '-map_metadata', '-1',
+        '-map', '0:v:0', ...(info.audioOrdinal === null ? [] : ['-map', `0:a:${info.audioOrdinal}`]), '-sn', '-dn', '-map_metadata', '-1',
         '-vf', "scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-threads', '2', '-filter_threads', '1', '-fps_mode', 'passthrough',
         '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-fs', String(MAX_BYTES), '-progress', 'pipe:1', '-f', 'mp4', partial,
@@ -410,7 +411,7 @@ async function prepareMediaPreview(project: ProjectMedia, options: { force?: boo
       });
       const output = await probe(partial, abort.signal, false);
       const stat = await fs.stat(partial);
-      if (output.videoCodec !== 'h264' || output.audio !== info.audio || Math.abs(output.duration - info.duration) > 0.25 || stat.size >= MAX_BYTES) throw new MediaPreviewError('The playback copy did not preserve the complete media timeline.');
+      if (output.videoCodec !== 'h264' || (output.audioOrdinal === null) !== (info.audioOrdinal === null) || Math.abs(output.duration - info.duration) > 0.25 || stat.size >= MAX_BYTES) throw new MediaPreviewError('The playback copy did not preserve the complete media timeline.');
       if (abort.signal.aborted || (await sourceIdentity(project)).signature !== signature || invalidating.has(project.id)) throw new MediaPreviewError('The source media changed. Prepare playback again.');
       // A unique output cannot replace a file held open by another Windows
       // reader or change bytes returned by a later Range on the old URL.

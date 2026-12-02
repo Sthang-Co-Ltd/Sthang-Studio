@@ -51,7 +51,7 @@ test('CaptionEditor displays row numbers matching original caption indices', () 
   assert.ok(html.includes('<span class="row-index">3</span>'), 'Row 3 index is 3');
 });
 
-test('CaptionEditor preserves first-occurrence findIndex semantics when duplicate IDs exist', () => {
+test('CaptionEditor numbers duplicate IDs by their own source rows', () => {
   const captions: CaptionSegment[] = [
     makeCaption('dup-1', 'First instance', 0, 1000),
     makeCaption('unique', 'Middle caption', 1000, 2000),
@@ -65,10 +65,8 @@ test('CaptionEditor preserves first-occurrence findIndex semantics when duplicat
     })
   );
 
-  // Both rows with id 'dup-1' should resolve to the first occurrence index (0 -> '01')
-  // just as captions.findIndex would have done
   const matches = [...html.matchAll(/<span class="row-index">(\d+)<\/span>/g)].map((m) => m[1]);
-  assert.deepEqual(matches, ['1', '2', '1'], 'Duplicate ID maps to first occurrence index 1');
+  assert.deepEqual(matches, ['1', '2', '3']);
 });
 
 test('CaptionEditor in review mode displays original caption array indices for filtered subset', () => {

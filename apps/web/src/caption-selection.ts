@@ -1,4 +1,4 @@
-import type { CaptionSegment } from '@kcs/shared';
+import { reconcileCaptionWordTiming, type CaptionSegment } from '@kcs/shared';
 
 export function captionIndices(captions: CaptionSegment[]) {
   const indices = new Map<string, number>();
@@ -6,6 +6,18 @@ export function captionIndices(captions: CaptionSegment[]) {
     if (!indices.has(caption.id)) indices.set(caption.id, index);
   });
   return indices;
+}
+
+/** Legacy IDs can name several cues. Row edits keep their original index until
+ * timing is sorted. Structure edits already prepare their resulting word tracks. */
+export function reconcileDraftCaptionRows(previous: CaptionSegment[], next: CaptionSegment[], structureChanged: boolean) {
+  const unique = new Map<string, CaptionSegment | null>();
+  for (const row of previous) unique.set(row.id, unique.has(row.id) ? null : row);
+  return next.map((row, index) => {
+    let before = unique.get(row.id);
+    if (before === null) before = !structureChanged && previous[index]?.id === row.id ? previous[index] : row;
+    return before ? reconcileCaptionWordTiming(before, row) : row;
+  });
 }
 
 /** Preserve the existing first-in-array fallback, including overlaps and gaps. */

@@ -367,8 +367,10 @@ export function WaveformEditor({
 
   useEffect(() => {
     setMode(initialMode);
+  }, [projectId, initialMode]);
+  useEffect(() => {
     setZoom(clamp(initialZoom || 2, 1, 24));
-  }, [projectId]);
+  }, [projectId, initialZoom]);
 
   useEffect(() => {
     const element = canvasHost.current;
@@ -379,7 +381,6 @@ export function WaveformEditor({
   }, [timingDock]);
 
   useEffect(() => {
-    let cancelled = false;
     for (const key of waveformMemory.keys()) {
       const [cachedProject, cachedMedia] = JSON.parse(key) as [string, string];
       if (cachedProject === projectId && cachedMedia !== mediaIdentity) waveformMemory.delete(key);
@@ -403,17 +404,19 @@ export function WaveformEditor({
         setPeaks(remembered.peaks || null);
         setViewStartMs(0);
         setLoading(false);
-        return () => { cancelled = true; };
+        return;
       }
     } else {
       waveformMemory.delete(memoryKey);
     }
 
+    const controller = new AbortController();
+    const { signal } = controller;
     const fetchAndDecode = async (forceRefresh: boolean) => {
       const query = new URLSearchParams({ cacheBust: String(Date.now()) });
       if (forceRefresh) query.set('refresh', '1');
       const response = await fetch(`/api/projects/${projectId}/normalized-audio.wav?${query}`, {
-        cache: 'no-store',
+        cache: 'no-store', signal,
       });
       if (!response.ok) {
         let detail = '';
@@ -438,11 +441,11 @@ export function WaveformEditor({
         try {
           decoded = await fetchAndDecode(reloadKey > 0);
         } catch (firstError) {
-          if (reloadKey > 0) throw firstError;
-          console.warn('[waveform] Cached preview failed; rebuilding once.', firstError);
+          if (signal.aborted || reloadKey > 0) throw firstError;
+          console.warn('[waveform] Cached preview failed; rebuilding once.');
           decoded = await fetchAndDecode(true);
         }
-        if (cancelled) return;
+        if (signal.aborted) return;
         samplesRef.current = decoded.samples;
         setDurationMs(decoded.durationMs);
         setViewStartMs(0);
@@ -454,7 +457,7 @@ export function WaveformEditor({
           touchedAt: Date.now(),
         });
       } catch (reason) {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setLoadError(reason instanceof Error ? reason.message : t('timing.waveform.loadError'));
           setLoading(false);
         }
@@ -462,9 +465,7 @@ export function WaveformEditor({
     };
 
     void load();
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [projectId, memoryKey, reloadKey]);
 
   useEffect(() => {

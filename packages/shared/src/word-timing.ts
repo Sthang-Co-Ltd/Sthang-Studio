@@ -61,6 +61,8 @@ export type WordExport = { ready: true; words: CaptionWord[] }
   | { ready: false; reason: string };
 export type HighlightAttention = 'ok' | 'needs-attention' | 'not-applicable';
 
+export const MAX_PREPARED_WORD_HIGHLIGHT_KEYS = 5_000;
+
 export const CAPTION_DATA_LIMITS = Object.freeze({
   maxBytes: 4 * 1024 * 1024,
   maxCaptions: 20_000,
@@ -440,7 +442,32 @@ export function buildCaptionWordTimingForExactText(
 ): CaptionWordTiming | undefined {
   if (!tokens.length || typeof Intl.Segmenter !== 'function' || !Number.isFinite(caption.startMs) || !Number.isFinite(caption.endMs)) return undefined;
   const spans = exactTextTokenSpans(caption, tokens);
-  return spans ? buildCaptionWordTimingFromSpans(caption, spans, options) : undefined;
+  if (spans) return buildCaptionWordTimingFromSpans(caption, spans, options);
+
+  // Compare canonical decompositions so a combining mark can even belong to
+  // a different token. Only project completed grapheme-aligned word boundaries
+  // back to the original UTF-16 string.
+  if (tokens.some(token => typeof token.text !== 'string')) return undefined;
+  const text = caption.text.normalize('NFD');
+  const normalizedTokens = tokens.map(token => ({ ...token, text: token.text.normalize('NFD') }));
+  if (text === caption.text && normalizedTokens.every((token, i) => token.text === tokens[i].text)) return undefined;
+  const normalizedCaption = { ...caption, text };
+  const normalizedSpans = exactTextTokenSpans(normalizedCaption, normalizedTokens);
+  const timing = normalizedSpans && buildCaptionWordTimingFromSpans(normalizedCaption, normalizedSpans, options);
+  if (!timing) return undefined;
+  const offsets = new Map<number, number>([[0, 0]]);
+  let decomposedEnd = 0;
+  for (const { index, segment } of captionGraphemes(caption.text)) {
+    decomposedEnd += segment.normalize('NFD').length;
+    offsets.set(decomposedEnd, index + segment.length);
+  }
+  for (const word of timing.words) {
+    const start = offsets.get(word.startOffset), end = offsets.get(word.endOffset);
+    if (start === undefined || end === undefined) return undefined;
+    word.startOffset = start;
+    word.endOffset = end;
+  }
+  return { ...timing, text: caption.text };
 }
 
 /**

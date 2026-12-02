@@ -140,7 +140,7 @@ test('split between components and merge preserve groups, manual anchors and aut
   assert.deepEqual(edits(mixed), ['good', 'day'].map(placeholder));
 });
 
-test('recovery demotes all automatic measurements, retains manual words, and compares stored trust metadata', () => {
+test('recovery preserves canonical timing on untouched rows, demotes edited rows, and compares stored trust metadata', () => {
   const first = source();
   const second = { ...source(), id: 'second' };
   const project: CaptionProject = {
@@ -163,9 +163,15 @@ test('recovery demotes all automatic measurements, retains manual words, and com
   assert.equal(assessRecovery(write.entry, project), 'matching');
   const restored = restoredCaptions(write.entry, project);
   assert.ok(restored);
-  assert.deepEqual(edits(restored[1]), ['AI', 'CapCut', 'good'].map(placeholder));
-  assert.deepEqual(words(restored[1]).at(-1), words(second).at(-1));
-  assert.ok(restored.every((item) => words(item).every(({ source }) => source !== 'aligned')));
+  assert.deepEqual(restored[1], second);
+  assert.deepEqual(edits(restored[0]).slice(0, 3), ['AI', 'CapCut', 'good'].map(placeholder));
+  assert.ok(words(restored[0]).every(({ source }) => source !== 'aligned'));
+  const lockOnly = recovery.write({ project, captions: [first, { ...second, textLocked: true }] });
+  assert.ok('entry' in lockOnly);
+  const locked = restoredCaptions(lockOnly.entry, project)![1];
+  assert.deepEqual(locked.wordTiming, second.wordTiming);
+  assert.equal(locked.textLocked, true);
+  assert.equal(locked.approved, false);
   const changed = structuredClone(project);
   changed.captions[0].wordTiming!.words[0].needsReview = true;
   assert.equal(assessRecovery(write.entry, changed), 'changed');

@@ -1,4 +1,4 @@
-import { compileHighlightPlan, highlightAttention, type CaptionProject, type CaptionSegment, type Coverage, type HighlightPlan } from '@kcs/shared';
+import { compileHighlightPlan, highlightAttention, MAX_PREPARED_WORD_HIGHLIGHT_KEYS, type CaptionProject, type CaptionSegment, type Coverage, type HighlightPlan } from '@kcs/shared';
 import { ApiRequestError, WordHighlightPublicationError, type WordHighlightAppliedChange, type WordHighlightReceipt } from './api';
 
 export type WordHighlightIntent = 'apply' | 'follow';
@@ -127,6 +127,8 @@ export async function highlightMediaFingerprint({ media }: Pick<CaptionProject, 
 interface Publication {
   project: CaptionProject;
   applied: WordHighlightAppliedChange[];
+  /** Present on the second and later writes adopted by one pass, including before cancellation. */
+  publicationNumber?: number;
 }
 
 interface PassOptions {
@@ -204,10 +206,11 @@ export async function runWordHighlightPass(options: PassOptions) {
   const { intent, signal } = options;
   let targets: string[] = [];
   let dispositions = new Map<string, WordHighlightDisposition>();
-  const candidates = new Map<string, WordHighlightCandidateResult>();
+  let completed = 0;
+  let publicationCount = 0;
   let busyRetry = false;
   const progress = (status: WordHighlightProgress['status'], pauseReason?: WordHighlightPause) => options.onProgress({
-    status, total: targets.length, completed: targets.filter((id) => dispositions.has(id)).length, pauseReason,
+    status, total: targets.length, completed, pauseReason,
   });
   const clean = async (afterRevision?: string) => {
     const project = await options.waitForClean(afterRevision);
@@ -226,7 +229,9 @@ export async function runWordHighlightPass(options: PassOptions) {
       return run();
     }
   };
-  const check = async (ids: string[]) => {
+  type Candidates = Map<string, WordHighlightCandidateResult>;
+  const check = async (ids: string[], candidates: Candidates) => {
+    let estimatedBytes = 0;
     for (let index = 0; index < ids.length; index += 32) {
       signal.throwIfAborted();
       progress('checking');
@@ -237,12 +242,69 @@ export async function runWordHighlightPass(options: PassOptions) {
       for (const id of chunk) {
         const result = byId.get(id);
         candidates.delete(id);
-        if (result?.status === 'candidate' && result.preparedKey) candidates.set(id, result);
+        if (result?.status === 'candidate' && result.preparedKey) {
+          // The response includes the tracks and dependency revisions retained in the store.
+          estimatedBytes += JSON.stringify(result).length * 4 + 1024;
+          candidates.set(id, { id, status: result.status, preparedKey: result.preparedKey, consulted: result.consulted });
+        }
+        if (!dispositions.has(id)) completed++;
         dispositions.set(id, result?.status === 'candidate' && !result.preparedKey ? 'error' : result?.status ?? 'error');
       }
       progress('checking');
     }
+    return estimatedBytes;
   };
+  async function publishBatch(epoch: string, candidates: Candidates): Promise<void> {
+    let refreshedExpired = false;
+    let conflictRevision: string | undefined;
+    let contextRetries = 0;
+    while (candidates.size) {
+      const revision = (await clean()).updatedAt;
+      if (revision !== conflictRevision) { conflictRevision = revision; contextRetries = 0; }
+      const keys = [...candidates.values()].map(({ preparedKey }) => preparedKey!);
+      try {
+        const entered = await retryWhenFree(() => options.inPublicationLane(async (adopt) => {
+          progress('publishing');
+          const response = await publishWithReceipt(options, epoch, keys);
+          if (response) {
+            publicationCount++;
+            adopt(publicationCount === 1 ? response : { ...response, publicationNumber: publicationCount });
+          }
+        }));
+        if (entered) break;
+      } catch (error) {
+        if (!(error instanceof WordHighlightPublicationError)) throw error;
+        if (error.code === 'WORD_HIGHLIGHT_PREPARED_EXPIRED') {
+          const expired = new Set(error.expiredKeys);
+          const ids = [...candidates.values()].filter(({ preparedKey }) => expired.has(preparedKey!)).map(({ id }) => id);
+          if (!ids.length) throw error;
+          if (refreshedExpired) {
+            // Refreshing evicted another key: the batch may exceed the shared
+            // byte budget. Each half now has independent preparation and receipts.
+            if (candidates.size === 1) throw error;
+            const all = [...candidates.keys()];
+            const half = Math.ceil(all.length / 2);
+            for (const part of [all.slice(0, half), all.slice(half)]) {
+              const smaller: Candidates = new Map();
+              await check(part, smaller);
+              await publishBatch(epoch, smaller);
+            }
+            return;
+          }
+          refreshedExpired = true;
+          await check(ids, candidates);
+        } else if (error.code === 'WORD_HIGHLIGHT_CONTEXT_CHANGED') {
+          const changed = new Set(error.changedIds);
+          const ids = [...candidates.values()]
+            .filter(({ id, consulted }) => changed.has(id) || consulted?.some((peer) => changed.has(peer))).map(({ id }) => id);
+          if (!ids.length) throw error;
+          if (contextRetries++ >= 3) await clean(revision);
+          else await clean();
+          await check(ids, candidates);
+        } else throw error;
+      }
+    }
+  }
 
   try {
     let saved = await clean();
@@ -266,46 +328,23 @@ export async function runWordHighlightPass(options: PassOptions) {
         const prepared = await options.prepare(signal);
         if (prepared.mediaFingerprint !== fingerprint) throw new ApiRequestError('Source media changed.', 409);
       });
-      await check(targets);
-    }
-
-    let refreshedExpired = false;
-    let conflictRevision: string | undefined;
-    let contextRetries = 0;
-    while (candidates.size) {
-      const revision = (await clean()).updatedAt;
-      if (revision !== conflictRevision) { conflictRevision = revision; contextRetries = 0; }
-      const keys = [...candidates.values()].map(({ preparedKey }) => preparedKey!);
-      try {
-        const entered = await retryWhenFree(() => options.inPublicationLane(async (adopt) => {
-          progress('publishing');
-          const response = await publishWithReceipt(options, epoch, keys);
-          if (response) adopt(response);
-        }));
-        if (entered) break;
-      } catch (error) {
-        if (!(error instanceof WordHighlightPublicationError)) throw error;
-        if (error.code === 'WORD_HIGHLIGHT_INTENT_CHANGED') return;
-        if (error.code === 'WORD_HIGHLIGHT_PREPARED_EXPIRED' && !refreshedExpired) {
-          refreshedExpired = true;
-          const expired = new Set(error.expiredKeys);
-          const ids = [...candidates.values()].filter(({ preparedKey }) => expired.has(preparedKey!)).map(({ id }) => id);
-          if (!ids.length) throw error;
-          await check(ids);
-        } else if (error.code === 'WORD_HIGHLIGHT_CONTEXT_CHANGED') {
-          const changed = new Set(error.changedIds);
-          const ids = [...candidates.values()]
-            .filter(({ id, consulted }) => changed.has(id) || consulted?.some((peer) => changed.has(peer))).map(({ id }) => id);
-          if (!ids.length) throw error;
-          if (contextRetries++ >= 3) await clean(revision);
-          else await clean();
-          await check(ids);
-        } else throw error;
+      const candidates: Candidates = new Map();
+      // Keep one receipt for ordinary Apply. Stream projects beyond the server
+      // key limit in small writes and leave byte headroom for the next check.
+      const keyLimit = targets.length > MAX_PREPARED_WORD_HIGHLIGHT_KEYS ? 256 : MAX_PREPARED_WORD_HIGHLIGHT_KEYS;
+      let bytes = 0;
+      for (let start = 0; start < targets.length; start += 32) {
+        bytes += await check(targets.slice(start, start + 32), candidates);
+        if (candidates.size >= keyLimit || bytes >= 24 * 1024 * 1024 || start + 32 >= targets.length) {
+          await publishBatch(epoch, candidates);
+          candidates.clear();
+          bytes = 0;
+        }
       }
     }
     signal.throwIfAborted();
     progress('complete');
-    return { dispositions, captions: saved.captions };
+    return { dispositions, captions: saved.captions, publicationCount };
   } catch (error) {
     if (signal.aborted || (error instanceof ApiRequestError && error.code === 'WORD_HIGHLIGHT_INTENT_CHANGED')) return;
     progress('paused', error instanceof UnconfirmedPublication ? 'connection' : classifyPause(error));

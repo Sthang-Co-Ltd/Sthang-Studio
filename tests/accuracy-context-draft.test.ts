@@ -212,7 +212,7 @@ test('late Accuracy input is copied as old-source recovery before reset or prese
 
 test('glossary payload preserves description, aliases and distinct current terms while deduplicating defaults', () => {
   assert.deepEqual(accuracyPayload({ description: '  Topic  ', vocabulary: 'ExactBrand | spoken alias\nGLOBAL\nNewBrand\n' }, ['Global']),
-    context('Topic', ['Global', 'ExactBrand | spoken alias', 'NewBrand']));
+    context('Topic', ['ExactBrand | spoken alias', 'GLOBAL', 'NewBrand']));
 });
 
 test('unfinished Accuracy detection treats inherited vocabulary and normalized saved input as clean', () => {

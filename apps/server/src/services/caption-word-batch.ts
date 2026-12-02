@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { TimeRangeIndex } from './time-range-index.js';
 import {
+  MAX_PREPARED_WORD_HIGHLIGHT_KEYS,
   compileHighlightPlan,
   hasWordTimingEvidence,
   resolveCaptionWordTiming,
@@ -79,7 +80,6 @@ export class CaptionWordBatchNotFoundError extends Error {
 }
 
 const MAX_BATCH_CHANGES = 1_000;
-const MAX_PREPARED_KEYS = 5_000;
 const CAPTION_KEYS = new Set([
   'id', 'startMs', 'endMs', 'text', 'wordTiming', 'confidence', 'timingQuality',
   'timingSource', 'approved', 'textLocked', 'timingLocked',
@@ -304,7 +304,7 @@ export async function applyPreparedWordHighlightBatch(
   const requestId = parsePublicationRequestId(request.requestId);
   const { intent, epoch, preparedKeys } = request;
   if ((intent !== 'apply' && intent !== 'follow') || typeof epoch !== 'string' || !epoch
-    || !Array.isArray(preparedKeys) || !preparedKeys.length || preparedKeys.length > MAX_PREPARED_KEYS
+    || !Array.isArray(preparedKeys) || !preparedKeys.length || preparedKeys.length > MAX_PREPARED_WORD_HIGHLIGHT_KEYS
     || !preparedKeys.every((key: unknown) => typeof key === 'string' && key.length > 0 && key.length <= 128)
     || new Set(preparedKeys).size !== preparedKeys.length) {
     throw new CaptionWordBatchInputError('Provide a word highlight intent and between 1 and 5,000 distinct prepared keys.');
@@ -422,7 +422,7 @@ export function planCaptionWordBatchApply(
 ): { project: CaptionProject; appliedCount: number } {
   const expectedMedia = parseExpectedMedia(expectedMediaInput);
   const action = parseAction(actionInput);
-  const changes = parseChanges(changesInput, preparedUndo ? MAX_PREPARED_KEYS : MAX_BATCH_CHANGES, action === 'undo');
+  const changes = parseChanges(changesInput, preparedUndo ? MAX_PREPARED_WORD_HIGHLIGHT_KEYS : MAX_BATCH_CHANGES, action === 'undo');
   if (action === 'apply') {
     if (changes.some(({ after }) => hasWordTimingEvidence(after.wordTiming))) {
       throw new CaptionWordBatchInputError('Publish marked word timing by prepared reference.');
@@ -482,7 +482,7 @@ export async function applyCaptionWordBatch(
     throw new CaptionWordBatchInputError('This word highlight intent is only valid when undoing a prepared publication.');
   }
   const preparedUndo = intent !== undefined;
-  parseChanges(changes, preparedUndo ? MAX_PREPARED_KEYS : MAX_BATCH_CHANGES, action === 'undo');
+  parseChanges(changes, preparedUndo ? MAX_PREPARED_WORD_HIGHLIGHT_KEYS : MAX_BATCH_CHANGES, action === 'undo');
 
   return dependencies.store.withProjectWrite(projectId, async (current, persist) => {
     if (!current) throw new CaptionWordBatchNotFoundError();

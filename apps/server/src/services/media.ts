@@ -53,11 +53,11 @@ function readUInt32(buffer: Buffer, offset: number, littleEndian: boolean) {
 export async function waveDurationMs(filePath: string): Promise<number | null> {
   let handle: fs.FileHandle | null = null;
   try {
-    const stat = await fs.stat(filePath);
+    handle = await fs.open(filePath, 'r');
+    const stat = await handle.stat();
     if (!stat.isFile() || stat.size < 44) return null;
     const bytesToRead = Math.min(stat.size, 1024 * 1024);
     const buffer = Buffer.alloc(bytesToRead);
-    handle = await fs.open(filePath, 'r');
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     if (bytesRead < 12) return null;
 
@@ -83,7 +83,10 @@ export async function waveDurationMs(filePath: string): Promise<number | null> {
         if (![1, 3].includes(audioFormat) || channels < 1 || sampleRate < 1000 || byteRate < 1 || blockAlign < 1 || bitsPerSample < 1) return null;
       } else if (chunkId === 'data') {
         if (chunkSize === 0xffffffff) return null; // RF64 ds64 parsing stays on the ffprobe fallback path.
-        dataSize = Math.min(chunkSize, Math.max(0, stat.size - dataOffset));
+        // Zero rejects a known-broken cache. Null would let ffprobe guess a
+        // shorter duration from the surviving samples and accept it.
+        if (chunkSize > stat.size - dataOffset) return 0;
+        dataSize = chunkSize;
       }
 
       if (byteRate > 0 && dataSize != null) {
@@ -108,12 +111,28 @@ async function durationFastOrProbe(filePath: string) {
   return fast ?? probeDurationMs(filePath);
 }
 
+/** FFmpeg audio-stream ordinal (0:a:N), independent of video/subtitle order. */
+export function defaultAudioOrdinal(streams: ReadonlyArray<{ codec_type?: string; disposition?: { default?: number } }>) {
+  const audio = streams.filter((stream) => stream.codec_type === 'audio');
+  return audio.length ? Math.max(0, audio.findIndex((stream) => stream.disposition?.default === 1)) : null;
+}
+
+export async function probeDefaultAudioOrdinal(inputPath: string) {
+  const { stdout } = await runCommand(config.ffprobePath, [
+    '-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=codec_type:stream_disposition=default',
+    '-of', 'json', inputPath,
+  ], 'Audio stream probe', 20_000);
+  return defaultAudioOrdinal(JSON.parse(stdout).streams || []);
+}
+
 export async function normalizeAudioFile(inputPath: string, outputPath: string) {
+  const ordinal = await probeDefaultAudioOrdinal(inputPath);
+  if (ordinal === null) throw new Error('The uploaded media does not contain usable audio.');
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
   await runCommand(config.ffmpegPath, [
     '-hide_banner', '-loglevel', 'error', '-y',
     '-i', inputPath,
-    '-map', '0:a:0', '-vn',
+    '-map', `0:a:${ordinal}`, '-vn',
     '-ac', '1', '-ar', '16000',
     '-c:a', 'pcm_s16le',
     '-af', 'aresample=async=1:first_pts=0',
@@ -122,7 +141,7 @@ export async function normalizeAudioFile(inputPath: string, outputPath: string) 
 
   const durationMs = await durationFastOrProbe(outputPath);
   if (!Number.isFinite(durationMs) || durationMs < 100) throw new Error('The uploaded media does not contain usable audio.');
-  return { outputPath, durationMs };
+  return { outputPath, durationMs, audioOrdinal: ordinal };
 }
 
 export async function probeDurationMs(filePath: string) {
@@ -180,6 +199,7 @@ async function trimRangeCache(rangeCacheDir: string, keepPath: string) {
 export async function makeAudioChunk(sourceWav: string, outputPath: string, startMs: number, durationMs: number) {
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
   const sourceDurationMs = await durationFastOrProbe(sourceWav);
+  if (!Number.isFinite(sourceDurationMs) || sourceDurationMs <= 0) throw new Error('The normalized audio is empty or incomplete.');
   const normalizedStart = Math.max(0, Math.round(startMs));
   const normalizedDuration = Math.max(1, Math.round(durationMs));
   const requestedEnd = normalizedStart + normalizedDuration;
@@ -202,10 +222,8 @@ export async function makeAudioChunk(sourceWav: string, outputPath: string, star
 
   const cachedDuration = await waveDurationMs(cachedPath);
   if (cachedDuration && Math.abs(cachedDuration - normalizedDuration) <= 250) {
-    // LRU bookkeeping must not mutate mtime: hard-linked working copies use
-    // mtime as part of their immutable audio identity for timing/upload caches.
-    const cachedStat = await fs.stat(cachedPath).catch(() => null);
-    if (cachedStat) await fs.utimes(cachedPath, new Date(), cachedStat.mtime).catch(() => {});
+    // The validation read supplies best-effort atime for eviction. Explicit
+    // utimes would also rewrite mtime on every hard-linked working copy.
     await linkOrCopy(cachedPath, outputPath);
     return { outputPath, durationMs: cachedDuration, cacheHit: true, directSource: false };
   }

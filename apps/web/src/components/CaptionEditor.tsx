@@ -100,6 +100,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   const list = useRef<HTMLDivElement | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const rows = useRef<Record<string, HTMLDivElement | null>>(Object.create(null));
+  const rowsByKey = useRef(new Map<string, HTMLDivElement>());
   const textareas = useRef<Record<string, HTMLTextAreaElement | null>>(Object.create(null));
   const [timestampDrafts] = useState(() => ({ start: new Map() as InvalidTimestampDrafts, end: new Map() as InvalidTimestampDrafts }));
   const focusText = useRef<Record<string, string>>(Object.create(null));
@@ -117,14 +118,12 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   const menuActionTrigger = useRef<HTMLButtonElement | null>(null);
   const menuOpeningVisit = useRef<string | null>(null);
   const menuPresence = useSurfacePresence(openMenuId, actionMenu, 'menu');
-  const menuKeyboard = useMenuKeyboard(openMenuId, actionMenu, () => openMenuId ? rows.current[openMenuId]?.querySelector<HTMLButtonElement>('.row-more') : null, () => setOpenMenuId(null));
+  const menuKeyboard = useMenuKeyboard(openMenuId, actionMenu, () => openMenuId ? rowsByKey.current.get(openMenuId)?.querySelector<HTMLButtonElement>('.row-more') : null, () => setOpenMenuId(null));
   const [menuPlacement, setMenuPlacement] = useState({ up: false, height: 400 });
   const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
   const mediaLimit = durationMs && Number.isFinite(durationMs) ? durationMs : Number.MAX_SAFE_INTEGER;
-  const preparedTiming = useMemo(() => prepareCaptionTiming(captions, mediaLimit), [captions, mediaLimit]);
-  const neighborLimits = preparedTiming.limits;
-  const liveRowAction = useRef<(id: string, event: CaptionEditorAction) => boolean | void>(() => {});
-  const dispatchRowAction = useCallback((id: string, event: CaptionEditorAction) => liveRowAction.current(id, event), []);
+  const liveRowAction = useRef<(index: number, event: CaptionEditorAction) => boolean | void>(() => {});
+  const dispatchRowAction = useCallback((index: number, event: CaptionEditorAction) => liveRowAction.current(index, event), []);
 
   const registerText = useCallback((id: string, element: HTMLTextAreaElement | null) => {
     if (element) textareas.current[id] = element;
@@ -138,16 +137,18 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   const [destination, setDestination] = useState<string | null>(null);
   const pendingReveal = useRef<{ id: string; behavior: ScrollBehavior; center: boolean } | null>(null);
   const reviewIncludes = (caption: CaptionSegment) => issueMap.has(caption.id) && !caption.approved;
-  const visible = useMemo(
-    () => reviewMode ? captions.filter(caption => reviewIncludes(caption) || caption.id === editingRow && !caption.approved) : captions,
-    [captions, issueMap, reviewMode, editingRow],
-  );
-  const windowed = useCaptionWindow(list, visible, reviewMode, focusedRow, menuPresence.value, selectedIds[0], destination);
+  const reviewIndices = useMemo(() => reviewMode
+    ? captions.flatMap((caption, i) => reviewIncludes(caption) || caption.id === editingRow && !caption.approved ? [i] : [])
+    : null, [captions, issueMap, reviewMode, editingRow]);
+  const visible = useMemo(() => reviewIndices ? reviewIndices.map(i => captions[i]) : captions, [captions, reviewIndices]);
+  const menuOwnerId = menuPresence.value?.slice(menuPresence.value.indexOf(':') + 1) ?? null;
+  const windowed = useCaptionWindow(list, visible, reviewMode, focusedRow, menuOwnerId, selectedIds[0], destination);
   const { layout, observeRow } = windowed;
-  const registerRow = useCallback((id: string, key: string, element: HTMLDivElement | null) => {
+  const registerRow = useCallback((id: string, key: string, actionKey: string, element: HTMLDivElement | null) => {
     if (key.startsWith('0:')) {
       if (element) rows.current[id] = element; else delete rows.current[id];
     }
+    if (element) rowsByKey.current.set(actionKey, element); else rowsByKey.current.delete(actionKey);
     observeRow(key, element);
   }, [observeRow]);
   useLayoutEffect(() => {
@@ -170,6 +171,12 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     }
     return duplicate;
   }, [captions, captionIndexMap]);
+  // The timing planner addresses rows by ID. Give it unambiguous local IDs
+  // only when necessary, and restore the stored ID before publishing the edit.
+  const timingRows = useMemo(() => duplicateCaptionIds.size
+    ? captions.map((row, index) => ({ ...row, id: String(index) })) : captions, [captions, duplicateCaptionIds]);
+  const preparedTiming = useMemo(() => prepareCaptionTiming(timingRows, mediaLimit), [timingRows, mediaLimit]);
+  const neighborLimits = preparedTiming.limits;
 
   useEffect(() => {
     for (const edge of ['start', 'end'] as const) {
@@ -213,7 +220,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   useLayoutEffect(() => {
     if (!openMenuId) { menuOpeningVisit.current = null; return; }
     const menu = actionMenu.current;
-    const button = rows.current[openMenuId]?.querySelector<HTMLButtonElement>('.row-more');
+    const button = rowsByKey.current.get(openMenuId)?.querySelector<HTMLButtonElement>('.row-more');
     const container = list.current;
     if (!menu || !button || !container) return;
     const workbench = container.closest<HTMLElement>('.editor-workbench');
@@ -321,7 +328,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
       if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 && !event.getModifierState('AltGraph')
         && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !document.querySelector('[aria-modal="true"]')) {
         event.preventDefault();
-        rows.current[openMenuId]?.querySelector<HTMLButtonElement>('.row-more')?.focus({ preventScroll: true });
+        rowsByKey.current.get(openMenuId)?.querySelector<HTMLButtonElement>('.row-more')?.focus({ preventScroll: true });
         setOpenMenuId(null);
       }
     };
@@ -527,7 +534,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     const approving = !caption.approved;
     let nextVisible: CaptionSegment | undefined;
     if (reviewMode && approving) {
-      const visibleIndex = visible.findIndex((item) => item.id === caption.id);
+      const visibleIndex = visible.indexOf(caption);
       nextVisible = visible[visibleIndex + 1] || visible[visibleIndex - 1];
       if (nextVisible) {
         pendingReviewReveal.current = nextVisible.id;
@@ -542,23 +549,24 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     if (nextVisible) onSeek(nextVisible.startMs);
     else if (reviewMode && approving) onReviewComplete?.();
   };
-  const patchTime = (index: number, value: Partial<CaptionSegment>) => {
+  const patchTime = (index: number, kind: 'start' | 'end' | 'move', value: number) => {
     const caption = captions[index];
     if (!caption || caption.timingLocked) return false;
-    const edge = value.startMs !== undefined ? 'start' : 'end';
-    const result = planCaptionTimingEdit(captions, caption.id, edge, value.startMs ?? value.endMs!, mediaLimit, {}, preparedTiming);
+    const result = planCaptionTimingEdit(timingRows, timingRows[index].id, kind, value, mediaLimit, {}, preparedTiming);
     if (result.limited) onNotice?.(result.limitedMessage ? t(result.limitedMessage.key, result.limitedMessage.params) : result.limited);
     if (!result.after.length) return false;
-    onChange(captions.map((item) => item.id === caption.id ? result.after[0] : item), caption.id, 'timing');
+    const updated = { ...result.after[0], id: caption.id };
+    onChange(captions.map((item, i) => i === index ? updated : item), caption.id, 'timing');
     return true;
   };
-  const patchText = (caption: CaptionSegment, text: string) => {
+  const patchText = (index: number, rowKey: string, text: string) => {
+    const caption = captions[index];
     if (caption.textLocked || caption.text === text) return;
     // Reconcile against the stable focus snapshot, not transient IME/composition
     // text, so an unfinished Khmer cluster cannot erase good surrounding timings.
-    const basis = focusTimingBasis.current[caption.id] || caption;
+    const basis = focusTimingBasis.current[rowKey] || caption;
     const after = reconcileCaptionWordTiming(basis, { ...caption, text, wordTiming: basis.wordTiming, approved: false });
-    onChange(captions.map((item) => item.id === caption.id ? after : item), undefined, 'text');
+    onChange(captions.map((item, i) => i === index ? after : item), undefined, 'text');
   };
 
   const remove = (index: number) => {
@@ -599,14 +607,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
 
   const nudge = (index: number, delta: number) => {
     setFollowPlayback(false);
-    const caption = captions[index];
-    if (!caption || caption.timingLocked) return;
-    const result = planCaptionTimingEdit(captions, caption.id, 'move', delta, mediaLimit, {}, preparedTiming);
-    if (result.limited) onNotice?.(result.limitedMessage ? t(result.limitedMessage.key, result.limitedMessage.params) : result.limited);
-    if (result.after.length) {
-      onChange(captions.map((item) => item.id === caption.id ? result.after[0] : item), caption.id, 'timing');
-      onEditCommit?.();
-    }
+    if (patchTime(index, 'move', delta)) onEditCommit?.();
   };
 
   const add = (trigger: HTMLButtonElement) => {
@@ -645,55 +646,56 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
 
   // Publish handlers only after a successful commit. Memoized rows dispatch through
   // this stable entry point and always use the latest accepted callbacks and draft.
-  const committedRowAction = (id: string, event: CaptionEditorAction): boolean | void => {
-      const index = captionIndexMap.get(id);
-      const caption = index === undefined ? undefined : captions[index];
+  const committedRowAction = (index: number, event: CaptionEditorAction): boolean | void => {
+      const caption = captions[index];
       if (!caption) return false;
+      const id = caption.id;
+      const rowKey = index + ':' + id;
       switch (event.type) {
         case 'focus':
           // A correction handoff selects the row before starting its excerpt.
           // Keep the recorded caption in place while surrounding speech plays.
-          if (event.target === rows.current[id]) { setFollowPlayback(false); return; }
+          if (event.target === rowsByKey.current.get(rowKey)) { setFollowPlayback(false); return; }
           if (pointerActionFocus.current === event.target) { pointerActionFocus.current = null; return; }
           onSelect(id, false); return;
         case 'click': onSelect(id, event.extend, caption.startMs); return;
         case 'timeFocus': setFollowPlayback(false); return;
         case 'editing': setEditingRow(event.editing ? id : null); onEditingChange?.(event.editing); return;
         case 'timeCommit': {
-          const accepted = patchTime(index!, { [event.edge === 'start' ? 'startMs' : 'endMs']: event.value });
+          const accepted = patchTime(index, event.edge, event.value);
           if (accepted) onEditCommit?.();
           return accepted;
         }
         case 'textFocus':
           setEditingRow(id);
-          focusText.current[id] = caption.text;
-          focusTimingBasis.current[id] = caption;
+          focusText.current[rowKey] = caption.text;
+          focusTimingBasis.current[rowKey] = caption;
           setFollowPlayback(false); onEditingChange?.(true); return;
-        case 'textChange': patchText(caption, event.text); return;
+        case 'textChange': patchText(index, rowKey, event.text); return;
         case 'textBlur':
           onEditingChange?.(false);
-          if ((focusText.current[id] ?? caption.text) !== event.text) { onTextCommit(); onEditCommit?.(); }
-          delete focusTimingBasis.current[id]; delete focusText.current[id]; setEditingRow(null); return;
+          if ((focusText.current[rowKey] ?? caption.text) !== event.text) { onTextCommit(); onEditCommit?.(); }
+          delete focusTimingBasis.current[rowKey]; delete focusText.current[rowKey]; setEditingRow(null); return;
         case 'wordTiming': onWordTiming?.(id); return;
         case 'pointerAction': pointerActionFocus.current = event.button; return;
         case 'actionSelect': onSelect(id, false); return;
-        case 'approve': toggleApproval(index!, caption); return;
-        case 'openMenu': menuKeyboard.openAt(event.position, id); setOpenMenuId(id); return;
+        case 'approve': toggleApproval(index, caption); return;
+        case 'openMenu': menuKeyboard.openAt(event.position, rowKey); setOpenMenuId(rowKey); return;
         case 'menuKey': menuKeyboard.onKeyDown(event.event); return;
         case 'menuAction':
           if (event.action === 'words') { setOpenMenuId(null); onWordTiming?.(id); return; }
-          if (event.action === 'textLock') patch(index!, { textLocked: !caption.textLocked }, 'metadata');
-          else if (event.action === 'timingLock') patch(index!, { timingLocked: !caption.timingLocked }, 'metadata');
-          else if (event.action === 'earlier') nudge(index!, -100);
-          else if (event.action === 'later') nudge(index!, 100);
-          else if (event.action === 'split') split(index!);
-          else if (event.action === 'merge') merge(index!);
-          else if (event.action === 'remove') remove(index!);
+          if (event.action === 'textLock') patch(index, { textLocked: !caption.textLocked }, 'metadata');
+          else if (event.action === 'timingLock') patch(index, { timingLocked: !caption.timingLocked }, 'metadata');
+          else if (event.action === 'earlier') nudge(index, -100);
+          else if (event.action === 'later') nudge(index, 100);
+          else if (event.action === 'split') split(index);
+          else if (event.action === 'merge') merge(index);
+          else if (event.action === 'remove') remove(index);
           setOpenMenuId(null); return;
         case 'toggleMenu':
-          if (openMenuId === id) event.trigger.focus({ preventScroll: true });
-          else menuKeyboard.openAt('first', id);
-          setOpenMenuId((current) => current === id ? null : id); return;
+          if (openMenuId === rowKey) event.trigger.focus({ preventScroll: true });
+          else menuKeyboard.openAt('first', rowKey);
+          setOpenMenuId((current) => current === rowKey ? null : rowKey); return;
       }
   };
 
@@ -707,7 +709,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     const reasonLabel = (reason: ReviewReason | undefined) => reason && t(`review.reason.${reason.code}.label`, reason.params);
     return layout.items.map(({ i, gap }) => {
         const caption = visible[i];
-        const index = captionIndexMap.get(caption.id) ?? -1;
+        const index = reviewIndices?.[i] ?? i;
         const issue = issueMap.get(caption.id);
         const destructiveLocked = caption.textLocked || caption.timingLocked;
         const nextCaption = captions[index + 1];
@@ -715,37 +717,38 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
         const nextLocked = captions[index + 1]?.textLocked || captions[index + 1]?.timingLocked;
         const mergeHint = hiddenNeighbor ? t('editor.captions.showAllToMerge', { number: index + 2 }) : destructiveLocked && nextLocked ? t('editor.captions.unlockBoth') : destructiveLocked ? t('editor.captions.unlockThis') : nextLocked ? t('editor.captions.unlockNext') : '';
         const rowKey = windowed.index.rowKey(i);
+        const actionKey = index + ':' + caption.id;
         return <Fragment key={rowKey}>
           {gap > 0 && <div role="presentation" aria-hidden="true" style={{ height: gap }}/>}
           <div role="listitem" data-row-key={rowKey} aria-posinset={i + 1} aria-setsize={visible.length}>
           <CaptionRow rowKey={rowKey} timestampDrafts={duplicateCaptionIds.has(caption.id) ? undefined : timestampDrafts} caption={caption} index={index}
           active={active === caption.id} selected={selected.has(caption.id)} reviewMode={reviewMode}
-          lower={neighborLimits.get(caption.id)?.lower ?? 0} upper={neighborLimits.get(caption.id)?.upper ?? durationMs}
-          wordNeedsReview={Boolean(highlightEnabled && selected.has(caption.id) && highlightAttention(caption) === 'needs-attention')}
+          lower={neighborLimits.get(timingRows[index].id)?.lower ?? 0} upper={neighborLimits.get(timingRows[index].id)?.upper ?? durationMs}
+          wordNeedsReview={Boolean(!duplicateCaptionIds.has(caption.id) && highlightEnabled && selected.has(caption.id) && highlightAttention(caption) === 'needs-attention')}
           issueSeverity={issue?.severity}
           firstReason={reasonLabel(issue?.reasons[0])} secondReason={reasonLabel(issue?.reasons[1])} thirdReason={reasonLabel(issue?.reasons[2])}
-          menuOpen={openMenuId === caption.id} registerRow={registerRow} registerText={registerText} dispatch={dispatchRowAction}
-          menu={menuPresence.present && menuPresence.value === caption.id && <div ref={actionMenu} className={`caption-action-menu ${menuPlacement.up ? 'menu-up' : ''}`} role="menu" aria-label={t('editor.captions.actions', { number: index + 1 })} onKeyDown={(event) => dispatchRowAction(caption.id, { type: 'menuKey', event })}
+          menuOpen={openMenuId === actionKey} registerRow={registerRow} registerText={registerText} dispatch={dispatchRowAction}
+          menu={menuPresence.present && menuPresence.value === actionKey && <div ref={actionMenu} className={`caption-action-menu ${menuPlacement.up ? 'menu-up' : ''}`} role="menu" aria-label={t('editor.captions.actions', { number: index + 1 })} onKeyDown={(event) => dispatchRowAction(index, { type: 'menuKey', event })}
               onClickCapture={(event) => {
                 if (!(event.target as Element).closest('button:not(:disabled)')) return;
-                menuActionTrigger.current = rows.current[caption.id]?.querySelector<HTMLButtonElement>('.row-more') || null;
+                menuActionTrigger.current = rowsByKey.current.get(actionKey)?.querySelector<HTMLButtonElement>('.row-more') || null;
                 menuActionTrigger.current?.focus({ preventScroll: true });
               }}
               data-motion-state={menuPresence.open ? 'open' : 'closed'} inert={!menuPresence.open} aria-hidden={!menuPresence.open || undefined} style={{ maxHeight: menuPlacement.height, overflowY: 'auto' }}>
-              {hasWordTiming && <button role="menuitem" onClick={(event) => { event.stopPropagation(); dispatchRowAction(caption.id, { type: 'menuAction', action: 'words' }); }}><Clock3 size={14}/><span>{t('editor.captions.editWordTiming')}</span></button>}
-              <button role="menuitem" className={caption.textLocked ? 'state-on' : ''} onClick={(event) => { event.stopPropagation(); dispatchRowAction(caption.id, { type: 'menuAction', action: 'textLock' }); }}><LockKeyhole size={14}/><span>{caption.textLocked ? t('editor.captions.unlockText') : t('editor.captions.lockText')}</span></button>
-              <button role="menuitem" className={caption.timingLocked ? 'state-on' : ''} onClick={(event) => { event.stopPropagation(); dispatchRowAction(caption.id, { type: 'menuAction', action: 'timingLock' }); }}><Clock3 size={14}/><span>{caption.timingLocked ? t('editor.captions.unlockTiming') : t('editor.captions.lockTiming')}</span></button>
+              {hasWordTiming && <button role="menuitem" disabled={duplicateCaptionIds.has(caption.id)} title={duplicateCaptionIds.has(caption.id) ? t('editor.captions.ambiguousWordTiming') : undefined} onClick={(event) => { event.stopPropagation(); dispatchRowAction(index, { type: 'menuAction', action: 'words' }); }}><Clock3 size={14}/><span>{t('editor.captions.editWordTiming')}</span></button>}
+              <button role="menuitem" className={caption.textLocked ? 'state-on' : ''} onClick={(event) => { event.stopPropagation(); dispatchRowAction(index, { type: 'menuAction', action: 'textLock' }); }}><LockKeyhole size={14}/><span>{caption.textLocked ? t('editor.captions.unlockText') : t('editor.captions.lockText')}</span></button>
+              <button role="menuitem" className={caption.timingLocked ? 'state-on' : ''} onClick={(event) => { event.stopPropagation(); dispatchRowAction(index, { type: 'menuAction', action: 'timingLock' }); }}><Clock3 size={14}/><span>{caption.timingLocked ? t('editor.captions.unlockTiming') : t('editor.captions.lockTiming')}</span></button>
               <div className="caption-menu-divider"/>
-              <button role="menuitem" data-menu-label={t('editor.captions.moveEarlier')} disabled={caption.timingLocked} onClick={(event) => { event.stopPropagation(); dispatchRowAction(caption.id, { type: 'menuAction', action: 'earlier' }); }}><span className="menu-micro">{t('editor.captions.earlierDelta')}</span><span className="caption-action-copy">{t('editor.captions.moveEarlier')}{caption.timingLocked && <small>{t('editor.captions.unlockTimingFirst')}</small>}</span></button>
-              <button role="menuitem" data-menu-label={t('editor.captions.moveLater')} disabled={caption.timingLocked} onClick={(event) => { event.stopPropagation(); dispatchRowAction(caption.id, { type: 'menuAction', action: 'later' }); }}><span className="menu-micro">{t('editor.captions.laterDelta')}</span><span className="caption-action-copy">{t('editor.captions.moveLater')}{caption.timingLocked && <small>{t('editor.captions.unlockTimingFirst')}</small>}</span></button>
-              <button role="menuitem" disabled={destructiveLocked} onClick={(event) => { event.stopPropagation(); dispatchRowAction(caption.id, { type: 'menuAction', action: 'split' }); }}><Scissors size={14}/><span>{destructiveLocked ? t('editor.captions.unlockBeforeSplit') : t('editor.captions.split')}</span></button>
-              {index < captions.length - 1 && <button role="menuitem" data-menu-label={t('editor.captions.merge')} disabled={Boolean(hiddenNeighbor || destructiveLocked || nextLocked)} onClick={(event) => { event.stopPropagation(); dispatchRowAction(caption.id, { type: 'menuAction', action: 'merge' }); }}><Combine size={14}/><span className="caption-action-copy">{t('editor.captions.merge')}{mergeHint && <small>{mergeHint}</small>}</span></button>}
+              <button role="menuitem" data-menu-label={t('editor.captions.moveEarlier')} disabled={caption.timingLocked} onClick={(event) => { event.stopPropagation(); dispatchRowAction(index, { type: 'menuAction', action: 'earlier' }); }}><span className="menu-micro">{t('editor.captions.earlierDelta')}</span><span className="caption-action-copy">{t('editor.captions.moveEarlier')}{caption.timingLocked && <small>{t('editor.captions.unlockTimingFirst')}</small>}</span></button>
+              <button role="menuitem" data-menu-label={t('editor.captions.moveLater')} disabled={caption.timingLocked} onClick={(event) => { event.stopPropagation(); dispatchRowAction(index, { type: 'menuAction', action: 'later' }); }}><span className="menu-micro">{t('editor.captions.laterDelta')}</span><span className="caption-action-copy">{t('editor.captions.moveLater')}{caption.timingLocked && <small>{t('editor.captions.unlockTimingFirst')}</small>}</span></button>
+              <button role="menuitem" disabled={destructiveLocked} onClick={(event) => { event.stopPropagation(); dispatchRowAction(index, { type: 'menuAction', action: 'split' }); }}><Scissors size={14}/><span>{destructiveLocked ? t('editor.captions.unlockBeforeSplit') : t('editor.captions.split')}</span></button>
+              {index < captions.length - 1 && <button role="menuitem" data-menu-label={t('editor.captions.merge')} disabled={Boolean(hiddenNeighbor || destructiveLocked || nextLocked)} onClick={(event) => { event.stopPropagation(); dispatchRowAction(index, { type: 'menuAction', action: 'merge' }); }}><Combine size={14}/><span className="caption-action-copy">{t('editor.captions.merge')}{mergeHint && <small>{mergeHint}</small>}</span></button>}
               <div className="caption-menu-divider"/>
-              <button role="menuitem" className="danger-action" disabled={destructiveLocked} onClick={(event) => { event.stopPropagation(); dispatchRowAction(caption.id, { type: 'menuAction', action: 'remove' }); }}><Trash2 size={14}/><span>{destructiveLocked ? t('editor.captions.unlockBeforeDelete') : t('editor.captions.delete')}</span></button>
+              <button role="menuitem" className="danger-action" disabled={destructiveLocked} onClick={(event) => { event.stopPropagation(); dispatchRowAction(index, { type: 'menuAction', action: 'remove' }); }}><Trash2 size={14}/><span>{destructiveLocked ? t('editor.captions.unlockBeforeDelete') : t('editor.captions.delete')}</span></button>
             </div>}
         /></div></Fragment>;
       });
-  }, [captions, visible, captionIndexMap, issueMap, active, selected, reviewMode, neighborLimits, durationMs, highlightEnabled, layout,
+  }, [captions, visible, reviewIndices, timingRows, issueMap, active, selected, reviewMode, neighborLimits, durationMs, highlightEnabled, layout,
     openMenuId, menuPresence.present, menuPresence.value, menuPresence.open, menuPlacement.up, menuPlacement.height,
     timestampDrafts, duplicateCaptionIds, hasWordTiming, registerRow, registerText, dispatchRowAction, t]);
 

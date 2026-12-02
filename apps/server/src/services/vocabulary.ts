@@ -90,32 +90,39 @@ export function contextRecognitionHints(description: string | undefined, limit =
   return hints.slice(0, limit);
 }
 
-export function normalizeTranscriptionContext(value: unknown): TranscriptionContext {
+export function normalizeTranscriptionContext(value: unknown, defaults: string[] = []): TranscriptionContext {
   const raw = value && typeof value === 'object' ? value as Partial<TranscriptionContext> : {};
   const description = String(raw.description || '').trim().slice(0, 6000);
-  const vocabulary = Array.isArray(raw.vocabulary)
-    ? raw.vocabulary
-      .map((line) => String(line || '').trim().slice(0, 300))
-      .filter(Boolean)
-      .slice(0, 100)
-    : [];
+  const rows = Array.isArray(raw.vocabulary)
+    ? raw.vocabulary.map((line) => String(line || '').trim().slice(0, 300)) : [];
+  // The editor includes profile rows at the front of its submitted glossary.
+  const defaultRows = new Set(defaults.map((line) => line.trim().toLocaleLowerCase('en')));
+  const isDefault = (line: string) => defaultRows.has(line.toLocaleLowerCase('en'));
+  const vocabulary = mergeVocabulary([...rows.filter((line) => !isDefault(line)), ...rows.filter(isDefault)]);
   return { description, vocabulary };
 }
 
 export function parseVocabulary(lines: string[] | undefined): VocabularyEntry[] {
-  const seen = new Set<string>();
-  const entries: VocabularyEntry[] = [];
+  const entries = new Map<string, VocabularyEntry>();
   for (const line of lines || []) {
     const parts = line.split('|').map((part) => part.trim()).filter(Boolean);
     if (!parts.length) continue;
     const canonical = parts[0];
     const key = canonical.toLocaleLowerCase('en');
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const aliases = [...new Set(parts.slice(1).filter((x) => x.toLocaleLowerCase('en') !== key))];
-    entries.push({ canonical, aliases });
+    const entry = entries.get(key) ?? { canonical, aliases: [] };
+    const seen = new Set([key, ...entry.aliases.map((alias) => alias.toLocaleLowerCase('en'))]);
+    for (const alias of parts.slice(1)) {
+      const aliasKey = alias.toLocaleLowerCase('en');
+      if (!seen.has(aliasKey)) entry.aliases.push(alias);
+      seen.add(aliasKey);
+    }
+    entries.set(key, entry);
   }
-  return entries;
+  return [...entries.values()];
+}
+
+export function mergeVocabulary(lines: string[]) {
+  return parseVocabulary(lines).slice(0, 100).map(({ canonical, aliases }) => [canonical, ...aliases].join(' | '));
 }
 
 export function vocabularyHints(entries: VocabularyEntry[]) {

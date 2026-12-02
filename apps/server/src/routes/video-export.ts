@@ -18,7 +18,7 @@ import { store } from '../services/store.js';
 import { jobAdmission, JobAdmissionError } from '../services/job-admission.js';
 import { jobStore } from '../services/job-store.js';
 import { profileStore } from '../services/profile-store.js';
-import { createVideoExportCaptionSnapshot, invalidateVideoExportCapabilityCache, probeVideoExportCapabilities } from '../services/video-export.js';
+import { chooseEncoder, createVideoExportCaptionSnapshot, invalidateVideoExportCapabilityCache, probeVideoExportCapabilities, validateStyledCaptionTiming } from '../services/video-export.js';
 import { createCaptionLayoutCheckHandler } from './export-preflight.js';
 import { exportFingerprint } from '../services/export-evidence.js';
 
@@ -198,6 +198,8 @@ router.post('/:projectId/jobs', async (req, res) => {
     const settings = normalizeVideoExportSettings(req.body?.settings);
     const capabilities = await probeVideoExportCapabilities(project);
     if (!capabilities.supported) return res.status(409).json({ error: capabilities.blockingReason || 'Captioned-video export is unavailable on this PC.' });
+    try { chooseEncoder(capabilities, settings); }
+    catch (error) { return res.status(409).json({ error: error instanceof Error ? error.message : 'The selected video encoder is unavailable.' }); }
     requireCaptionFont(capabilities.fonts, appearance);
     // Export consumes a reviewed saved look. A delayed capability probe must
     // never turn an old export request into an appearance overwrite.
@@ -213,10 +215,12 @@ router.post('/:projectId/jobs', async (req, res) => {
     if (snapshot.status === 'appearance') return res.status(409).json({ error: 'The saved appearance changed while preparing export. Open Export again to review the current look.', code: 'APPEARANCE_REVISION_CHANGED' });
     if (snapshot.status === 'captions') return res.status(409).json({ error: 'The saved captions changed after this export was reviewed. Reopen the project to compare them before rendering.', code: 'VIDEO_CONTENT_REVISION_CHANGED' });
     const saved = snapshot.project;
+    const exportCaptions = createVideoExportCaptionSnapshot(saved);
+    validateStyledCaptionTiming(exportCaptions);
     const creation = await jobStore.createWithDisposition('export-video', project.id, {
       exportSettings: settings,
       exportAppearance: appearance,
-      exportCaptions: createVideoExportCaptionSnapshot(saved),
+      exportCaptions,
       exportMediaFilename: project.media.filename,
       exportMediaSize: project.media.size,
     });

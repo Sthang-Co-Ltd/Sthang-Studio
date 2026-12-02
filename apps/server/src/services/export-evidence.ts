@@ -11,8 +11,8 @@ function evidenceFile(id: string) {
   // Project deletion already removes this project's history directory.
   return path.join(config.historyDir, id, 'export-receipts.json');
 }
-export function exportFingerprint(project: CaptionProject, format: ExportEvidenceFormat) {
-  return crypto.createHash('sha256').update(exportContentBasis(project, format)).digest('hex');
+export function exportFingerprint(project: CaptionProject, format: ExportEvidenceFormat, durationMs?: number) {
+  return crypto.createHash('sha256').update(exportContentBasis(project, format, durationMs)).digest('hex');
 }
 export async function readExportEvidence(id: string): Promise<ExportEvidence[]> {
   const file = evidenceFile(id);
@@ -30,9 +30,9 @@ export async function readExportEvidence(id: string): Promise<ExportEvidence[]> 
   return value as ExportEvidence[];
 }
 /** Optional metadata must never make a successful file preparation/render fail. */
-export async function recordExportEvidence(project: CaptionProject, format: ExportEvidenceFormat): Promise<boolean> {
+export async function recordExportEvidence(project: CaptionProject, format: ExportEvidenceFormat, durationMs?: number): Promise<boolean> {
   let entry: ExportEvidence;
-  try { entry = { version: 1, format, fingerprint: exportFingerprint(project, format), preparedAt: new Date().toISOString() }; }
+  try { entry = { version: 1, format, fingerprint: exportFingerprint(project, format, durationMs), preparedAt: new Date().toISOString() }; }
   catch { return false; }
   const previous = queues.get(project.id) || Promise.resolve();
   const task = previous.then(async () => {

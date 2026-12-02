@@ -33,10 +33,10 @@ export async function reconcileCaptionAppearance(project: CaptionProject, option
 }
 
 /** Plain caption files remain comparable even when saved styling is unknown. */
-export function appearanceComparisonBasis(project: CaptionProject, format: ExportEvidenceFormat, value: ReconciledAppearance): string | null {
+export function appearanceComparisonBasis(project: CaptionProject, format: ExportEvidenceFormat, value: ReconciledAppearance, durationMs?: number | null): string | null {
   const styled = ['video', 'ass', 'data', 'bundle'].includes(format);
   if (styled && value.status !== 'ready') return null;
-  return exportContentBasis(value.status === 'ready' ? { ...project, captionAppearance: value.appearance } : project, format);
+  return exportContentBasis(value.status === 'ready' ? { ...project, captionAppearance: value.appearance } : project, format, durationMs);
 }
 
 /** One scoped saved-look authority for Export and Activity. The render token

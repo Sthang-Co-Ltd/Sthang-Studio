@@ -12,7 +12,10 @@ interface MeasuredSplitAnchor {
   endMs: number;
 }
 
-type Assigned = Omit<TimedToken, 'id' | 'text' | 'spaceBefore'> | undefined;
+/** KFA path score on a measured anchor. ASR confidence and lexical alignmentScore
+ * have separate meanings and are used independently by caption review. */
+type AlignedToken = TimedToken & { acousticScore?: number };
+type Assigned = Omit<AlignedToken, 'id' | 'text' | 'spaceBefore'> | undefined;
 
 const EXACT_LEXICAL_SCORE = 1 - 1e-9;
 export const MAX_DIRECT_UNION_GAP_MS = 150;
@@ -32,15 +35,16 @@ function buildEquivalenceMap(entries: VocabularyEntry[] | undefined) {
   return map;
 }
 
-function splitRange(startMs: number, endMs: number, weights: number[]) {
-  const span = Math.max(weights.length * 35, endMs - startMs);
+export function splitRange(startMs: number, endMs: number, weights: number[]) {
+  const span = Math.max(0, endMs - startMs);
   const total = weights.reduce((a, b) => a + Math.max(1, b), 0);
   let cursor = startMs;
+  let consumed = 0;
   return weights.map((w, index) => {
-    const end = index === weights.length - 1
-      ? endMs
-      : Math.round(cursor + span * Math.max(1, w) / total);
-    const range = { startMs: cursor, endMs: Math.max(cursor + 35, end) };
+    consumed += Math.max(1, w);
+    const end = index === weights.length - 1 ? Math.max(startMs, endMs)
+      : Math.max(cursor, Math.min(endMs, Math.round(startMs + span * consumed / total)));
+    const range = { startMs: cursor, endMs: end };
     cursor = range.endMs;
     return range;
   });
@@ -83,11 +87,6 @@ function interpolateMissing(assigned: Assigned[], tokenLengths: number[], audioD
     if (prev && next) {
       rangeStart = prev.endMs;
       rangeEnd = next.startMs;
-      if (rangeEnd - rangeStart < weights.length * 35) {
-        const center = (prev.endMs + next.startMs) / 2;
-        rangeStart = Math.max(prev.startMs, Math.round(center - wanted / 2));
-        rangeEnd = Math.min(next.endMs, Math.round(center + wanted / 2));
-      }
     } else if (prev) {
       rangeStart = prev.endMs;
       rangeEnd = Math.min(audioDurationMs, Math.round(rangeStart + wanted));
@@ -98,8 +97,6 @@ function interpolateMissing(assigned: Assigned[], tokenLengths: number[], audioD
       rangeStart = 0;
       rangeEnd = audioDurationMs;
     }
-    if (rangeEnd <= rangeStart) rangeEnd = rangeStart + weights.length * 60;
-
     const ranges = splitRange(rangeStart, rangeEnd, weights);
     ranges.forEach((r, offset) => {
       assigned[start + offset] = {
@@ -160,10 +157,8 @@ export function alignGeminiToTiming(fullText: string, timing: TimingResult, audi
     ranges.forEach((range, offset) => {
       assigned[group.gStart + offset] = {
         ...range,
-        // KFA's word.score is a forced-alignment path score, not a calibrated
-        // recognition probability. Keep it in TimingResult for diagnostics/debugging,
-        // but do not let caption readiness treat it as ASR confidence.
         confidence: directKfaEvidence ? undefined : sttConfidence,
+        ...((directKfaOneToOne || directAlignedUnion) && sttConfidence !== undefined ? { acousticScore: sttConfidence } : {}),
         alignmentScore: group.score,
         timingSource: directAlignedUnion || directKfaOneToOne || legacyOneToOne ? 'stt' : 'stt-split',
       };
@@ -172,31 +167,18 @@ export function alignGeminiToTiming(fullText: string, timing: TimingResult, audi
 
   interpolateMissing(assigned, gemini.map((t) => Math.max(1, [...t.normalized].length)), audioDurationMs);
 
-  let tokens: TimedToken[] = gemini.map((token, index) => {
+  const clampTime = (ms: number) => Math.max(0, Math.min(audioDurationMs, Math.round(ms)));
+  const tokens = normalizeKhmerTokenSpacing(gemini.map((token, index): AlignedToken => {
     const timing = assigned[index]!;
     return {
+      ...timing,
       id: nanoid(8),
       text: token.text,
       spaceBefore: token.spaceBefore,
-      startMs: Math.max(0, Math.round(timing.startMs)),
-      endMs: Math.min(audioDurationMs, Math.max(Math.round(timing.startMs) + 35, Math.round(timing.endMs))),
-      confidence: timing.confidence,
-      alignmentScore: timing.alignmentScore,
-      timingSource: timing.timingSource,
+      startMs: clampTime(timing.startMs),
+      endMs: clampTime(Math.max(timing.startMs, timing.endMs)),
     };
-  });
-
-  // Remove English-style word spacing from over-spaced Khmer runs while
-  // retaining phrase boundaries that have a real acoustic pause.
-  tokens = normalizeKhmerTokenSpacing(tokens);
-
-  // Keep interpolated ranges monotonic without moving trusted STT anchors.
-  for (let k = 1; k < tokens.length; k++) {
-    const prev = tokens[k - 1];
-    const cur = tokens[k];
-    if (cur.startMs < prev.startMs && cur.timingSource === 'interpolated') cur.startMs = prev.startMs;
-    if (cur.endMs <= cur.startMs) cur.endMs = Math.min(audioDurationMs, cur.startMs + 50);
-  }
+  }));
 
   const anchored = tokens.filter((t) => t.timingSource !== 'interpolated');
   const interpolated = tokens.length - anchored.length;

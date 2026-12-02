@@ -13,6 +13,7 @@ import {
 } from './local-timing.js';
 import { store } from './store.js';
 import { TimeRangeIndex } from './time-range-index.js';
+import { normalizeAlignmentSpelling } from './tokenizer.js';
 
 export const wordHighlightEngineVersion = 'word-highlight-v1';
 // KFA's trellis is float64: the hard caps reserve 8 MB with context and 64 MB target-only.
@@ -24,7 +25,6 @@ const widePad = 3_000;
 const maximumNeighborMs = 8_000;
 const maximumInternalGapMs = 150;
 const minimumPeak = 2 ** -14;
-const graphemes = new Intl.Segmenter('km', { granularity: 'grapheme' });
 const optionalSymbol = /^[\p{Sc}%+\-−]$/u;
 const ignored = /^[\s\p{Z}\p{Cf}\p{P}\p{S}]$/u;
 
@@ -196,24 +196,21 @@ interface LexicalCharacter {
 
 function characterStream(text: string, units: HighlightDisplayUnit[]): LexicalCharacter[] {
   const stream: LexicalCharacter[] = [];
-  let index = 0;
-  for (const grapheme of graphemes.segment(text)) {
-    while (index < units.length && units[index].endOffset <= grapheme.index) index += 1;
-    const unit = units[index]?.startOffset <= grapheme.index ? index : -1;
-    const normalized = grapheme.segment.normalize('NFC').replaceAll('ឲ', 'ឱ').replaceAll('្ដ', '្ត')
-      .replace(/[០-៩]/gu, (digit) => String(digit.charCodeAt(0) - 0x17e0))
-      .replace(/\p{Script=Latin}/gu, (letter) => letter.toLowerCase());
-    for (const value of normalized) {
+  const append = (slice: string, unit: number) => {
+    for (const char of normalizeAlignmentSpelling(slice)) {
+      // The phonemizer and ICU can place a word boundary inside a coeng cluster.
+      const value = char === 'ដ' && stream.at(-1)?.value === '្' ? 'ត' : char;
       const optional = optionalSymbol.test(value);
       if (optional || !ignored.test(value)) stream.push({ value, optional, unit });
     }
-  }
-  // Unicode 16 grapheme data splits a coeng cluster (ម្ | ដ) while Unicode 17
-  // keeps it whole (ម្ដ), so the per-grapheme alias above can miss. Apply the
-  // coeng DA ≡ coeng TA alias on the code-point stream so every runtime agrees.
-  for (let position = 1; position < stream.length; position += 1) {
-    if (stream[position].value === 'ដ' && stream[position - 1].value === '្') stream[position].value = 'ត';
-  }
+  };
+  let cursor = 0;
+  units.forEach(({ startOffset, endOffset }, unit) => {
+    append(text.slice(cursor, startOffset), -1);
+    append(text.slice(startOffset, endOffset), unit);
+    cursor = endOffset;
+  });
+  append(text.slice(cursor), -1);
   return stream;
 }
 
@@ -253,10 +250,49 @@ function pairCharacters(caption: LexicalCharacter[], worker: LexicalCharacter[])
     if (step !== 'right') endA -= 1;
     if (step !== 'left') endB -= 1;
   }
+  const unmatchedUnits = new Set(caption.slice(a, endA).map(({ unit }) => unit));
+  const unmatchedWords = new Set(worker.slice(b, endB).map(({ unit }) => unit));
+  // Recover complete, unique words inside the mismatch. Partial words,
+  // repeated spellings and crossing correspondences are ambiguous.
+  function uniqueWords(chars: LexicalCharacter[], start: number, end: number) {
+    const result = new Map<string, number>();
+    for (let i = start; i < end;) {
+      const unit = chars[i].unit;
+      const first = i;
+      let key = '';
+      while (i < end && chars[i].unit === unit) key += chars[i++].value;
+      if (unit < 0 || chars[first - 1]?.unit === unit || chars[i]?.unit === unit) continue;
+      result.set(key, result.has(key) ? -1 : unit);
+    }
+    return result;
+  }
+  const middle: Pair[] = [];
+  if (a < endA && b < endB) {
+    const workerWords = uniqueWords(worker, b, endB);
+    const matches: Pair[] = [];
+    for (const [key, unit] of uniqueWords(caption, a, endA)) {
+      const word = workerWords.get(key);
+      if (unit >= 0 && word !== undefined && word >= 0) matches.push({ unit, word });
+    }
+    let minimum = Infinity;
+    const laterMin = matches.map(() => Infinity);
+    for (let i = matches.length - 1; i >= 0; i--) {
+      laterMin[i] = minimum;
+      minimum = Math.min(minimum, matches[i].word);
+    }
+    let maximum = -1;
+    for (const [i, pair] of matches.entries()) {
+      if (maximum < pair.word && pair.word < laterMin[i]) {
+        middle.push(pair);
+        unmatchedUnits.delete(pair.unit);
+        unmatchedWords.delete(pair.word);
+      }
+      maximum = Math.max(maximum, pair.word);
+    }
+  }
   return {
-    pairs: [...prefix, ...suffix.reverse()].filter(({ unit, word }) => unit >= 0 && word >= 0),
-    unmatchedUnits: new Set(caption.slice(a, endA).map(({ unit }) => unit)),
-    unmatchedWords: new Set(worker.slice(b, endB).map(({ unit }) => unit)),
+    pairs: [...prefix, ...middle, ...suffix.reverse()].filter(({ unit, word }) => unit >= 0 && word >= 0),
+    unmatchedUnits, unmatchedWords,
     mappingFailure: a < endA || b < endB,
   };
 }
@@ -552,7 +588,7 @@ function evidenceBasis(
   const { id, text, startMs, endMs } = caption;
   return stageSignature({
     engine: wordHighlightEngineVersion, mediaFingerprint: mediaFingerprint(project),
-    target: { id, text, startMs, endMs }, context, overlapping, variant: variant.name, aliasesVersion: 1, unitsVersion: 1, clock,
+    target: { id, text, startMs, endMs }, context, overlapping, variant: variant.name, aliasesVersion: 2, unitsVersion: 1, clock,
   });
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   AppProfile,
   CaptionAppearance,
@@ -92,7 +92,8 @@ import { ReplaceMediaDialog, RestoreMediaDialog } from './components/ReplaceMedi
 import { GroupingPreview } from './components/GroupingPreview';
 import { analyzeCaptions, QA_PROFILES, resolveQaProfile } from './review';
 import { formatTimestamp } from './timestamp';
-import { captionTextForEditing } from './caption-text';
+import { reconcileDraftCaptionRows } from './caption-selection';
+import { captionTextForEditing, distributePreviewText } from './caption-text';
 import { useCaptionSelection } from './hooks/useCaptionSelection';
 import { reconcileCaptionSelection } from './caption-selection-validity';
 import { deferWorkspace } from './components/DeferredWorkspace';
@@ -261,27 +262,6 @@ function selectionIntentKey(value: { ids: string[]; startMs: number; endMs: numb
   return JSON.stringify([value.ids, value.startMs, value.endMs]);
 }
 
-function distributePreviewText(text: string, slots: CaptionSegment[]) {
-  if (!slots.length) return [];
-  const clean = text.trim();
-  if (!clean) return slots.map((caption) => ({ ...caption, text: '' }));
-  const segmenter = typeof Intl.Segmenter === 'function'
-    ? new Intl.Segmenter('km', { granularity: 'grapheme' })
-    : null;
-  const units = segmenter ? Array.from(segmenter.segment(clean), (item) => item.segment) : Array.from(clean);
-  const totalDuration = slots.reduce((sum, caption) => sum + Math.max(1, caption.endMs - caption.startMs), 0);
-  let cursor = 0;
-  let elapsed = 0;
-  return slots.map((caption, index) => {
-    if (index === slots.length - 1) return { ...caption, text: units.slice(cursor).join('').trim() };
-    elapsed += Math.max(1, caption.endMs - caption.startMs);
-    const target = Math.max(cursor + 1, Math.round(units.length * elapsed / totalDuration));
-    const value = units.slice(cursor, Math.min(units.length, target)).join('').trim();
-    cursor = Math.min(units.length, target);
-    return { ...caption, text: value };
-  });
-}
-
 export default function App() {
   const projectNavigationFocus = useProjectNavigationFocus();
   const [projects, setProjectItems] = useState<CaptionProjectSummary[]>([]);
@@ -423,6 +403,7 @@ export default function App() {
   const healthRequest = useRef(0);
   const [llmSettings, setLlmSettings] = useState<LlmSettingsStatus | null>(null);
   const [profile, setProfile] = useState<AppProfile | null>(null);
+  const preferenceWrites = useRef(new Map<keyof AppProfile['preferences'], Promise<AppProfile>>());
   const [bootLanguage] = useState(readInterfaceLanguage);
   const savedLanguage = profile?.preferences.interfaceLanguage;
   const interfaceLanguage = savedLanguage ?? bootLanguage ?? 'en';
@@ -535,13 +516,12 @@ export default function App() {
   const [proposalLoop, setProposalLoop] = useState(true);
   const [proposalEditedText, setProposalEditedText] = useState('');
   const [proposalAccuracyHint, setProposalAccuracyHint] = useState('');
-  // Export operates on saved captions. Keep the open proposal's local edits
-  // available if its result is reopened from Activity in this project visit.
-  const proposalBeforeExport = useRef<{
+  // Keep local comparison edits when this proposal is reopened during the same project visit.
+  const closedProposalDraft = useRef<{
     ticket: ProjectTicket; id: string; wording: string; hint: string; mode: RegenerationPreviewMode; loop: boolean;
   } | null>(null);
   useEffect(() => {
-    if (proposalBeforeExport.current?.ticket !== viewTicket) proposalBeforeExport.current = null;
+    if (closedProposalDraft.current?.ticket !== viewTicket) closedProposalDraft.current = null;
   }, [viewTicket]);
   const proposalViewRevision = useRef(0);
   const currentProposal = useRef(proposal); currentProposal.current = proposal;
@@ -942,7 +922,7 @@ export default function App() {
       // Yield without pausing or seeking: the native control now owns playback.
       for (const timer of playbackTimers.current) window.clearTimeout(timer);
       playbackTimers.current.clear();
-    });
+    }, kind === 'review' ? () => onReviewEnded(element) : undefined);
   }
   function stopEffectReplay() {
     effectReplayController.current?.abort();
@@ -1336,9 +1316,9 @@ export default function App() {
 
   useEffect(() => {
     if (!proposal) return;
-    const saved = proposalBeforeExport.current;
+    const saved = closedProposalDraft.current;
     const resume = saved?.id === proposal.id && projectScope.current.isCurrent(saved.ticket) ? saved : null;
-    proposalBeforeExport.current = null;
+    closedProposalDraft.current = null;
     setProposalPreviewMode(resume?.mode ?? 'proposed');
     setProposalLoop(resume?.loop ?? true);
     setProposalEditedText(resume?.wording ?? captionTextForEditing(proposal.proposedCaptions));
@@ -1565,11 +1545,7 @@ export default function App() {
   const updateDraft = (next: CaptionSegment[], preferredSelectionId?: string, reason: DraftChangeReason = 'metadata') => {
     stopEffectReplay();
     if (workspaceTool === 'timeline') cancelPlayback();
-    const previous = new Map(draftRef.current.map((caption) => [caption.id, caption]));
-    next = next.map((caption) => {
-      const before = previous.get(caption.id);
-      return before ? reconcileCaptionWordTiming(before, caption) : caption;
-    });
+    next = reconcileDraftCaptionRows(draftRef.current, next, reason === 'structure');
     // Export and review consume array order. Keep moved captions chronological.
     if (reason === 'timing') next = [...next].sort((left, right) => left.startMs - right.startMs || left.endMs - right.endMs);
     setDraft(next);
@@ -1749,10 +1725,26 @@ export default function App() {
     if (!profile) return;
     const expected = { ...profile, preferences: { ...profile.preferences, ...patch } };
     setProfile((current) => current ? { ...current, preferences: { ...current.preferences, ...patch } } : current);
-    try {
-      const received = await api.patchProfile({ preferences: patch });
-      setProfile((current) => reconcileProfileAcknowledgement(current, expected, received, { preferences: patch }));
-    } catch { /* Retain the existing optimistic local preference behavior. */ }
+    const keys = Object.keys(patch) as Array<keyof AppProfile['preferences']>;
+    const previous = keys.map(key => preferenceWrites.current.get(key));
+    const write = (async () => {
+      // Overlapping writes need the previous acknowledgement for ordering and
+      // rollback. Independent controls can send their PATCH immediately.
+      const prior = previous.some(Boolean) ? await Promise.all(previous) : [];
+      try {
+        return await api.patchProfile({ preferences: patch });
+      } catch {
+        setError(t('notices.save.preferenceFailed'));
+        const rollback = Object.fromEntries(keys.map((key, i) => [key, (prior[i] ?? profile).preferences[key]]));
+        return { ...profile, preferences: { ...profile.preferences, ...rollback } };
+      }
+    })();
+    for (const key of keys) preferenceWrites.current.set(key, write);
+    const confirmed = await write;
+    const owned = keys.filter(key => preferenceWrites.current.get(key) === write);
+    for (const key of owned) preferenceWrites.current.delete(key);
+    const fields = Object.fromEntries(owned.map(key => [key, patch[key]]));
+    setProfile(current => reconcileProfileAcknowledgement(current, expected, confirmed, { preferences: fields }));
   };
 
   const setInterfaceLanguage = async (next: Locale) => {
@@ -2027,7 +2019,14 @@ export default function App() {
               const changes = response.applied;
               if (changes.length) {
                 applied = true;
-                if (intent === 'apply') setWordBatchUndo({ ticket, applied: changes });
+                if (intent === 'apply') {
+                  if ((response.publicationNumber ?? 1) > 1) {
+                    setWordBatchUndo(null);
+                    setNotice(t('notices.wordTiming.savedRestoreFromHistory'));
+                  } else {
+                    setWordBatchUndo({ ticket, applied: changes });
+                  }
+                }
               }
               publishWordBatchMutation(response.project, ticket, editRevision, changes,
                 changes.length ? wordHighlightBatchSaveBasis(basis, changes) : basis,
@@ -2279,12 +2278,12 @@ export default function App() {
     setError('');
     try {
       if (!await saveBeforeSwitch('activity', job.id, () => isCurrentOperation(intent) && pendingJobResult.current === pending)) return;
-      const returning = proposalBeforeExport.current;
+      const returning = closedProposalDraft.current;
       ticket = beginNavigation();
       // Reopening a result starts a new read epoch even within the same media.
       if (returning?.ticket === intent.ticket && returning.id === job.proposalId
         && (job.resultProjectId || job.projectId) === project?.id) {
-        proposalBeforeExport.current = { ...returning, ticket };
+        closedProposalDraft.current = { ...returning, ticket };
       }
       navigationRevision = operationRevision.current;
       projectOpen.current = pending.request;
@@ -2549,7 +2548,11 @@ export default function App() {
     if (reviewMode) schedulePlayback(replaySelection);
   };
 
-  const closeComparison = () => {
+  const closeComparison = (preserveDraft = true) => {
+    if (preserveDraft && proposal) {
+      closedProposalDraft.current = { ticket: viewTicket, id: proposal.id, wording: proposalEditedText,
+        hint: proposalAccuracyHint, mode: proposalPreviewMode, loop: proposalLoop };
+    }
     if (document.activeElement === document.body || document.activeElement?.closest('.workspace-inspector')) {
       document.querySelector<HTMLElement>('.workspace-tools-menu > summary')?.focus();
     }
@@ -2623,6 +2626,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  const onReviewEnded = useEffectEvent((element: HTMLMediaElement) => {
+    if (reviewMode && media.current === element && (profile?.preferences.autoLoopReview ?? true)) playReviewSelection('focus');
+  });
   const onMediaTimeUpdate = (element: HTMLMediaElement) => {
     if (media.current !== element || !projectScope.current.isCurrent(viewTicket)) return;
     setTime(element.currentTime);
@@ -2637,14 +2643,14 @@ export default function App() {
       return;
     }
     const autoLoop = profile?.preferences.autoLoopReview ?? true;
-    const reviewPostRoll = reviewTailMs(reviewPlaybackPass.current);
+    const reviewEndMs = Math.min(selection.endMs + reviewTailMs(reviewPlaybackPass.current), mediaDurationMs || Infinity);
     if (reviewMode && owner?.active && owner.media === element && owner.kind === 'review'
-      && selection.captions.length && !element.paused && element.currentTime * 1000 >= selection.endMs + reviewPostRoll) {
+      && selection.captions.length && !element.paused && element.currentTime * 1000 >= reviewEndMs) {
       if (autoLoop) playReviewSelection('focus');
       else {
         cancelPlayback();
         element.pause();
-        element.currentTime = (selection.endMs + reviewPostRoll) / 1000;
+        element.currentTime = reviewEndMs / 1000;
       }
     }
   };
@@ -2884,10 +2890,10 @@ export default function App() {
     if (projectMediaKey(fresh) !== ticket.key || JSON.stringify(withCaptionWordTimings(fresh).captions) !== captionSnapshot) {
       throw new Error(t('notices.media.savedProjectChanged'));
     }
-    const freshContext = {
-      description: fresh.transcriptionContext?.description?.trim() || '',
-      vocabulary: uniqueLines(profile?.defaultVocabulary, fresh.transcriptionContext?.vocabulary),
-    };
+    const freshContext = accuracyPayload({
+      description: fresh.transcriptionContext?.description || '',
+      vocabulary: (fresh.transcriptionContext?.vocabulary || []).join('\n'),
+    }, profile?.defaultVocabulary);
     let contextSaved = false;
     if (!sameAccuracyContext(localContext, freshContext)) {
       if (!sameAccuracyContext(fresh.transcriptionContext, acknowledgedContext)) {
@@ -3164,9 +3170,9 @@ export default function App() {
   const generate = async () => {
     if (!project || busy || currentProjectActiveJob || generationModelWrite.current || generationPreparation.current || mediaMutationInFlight.current) return;
     if (generationNeedsCheck) { openActivityFromNotice(); void refreshJobs({ feedback: true }); return; }
-    if (llmSettings?.configured === false) { openSettings('ai'); return; }
+    if (generationNeedsAiSetup) { openSettings('ai'); return; }
     if (health?.timing.configured === false) { openSettings('doctor'); void runDoctor(); return; }
-    if (!llmSettings || !health) {
+    if ((!legacy && !llmSettings) || !health) {
       if (generationSetupFailed) setStartupAttempt((attempt) => attempt + 1);
       return;
     }
@@ -3185,7 +3191,10 @@ export default function App() {
         || draftEditRevision.current !== editRevision
         || accuracyDraft.current.editRevision !== contextRevision) return;
       const fullDuration = targetProject.transcript?.timing?.audioDurationMs;
-      if (targetProject.transcript?.tokens?.length && fullDuration) {
+      if (legacy) {
+        const { filename, size } = targetProject.media;
+        await startJob(intent, () => api.startTimingRebuild(targetProject.id, (saved ?? targetProject).updatedAt, { filename, size }), t('editor.generation.rebuildQueued'));
+      } else if (hasHybrid && fullDuration) {
         await startJob(intent, () => api.startRegenerationJob(targetProject.id, 0, fullDuration, requestContext, { filename: targetProject.media.filename, size: targetProject.media.size }, targetProject.generationModel ?? 'automatic'), t('editor.generation.regenerationQueued'));
       } else {
         await startJob(intent, () => api.startTranscribeJob(targetProject.id, requestContext, { filename: targetProject.media.filename, size: targetProject.media.size }, Boolean(targetProject.transcript), targetProject.generationModel ?? 'automatic'), t('editor.generation.generationQueued'));
@@ -3522,8 +3531,9 @@ export default function App() {
           preview,
         );
         if (!projectScope.current.isCurrent(ticket) || projectMediaKey(result) !== ticket.key) return;
-        rememberSavedCaptions(result);
         if (version !== draftVersion.current) {
+          // The retained draft still descends from the pre-grouping captions.
+          rememberSavedCaptions(result, false);
           captureUnfinishedRecovery();
           setNotice(t('notices.grouping.savedWithNewerEdits'));
           return;
@@ -3649,7 +3659,7 @@ export default function App() {
         mode !== 'reject',
       );
       if (published === 'stale') return;
-      closeComparison();
+      closeComparison(false);
       if (published === 'applied') setNotice(mode === 'reject' ? t('notices.compare.discarded') : t('notices.compare.applied', { mode: t(mode === 'all' ? 'notices.compare.applyAll' : mode === 'text-only' ? 'notices.compare.applyTextOnly' : 'notices.compare.applyTimingOnly') }));
     } catch (reason) { if (projectScope.current.isCurrent(ticket)) setError(reason instanceof Error ? reason.message : t('notices.compare.applyFailed'), reason instanceof ApiRequestError); }
     finally { if (projectScope.current.isCurrent(ticket)) setBusy(''); }
@@ -3850,9 +3860,12 @@ export default function App() {
     if (dirtyRef.current || draftEditRevision.current !== editRevision || JSON.stringify(draftRef.current) !== captionSnapshot) {
       throw new Error(t('notices.transfer.changedDuringPreparation'));
     }
-    const expected = createCaptionData({ captions: draftRef.current }).captions;
+    const expected = createCaptionData({ captions: draftRef.current, appearance: needsAppearance ? previewAppearance : undefined });
+    if (needsAppearance && JSON.stringify(normalizeCaptionAppearance(summary.snapshot.appearance)) !== JSON.stringify(normalizeCaptionAppearance(expected.appearance))) {
+      throw new Error(t('notices.transfer.savedAppearanceChanged'));
+    }
     if (summary.media.filename !== target.media.filename || summary.media.size !== target.media.size
-      || JSON.stringify(summary.snapshot.captions) !== JSON.stringify(expected)) {
+      || JSON.stringify(summary.snapshot.captions) !== JSON.stringify(expected.captions)) {
       throw new Error(t('notices.transfer.savedCaptionsChanged'));
     }
     return { summary, captionSnapshot, basis: { expectedMedia: summary.media, expectedRevision: summary.revision } };
@@ -4361,13 +4374,14 @@ export default function App() {
     : null;
   const timingConfigured = health?.timing.configured ?? true;
 
-  const generationSetupFailed = (!health && startupErrors.includes('System status')) || (!llmSettings && startupErrors.includes('AI connection'));
-  const generationSetupMissing = llmSettings?.configured === false || health?.timing.configured === false;
-  const checkingGenerationSetup = !generationSetupMissing && (!llmSettings || !health) && !generationSetupFailed;
+  const generationNeedsAiSetup = !legacy && llmSettings?.configured === false;
+  const generationSetupFailed = (!health && startupErrors.includes('System status')) || (!legacy && !llmSettings && startupErrors.includes('AI connection'));
+  const generationSetupMissing = generationNeedsAiSetup || health?.timing.configured === false;
+  const checkingGenerationSetup = !generationSetupMissing && ((!legacy && !llmSettings) || !health) && !generationSetupFailed;
   const generationPending = Boolean(busy || currentProjectActiveJob || generationPreparing || generationModelSaving || mediaMutationStatus);
   const generationNeedsCheck = uncertainJobs.some((item) => item.key === mediaKey && item.captionJob);
   const generationLabelKey = currentProjectActiveJob ? 'editor.generation.busy' : generationPreparing ? 'editor.generation.submitting' : generationNeedsCheck ? 'editor.generation.checkActivity'
-    : llmSettings?.configured === false ? 'editor.generation.connectAi' : health?.timing.configured === false ? 'editor.generation.systemCheck'
+    : generationNeedsAiSetup ? 'editor.generation.connectAi' : health?.timing.configured === false ? 'editor.generation.systemCheck'
     : generationSetupFailed ? 'editor.generation.retryChecks' : checkingGenerationSetup ? 'editor.generation.checking'
     : legacy ? 'editor.generation.rebuild' : 'editor.generation.generate';
   const generationLabel = translate('en', generationLabelKey);
@@ -4415,8 +4429,6 @@ export default function App() {
   };
   const selectStage = (next: Stage) => {
     if (next === 'export' && proposal) {
-      proposalBeforeExport.current = { ticket: viewTicket, id: proposal.id, wording: proposalEditedText,
-        hint: proposalAccuracyHint, mode: proposalPreviewMode, loop: proposalLoop };
       closeComparison();
       setReviewMode(false);
       workspaceEntryFocus.current = { ticket: viewTicket, tool: 'export', previous: document.activeElement };
@@ -4936,9 +4948,9 @@ export default function App() {
       }
       toolbar={!proposal && stage === 'captions' ? (
         <div className="workspace-tool-strip">
-            {(!showGeneration || draft.length > 0) && <nav aria-label={t('workspace.tools')}>
+            {(!showGeneration || legacy || draft.length > 0) && <nav aria-label={t('workspace.tools')}>
               {draft.length > 0 && <button className={workspaceTool === 'timeline' ? 'active' : ''} aria-pressed={workspaceTool === 'timeline'} onClick={() => chooseWorkspaceTool('timeline')}><AudioLines size={16}/><span>{t('workspace.fineTiming')}</span></button>}
-              {!showGeneration && <button className={workspaceTool === 'accuracy' ? 'active' : ''} aria-pressed={workspaceTool === 'accuracy'} onClick={toggleAccuracyToolbar}><BookOpenText size={16}/><span>{t('workspace.accuracy')}</span></button>}
+              {(!showGeneration || legacy) && <button className={workspaceTool === 'accuracy' ? 'active' : ''} aria-pressed={workspaceTool === 'accuracy'} onClick={toggleAccuracyToolbar}><BookOpenText size={16}/><span>{t('workspace.accuracy')}</span></button>}
               {hasHybrid && <button className={workspaceTool === 'rhythm' ? 'active' : ''} aria-pressed={workspaceTool === 'rhythm'} onClick={() => chooseWorkspaceTool('rhythm')}><Group size={16}/><span>{t('grouping.title')}</span></button>}
             </nav>}
           </div>
@@ -5151,14 +5163,14 @@ export default function App() {
               <span><label htmlFor="accuracy-context-vocabulary">{t('accuracy.terms')}</label> <b aria-hidden="true">{vocabularyLines.length}</b><span id="accuracy-vocabulary-count" hidden>{t('accuracy.termCount', { count: vocabularyLines.length })}</span></span>
               <textarea id="accuracy-context-vocabulary" aria-describedby={`accuracy-vocabulary-count accuracy-vocabulary-help${globalGlossaryMessage ? ' accuracy-global-glossary-feedback' : ''}`} rows={5} value={vocabularyText} onChange={(event) => editAccuracyFields({ vocabulary: event.target.value })} placeholder={t('accuracy.termsExample')}/>
             </div>
-            {hasHybrid && generationOptions}
+            {project.transcript && generationOptions}
             <div className="accuracy-help"><span id="accuracy-vocabulary-help">{messagesFor(interfaceLanguage).tr('accuracy.aliasesHelp', {}, {})}</span><div className="accuracy-actions"><button aria-disabled={!!busy || globalGlossarySaving || undefined} aria-busy={globalGlossarySaving || undefined} onClick={() => void saveDefaultGlossary()}>{globalGlossarySaving ? t('accuracy.savingGlossary') : t('accuracy.saveGlossary')}</button><button disabled={!!busy || textComposing || saveConflict} onClick={() => void saveContext()}><Save size={15}/>{t('accuracy.saveContext')}</button>{hasHybrid && <button className="context-regenerate" disabled={generationPending || checkingGenerationSetup} onClick={() => void generate()}><RefreshCw size={15}/>{generationSetupMissing || generationSetupFailed || generationNeedsCheck ? (t(generationLabelKey) || generationLabel) : t('accuracy.improveAll')}</button>}</div>{globalGlossaryMessage && <p id="accuracy-global-glossary-feedback" className="profile-form-feedback" role={globalGlossaryFeedback.error ? 'alert' : 'status'}>{globalGlossaryMessage}</p>}</div>
           </div>}
 
           {showGeneration && <div className={`transcribe-card ${legacy ? 'legacy' : ''}`}>
-            <Captions size={28} aria-hidden="true"/><div><strong>{generationSetupMissing ? t('editor.generation.finishSetup') : legacy ? t('editor.generation.rebuildTiming') : t('editor.generation.fromAudio')}</strong><span>{llmSettings?.configured === false ? t('editor.generation.connectHelp') : health?.timing.configured === false ? t('editor.generation.timingHelp') : legacy ? t('editor.generation.rebuildHelp') : t('editor.generation.createHelp')}</span></div>
-            <button className="primary" disabled={generationPending || checkingGenerationSetup} onClick={() => void generate()}>{currentProjectActiveJob || generationPreparing ? <LoaderCircle className="spin" size={18}/> : llmSettings?.configured === false ? <KeyRound size={18}/> : <Captions size={18}/>} {t(generationLabelKey)}</button>
-            <div className="generation-accuracy">
+            <Captions size={28} aria-hidden="true"/><div><strong>{generationSetupMissing ? t('editor.generation.finishSetup') : legacy ? t('editor.generation.rebuildTiming') : t('editor.generation.fromAudio')}</strong><span>{generationNeedsAiSetup ? t('editor.generation.connectHelp') : health?.timing.configured === false ? t('editor.generation.timingHelp') : legacy ? t('editor.generation.rebuildHelp') : t('editor.generation.createHelp')}</span></div>
+            <button className="primary" disabled={generationPending || checkingGenerationSetup} onClick={() => void generate()}>{currentProjectActiveJob || generationPreparing ? <LoaderCircle className="spin" size={18}/> : generationNeedsAiSetup ? <KeyRound size={18}/> : <Captions size={18}/>} {t(generationLabelKey)}</button>
+            {!legacy && <div className="generation-accuracy">
               <div className="generation-accuracy-copy">
                 <BookOpenText size={18} aria-hidden="true"/>
                 <div>
@@ -5177,8 +5189,8 @@ export default function App() {
               }}>
                 {hasSavedContext ? t('editor.generation.editContext') : t('editor.generation.addContext')} <ChevronRight size={14} aria-hidden="true"/>
               </button>
-            </div>
-            {generationOptions}
+            </div>}
+            {!legacy && generationOptions}
           </div>}
 
           {workspaceTool === 'details' && hasHybrid && (() => {

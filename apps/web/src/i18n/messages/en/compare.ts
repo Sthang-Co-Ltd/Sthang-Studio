@@ -1,5 +1,6 @@
 export const compareMessages = {
   dock: {
+    singleListen: 'Only one listen succeeded. Studio could not compare two listens.',
     deepVerify: 'Checked more carefully',
     retimed: 'Re-timed your wording',
     builtOnWording: 'Built on your wording',

@@ -39,9 +39,9 @@ interface Props {
   menuOpen: boolean;
   menu: ReactNode;
   timestampDrafts?: { start: InvalidTimestampDrafts; end: InvalidTimestampDrafts };
-  registerRow(id: string, key: string, element: HTMLDivElement | null): void;
+  registerRow(id: string, key: string, actionKey: string, element: HTMLDivElement | null): void;
   registerText(id: string, element: HTMLTextAreaElement | null): void;
-  dispatch(id: string, event: CaptionRowEvent): boolean | void;
+  dispatch(index: number, event: CaptionRowEvent): boolean | void;
 }
 
 const qualityIcon = (caption: CaptionSegment) => caption.timingSource === 'manual'
@@ -65,12 +65,13 @@ export const CaptionRow = memo(function CaptionRow({
   if (typeof window !== 'undefined' && import.meta.env?.DEV) {
     (window as unknown as { __STHANG_TEST_HOOKS__?: { onCaptionRowRender?: (id: string) => void } }).__STHANG_TEST_HOOKS__?.onCaptionRowRender?.(caption.id);
   }
-  const rowRef = useCallback((element: HTMLDivElement | null) => registerRow(caption.id, rowKey, element), [caption.id, rowKey, registerRow]);
+  const actionKey = index + ':' + caption.id;
+  const rowRef = useCallback((element: HTMLDivElement | null) => registerRow(caption.id, rowKey, actionKey, element), [caption.id, rowKey, actionKey, registerRow]);
   const textRef = useCallback((element: HTMLTextAreaElement | null) => {
     if (rowKey.startsWith('0:')) registerText(caption.id, element);
   }, [caption.id, rowKey, registerText]);
   const destructiveLocked = caption.textLocked || caption.timingLocked;
-  const send = (event: CaptionRowEvent) => dispatch(caption.id, event);
+  const send = (event: CaptionRowEvent) => dispatch(index, event);
   const rowState = selected && active ? t('editor.row.selectedAtPlayhead')
     : selected ? t('editor.row.selectedForEditing') : active ? t('editor.row.atPlayhead') : undefined;
   return <div
@@ -115,7 +116,7 @@ export const CaptionRow = memo(function CaptionRow({
         </> : <span>{t('editor.row.suggested')}</span>}
       </div>}
     </div>
-    <div className="row-actions" data-caption-menu={caption.id}
+    <div className="row-actions" data-caption-menu={actionKey}
       onPointerDownCapture={(event) => {
         const button = (event.target as Element).closest('button');
         send({ type: 'pointerAction', button: event.isPrimary && event.button === 0 && button && !button.disabled ? button : null });

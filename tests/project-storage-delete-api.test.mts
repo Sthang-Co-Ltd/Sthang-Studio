@@ -248,7 +248,7 @@ const cachedPreview = `
   const recordFile = path.join(path.dirname(config.dataFile), 'projects', 'good.json');
   const sourceFile = path.join(config.uploadDir, sourceRecord.media.filename);
   const sourceStat = await fs.lstat(sourceFile);
-  const signature = createHash('sha256').update(JSON.stringify(['preview-h264-aac-v1', sourceRecord.media.filename,
+  const signature = createHash('sha256').update(JSON.stringify(['preview-h264-aac-v2', sourceRecord.media.filename,
     sourceRecord.media.size, sourceStat.size, sourceStat.mtimeMs, sourceStat.ino])).digest('hex');
   const previewDirectory = path.join(config.cacheDir, 'media-previews', 'good');
   const filename = signature + '.' + 'a'.repeat(32) + '.mp4';

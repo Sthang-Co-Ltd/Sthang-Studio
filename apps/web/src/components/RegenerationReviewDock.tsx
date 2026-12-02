@@ -188,6 +188,10 @@ export function RegenerationReviewDock({
 
     <p className="regen-summary">{summary}</p>
 
+    {proposal.strategy === 'deep-verify' && (proposal.candidates?.length ?? 0) < 2 && <div className="regen-honesty-note warning" role="note">
+      <Lightbulb size={15}/><span>{t('compare.dock.singleListen')}{reason && <> <span data-server-text={reasonKey ? undefined : true}>{reasonKey ? t(reasonKey) : reason}</span></>}</span>
+    </div>}
+
     {change && <button className="regen-change-focus" onClick={() => { onSeek(Math.max(0, change.startMs - 350)); onReplay(change.startMs); }} aria-label={t('compare.dock.playChange', { range: changeRange })}>
       <span>{changeRange}</span>
       {change.protectedByLock && <em><LockKeyhole size={11}/>{t('compare.dock.locked')}</em>}

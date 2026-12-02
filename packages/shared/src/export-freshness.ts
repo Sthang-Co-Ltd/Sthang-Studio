@@ -1,6 +1,6 @@
 import type { CaptionProject } from './index.js';
 import { createCaptionData, serializeCaptionFile, type CaptionFileFormat } from './caption-interchange.js';
-import { normalizeCaptionAppearance } from './caption-settings.js';
+import { isVideoProject, normalizeCaptionAppearance } from './caption-settings.js';
 import { compileHighlightPlan, hasWordTimingEvidence, hydrateCaptionWordTimings, resolveCaptionWordTiming } from './word-timing.js';
 
 export type ExportEvidenceFormat = CaptionFileFormat | 'video';
@@ -11,11 +11,27 @@ export interface ExportEvidence {
   preparedAt: string;
 }
 
-/** Canonical content basis, shared by local server receipts and browser comparisons. */
-export function exportContentBasis(project: CaptionProject, format: ExportEvidenceFormat): string {
+export const EXPORT_HISTORY_WITH_TIMELINE = 'application/vnd.sthang.export-history+json';
+export interface CaptionHandoffTimeline {
+  projectId: string;
+  media: Pick<CaptionProject['media'], 'filename' | 'size' | 'mimeType'>;
+  durationMs?: number;
+}
+
+/** Only a project with a recorded bound can extend it to the probed video end. */
+export function captionFileDurationMs(project: CaptionProject, videoDurationMs?: number): number | undefined {
+  const positiveMs = (ms: unknown) => typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : 0;
+  const recorded = Math.max(positiveMs(project.transcript?.timing?.audioDurationMs),
+    positiveMs('durationMs' in project.media ? project.media.durationMs : undefined));
+  if (!recorded) return undefined;
+  return isVideoProject(project) ? Math.max(recorded, positiveMs(videoDurationMs)) : recorded;
+}
+
+/** Omit the duration to use the project's recorded bound. A resolved null means the serializer has no bound. */
+export function exportContentBasis(project: CaptionProject, format: ExportEvidenceFormat, durationMs: number | null = captionFileDurationMs(project) ?? null): string {
   const hydrated = hydrateCaptionWordTimings(project);
   const appearance = normalizeCaptionAppearance(project.captionAppearance);
-  const input = { captions: hydrated.captions, appearance, durationMs: project.transcript?.timing?.audioDurationMs };
+  const input = { captions: hydrated.captions, appearance, durationMs: durationMs ?? undefined };
   let content: unknown;
   if (['srt', 'vtt', 'ttml', 'word-srt', 'word-vtt', 'data'].includes(format)) {
     content = serializeCaptionFile(input, format as Exclude<CaptionFileFormat, 'ass' | 'bundle'>).text;

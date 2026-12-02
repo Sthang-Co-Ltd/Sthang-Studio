@@ -6,6 +6,7 @@ import { planCaptionRenderStates, type CaptionAppearance, type CaptionPreviewFra
 import { config } from '../config.js';
 import { validateCaptionOverflow, invalidateCaptionOverflowCache } from './caption-overflow.js';
 import { buildAssCaptionFilter, buildAssDocument, preparePreviewFonts } from './caption-renderer.js';
+import { parsePreviewBboxes } from './caption-preview-bbox.js';
 import type { FontLease } from './preview-font-cache.js';
 
 type Bounds = CaptionPreviewFrame['bounds'];
@@ -85,6 +86,7 @@ export function previewSample(input: FrameInput, atMs: number) {
 
 interface PendingFrame {
   png?: Buffer;
+  bboxLog: string;
   bounds?: Bounds;
   focusBounds?: Bounds;
   resolve(frame: Omit<CaptionPreviewFrame, 'atMs'>): void;
@@ -122,10 +124,13 @@ class NativePreviewWorker {
   private start() {
     const ass = buildAssCaptionFilter(path.join(this.directory, 'captions.ass'), this.lease.directory);
     const split = this.focus ? 'split=3[black][whitebase][focusbase]' : 'split[black][whitebase]';
-    const focus = this.focus ? `;[focusbase]${buildAssCaptionFilter(path.join(this.directory, 'focus.ass'), this.lease.directory)},format=gray,bbox@focus=min_val=1,nullsink` : '';
+    // An empty bbox and the first line of a split record both end after pts_time.
+    // Mark each branch after bbox so either stderr or the PNG can arrive first.
+    const bboxSink = (kind: 'caption' | 'focus') => `bbox@${kind}=min_val=1,showinfo@${kind}_end=checksum=0,nullsink`;
+    const focus = this.focus ? `;[focusbase]${buildAssCaptionFilter(path.join(this.directory, 'focus.ass'), this.lease.directory)},format=gray,${bboxSink('focus')}` : '';
     // Same black/white coverage recovery as the one-shot/export reference. Never
     // substitute ASS's alpha plane (which double-applies opacity on some builds).
-    const filter = `[0:v]scale=${this.width}:${this.height},setsar=1,format=rgba,settb=1/1000,setpts=0,${split};[black]${ass},split[ink][subtract];[whitebase]lutrgb=r=255:g=255:b=255,${ass}[white];[white][subtract]blend=all_mode=subtract,format=gbrp,extractplanes=r,lut=y=255-val,split[alpha][mask];[ink][alpha]alphamerge,${this.alphaMode ? 'setparams=alpha_mode=premultiplied,' : ''}unpremultiply=inplace=1,format=rgba[png];[mask]bbox@caption=min_val=1,nullsink${focus}`;
+    const filter = `[0:v]scale=${this.width}:${this.height},setsar=1,format=rgba,settb=1/1000,setpts=0,${split};[black]${ass},split[ink][subtract];[whitebase]lutrgb=r=255:g=255:b=255,${ass}[white];[white][subtract]blend=all_mode=subtract,format=gbrp,extractplanes=r,lut=y=255-val,split[alpha][mask];[ink][alpha]alphamerge,${this.alphaMode ? 'setparams=alpha_mode=premultiplied,' : ''}unpremultiply=inplace=1,format=rgba[png];[mask]${bboxSink('caption')}${focus}`;
     const child = spawn(this.executable, [
       '-hide_banner', '-loglevel', 'info', '-nostats', '-nostdin',
       '-threads', '1', '-probesize', '32', '-analyzeduration', '0', '-fpsprobesize', '0',
@@ -154,16 +159,27 @@ class NativePreviewWorker {
     });
     child.stderr.on('data', (chunk: Buffer) => {
       this.line += String(chunk);
-      const lines = this.line.split(/\r?\n/);
+      const lines = this.line.split(/\r\n|\r|\n/);
       this.line = (lines.pop() || '').slice(-16_384);
       for (const line of lines) {
-        const kind = /\[bbox@(caption|focus) [^\]]*\].*\bn:\d+/.exec(line)?.[1];
-        if (!kind || !this.pending) continue;
-        const box = /\bx1:(\d+) x2:(\d+) y1:(\d+) y2:(\d+) w:(\d+) h:(\d+)/.exec(line);
-        const bounds = box && Number(box[5]) > 0 && Number(box[6]) > 0
-          ? { x: Number(box[1]), y: Number(box[3]), width: Number(box[5]), height: Number(box[6]) } : null;
-        if (kind === 'caption') this.pending.bounds = bounds;
-        else this.pending.focusBounds = bounds;
+        const pending = this.pending;
+        if (!pending) continue;
+        if (/\[bbox@|^\s*(?:x1:|n:\d+)/.test(line)) {
+          if (pending.bboxLog.length + line.length > 32_768) {
+            void this.dispose(new Error('Caption preview exceeded its bounds log limit.'));
+            return;
+          }
+          pending.bboxLog += line + '\n';
+        }
+        const ends = line.matchAll(/\[showinfo@(caption|focus)_end\s+@\s+[^\]]+\]\s+n:\s*(\d+)\b/g);
+        for (const [, kind, index] of ends) {
+          const box = parsePreviewBboxes(pending.bboxLog, this.width, this.height)
+            .find((row) => row[1] === kind && row[2] === index);
+          const bounds = box && Number(box[7]) > 0 && Number(box[8]) > 0
+            ? { x: Number(box[3]), y: Number(box[5]), width: Number(box[7]), height: Number(box[8]) } : null;
+          if (kind === 'caption') pending.bounds = bounds;
+          else pending.focusBounds = bounds;
+        }
         this.complete();
       }
     });
@@ -221,7 +237,7 @@ class NativePreviewWorker {
         await this.writing;
         signal?.throwIfAborted(); this.controller.signal.throwIfAborted();
         const frame = await new Promise<Omit<CaptionPreviewFrame, 'atMs'>>((resolve, reject) => {
-          this.pending = { resolve, reject };
+          this.pending = { bboxLog: '', resolve, reject };
           if (!this.child) this.start();
           this.child!.stdin.write(seeds[this.sequence++ % 2]);
         });

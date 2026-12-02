@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
+import { Transform } from 'node:stream';
 import { buildCaptionWordTiming, DEFAULT_CAPTION_APPEARANCE, type CaptionSegment, type TimedToken, type VideoExportCapabilities } from '@kcs/shared';
 
 import { installNativePreviewRecorder } from './diagnostics/native-preview-recorder.mjs';
@@ -57,6 +58,45 @@ test('the first persistent frame completes without another seed or closing stdin
     assert.equal(after.workers, 1, 'transport must remain alive for the next request');
     assert.deepEqual(actual, expected);
   } finally { await disposePersistentCaptionPreviews('first-frame'); }
+});
+
+test('a focus bbox header and its later attributed coordinates reach the warm frame together', async (t) => {
+  await disposePersistentCaptionPreviews();
+  const input = parseCaptionPreviewInput({ captions: [{ text: 'ខ្មែរ', startMs: 0, endMs: 1000 }],
+    timesMs: [200], focusIndices: [0], appearance, resolution: 'source' });
+  const expected = await renderCaptionPreview(input, capabilities);
+  assert.ok(expected.frames[0].focusBounds);
+  const spawn = childProcess.spawn;
+  let focusHeaders = 0;
+  const hook = t.mock.method(childProcess, 'spawn', (exe: string, args: string[], options: childProcess.SpawnOptions) => {
+    const child = spawn(exe, args, options);
+    if (!args.includes('-reinit_filter')) return child;
+    let tail = '';
+    const split = new Transform({ transform(bytes, _encoding, done) {
+      const lines = (tail + bytes.toString()).split('\n');
+      tail = lines.pop()!;
+      for (const line of lines) {
+        if (/\[bbox@focus @ [^\]]+\]\s+n:\d+/.test(line)) focusHeaders++;
+        const box = /^(\[bbox@focus @ [^\]]+\] )(n:\d+ pts:\S+ pts_time:\S+) (x1:.*)/.exec(line);
+        if (box) {
+          this.push(box[1] + box[2] + 'Application provided invalid dts\n');
+          this.push(box[1] + box[3] + '\n');
+        } else this.push(line + '\n');
+      }
+      done();
+    } });
+    child.stderr!.pipe(split);
+    Object.defineProperty(child, 'stderr', { value: split });
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    const before = persistentPreviewDiagnostics();
+    const result = await renderCaptionPreview(input, capabilities, undefined, { projectId: 'split-focus', mediaIdentity: 'v1' });
+    assert.equal(focusHeaders, 1);
+    assert.deepEqual(result, expected);
+    assert.equal(persistentPreviewDiagnostics().fallbacks, before.fallbacks);
+  } finally { hook.mock.restore(); syncBuiltinESMExports(); await disposePersistentCaptionPreviews(); }
 });
 
 test('a real FFmpeg process survives appearance changes with byte-identical native PNGs and bounds', async () => {

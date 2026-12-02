@@ -186,6 +186,24 @@ test('a delayed preset save acknowledgement cannot replace another tab\'s newer 
   } finally { gate.release(); }
 });
 
+test('an HEVC-only host offers the supported codec without creating an export job', async ({ page }) => {
+  state.capabilities = { ...structuredClone(capabilities), encoders: [
+    ...capabilities.encoders.map((encoder) => ({ ...encoder, available: false })),
+    { id: 'nvidia', label: 'Synthetic HEVC GPU', codec: 'hevc', encoder: 'hevc_nvenc', hardware: true, available: true },
+  ] };
+  await openProject(page);
+  await openExport(page);
+  await video(page).click();
+  await openAdvanced(page);
+  const codec = page.getByLabel('Codec', { exact: true });
+  await expect(codec).toHaveValue('hevc');
+  await expect(codec.locator('option')).toHaveCount(1);
+  await expect(page.getByLabel('Encoder', { exact: true })).toHaveValue('auto');
+  await expect(page.getByText(/H\.264 is unavailable on this PC/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Render captioned video', exact: true })).toBeEnabled();
+  noAutomaticWork([state]);
+});
+
 test('a delayed capability fallback keeps another tab\'s newer persisted output choices', async ({ page, context }) => {
   state.capabilities = { ...structuredClone(capabilities), encoders: [...capabilities.encoders,
     { id: 'nvidia', label: 'Synthetic HEVC GPU', codec: 'hevc', encoder: 'hevc_nvenc', hardware: true, available: true }] };

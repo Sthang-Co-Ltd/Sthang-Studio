@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { nanoid } from 'nanoid';
 import {
-  normalizeCaptionAppearance, normalizeVideoExportSettings, resolveVideoDimensions,
+  captionRenderTime, normalizeCaptionAppearance, normalizeVideoExportSettings, resolveVideoDimensions,
   estimateVideoExportBytes, targetBitrateMbps,
   type CaptionAppearance,
   type CaptionProject,
@@ -304,8 +304,8 @@ async function inspectVideoExportCapabilities(project: CaptionProject): Promise<
       ? 'This FFmpeg installation cannot guarantee correct Khmer shaping. Studio requires the native ASS/libass filter with complex shaping; install the reviewed FFmpeg runtime or point FFMPEG_PATH to a compatible build.'
       : !fonts.some((font) => font.available)
         ? 'No compatible Khmer font is available to the local renderer. Install a Khmer font on this computer or add a .ttf/.otf font from Appearance.'
-        : !encoders.some((item) => item.codec === 'h264' && item.available)
-          ? 'No usable H.264 video encoder was detected in this FFmpeg installation.'
+        : !encoders.some((item) => item.available)
+          ? 'No usable H.264 or HEVC video encoder was detected in this FFmpeg installation.'
           : undefined;
   const value: VideoExportCapabilities = {
     supported: !blockingReason,
@@ -328,7 +328,7 @@ function qualityCrf(codec: VideoCodec, quality: VideoQualityPreset) {
   return quality === 'high' ? 17 : quality === 'smaller' ? 23 : 19;
 }
 
-function chooseEncoder(capabilities: VideoExportCapabilities, settings: VideoExportSettings) {
+export function chooseEncoder(capabilities: VideoExportCapabilities, settings: VideoExportSettings) {
   const available = capabilities.encoders.filter((item) => item.codec === settings.codec && item.available);
   if (!available.length) throw new Error(`No usable ${settings.codec === 'hevc' ? 'HEVC' : 'H.264'} encoder is available.`);
   if (settings.encoder === 'auto') {
@@ -468,6 +468,8 @@ export function validateVideoExportProbe(
     if (Math.abs(result.frameRate - expectedFrameRate) > tolerance) {
       throw new Error(`Export verification failed: requested ${expectedFrameRate} fps, received ${result.frameRate.toFixed(3)} fps.`);
     }
+  } else if (result.frameRate <= source.frameRate / 2) {
+    throw new Error(`Export verification failed: the average frame rate fell from ${source.frameRate.toFixed(3)} to ${result.frameRate.toFixed(3)} fps with Match source.`);
   }
   if (result.rotation !== 0) throw new Error(`Export verification failed: unexpected ${result.rotation}° rotation metadata remains on the output.`);
   if (source.hdr === 'sdr') {
@@ -490,14 +492,15 @@ async function validateRenderedVideo(outputPath: string, expectedWidth: number, 
   return { result, sizeBytes: stat.size };
 }
 
-async function decodeSpotCheck(outputPath: string, durationMs: number) {
+export async function decodeSpotCheck(outputPath: string, durationMs: number) {
   const points = Array.from(new Set([0, Math.max(0, Math.round(durationMs / 2 - 100)), Math.max(0, durationMs - 1000)]));
   for (const point of points) {
-    await runCommand(config.ffmpegPath, [
+    const { stdout } = await runCommand(config.ffmpegPath, [
       '-hide_banner', '-loglevel', 'error', '-nostdin',
       '-ss', (point / 1000).toFixed(3), '-i', outputPath,
-      '-frames:v', '1', '-an', '-f', 'null', '-',
+      '-map', '0:v:0', '-frames:v', '1', '-progress', 'pipe:1', '-f', 'null', '-',
     ], 'Export decode verification', 30_000);
+    if (!/^frame=\s*[1-9]\d*\s*$/m.test(stdout)) throw new Error(`Export verification failed: no video frame decoded at ${point} ms.`);
   }
 }
 
@@ -522,7 +525,7 @@ function buildRenderArgs(
   const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
     '-progress', 'pipe:1', '-stats_period', '0.5',
-    '-i', projectMediaPath(project),
+    '-copyts', '-i', projectMediaPath(project),
     '-map', '0:v:0', '-map', '0:a?',
     '-vf', filters.join(','),
     ...encoderArgs(encoder, settings, width, height, outputFps, source.bitDepth),
@@ -539,10 +542,17 @@ function buildRenderArgs(
     '-map_metadata', '0',
     '-metadata:s:v:0', 'rotate=0',
     '-movflags', '+faststart',
-    '-fps_mode', settings.frameRate === 'source' ? 'vfr' : 'cfr',
+    // The fps filter already sets CFR when requested. A second CFR conversion
+    // at the muxer can pad a positive source start with duplicate frames.
+    '-fps_mode', 'vfr',
     partialPath,
   );
   return args;
+}
+
+export function validateStyledCaptionTiming(captions: readonly Pick<CaptionSegment, 'text' | 'startMs' | 'endMs'>[]) {
+  const index = captions.findIndex((cue) => cue.text.trim() && captionRenderTime(cue.endMs) <= captionRenderTime(cue.startMs));
+  if (index !== -1) throw new Error(`Caption ${index + 1} collapses on the 10 ms ASS timing grid. Adjust its timing before styled export.`);
 }
 
 export async function renderCaptionedVideo(
@@ -553,6 +563,7 @@ export async function renderCaptionedVideo(
   callbacks: RenderCallbacks = {},
 ): Promise<VideoExportResult> {
   if (!captions.some((caption) => caption.text.trim())) throw new Error('There are no captions to burn into this video.');
+  validateStyledCaptionTiming(captions);
   const settings = normalizeVideoExportSettings(settingsInput);
   const appearance = normalizeCaptionAppearance(appearanceInput);
   const capabilities = await probeVideoExportCapabilities(project, true);

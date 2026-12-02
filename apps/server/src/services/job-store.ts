@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { nanoid } from 'nanoid';
 import type {
   CaptionAppearance,
@@ -11,10 +12,11 @@ import type {
   VideoExportSettings,
 } from '@kcs/shared';
 import { config } from '../config.js';
-import { jobAdmission } from './job-admission.js';
+import { jobAdmission, JobAdmissionError } from './job-admission.js';
 import { store } from './store.js';
 import { analyticsBuckets, captureAnalytics } from './analytics.js';
-import { createRangeRegenerationProposal, refineRegenerationProposal, transcribeProject } from './project-processing.js';
+import { createRangeRegenerationProposal, hasLegacyTranscript, rebuildProjectTiming, refineRegenerationProposal,
+  StaleProjectRevisionError, transcribeProject, type ContextAdmission } from './project-processing.js';
 import { withProcessingRun } from './run-context.js';
 import { removeRunCheckpoints } from './run-checkpoints.js';
 import { renderCaptionedVideo } from './video-export.js';
@@ -30,6 +32,8 @@ interface JobPayload {
   sourceMediaFilename?: string;
   sourceMediaSize?: number;
   transcriptionContext?: TranscriptionContext;
+  contextAdmission?: ContextAdmission;
+  rebuildTimingRevision?: string;
   force?: boolean;
   startMs?: number;
   endMs?: number;
@@ -77,10 +81,12 @@ let historyUnavailable = true;
 let historyRetry: Promise<void> | null = null;
 let mutationQueue: Promise<void> = Promise.resolve();
 const pumping: Record<JobLane, boolean> = { caption: false, export: false };
+// After this synchronous boundary cancellation can no longer undo publication.
+const committingCaptionJobs = new Set<string>();
 const performanceStates = new Map<string, RuntimePerformanceState>();
 const subscribers = new Set<JobSubscriber>();
 const persistence = createJobPersistence(
-  () => jobs.slice(0, 80),
+  () => jobs,
   (contents) => atomicJobWrite(config.jobsFile, contents),
   () => console.warn('[jobs] Progress snapshot could not be saved; the next update will retry.'),
 );
@@ -124,6 +130,40 @@ function serializeMutation<T>(operation: () => Promise<T>, requireHistory = true
   });
   mutationQueue = task.then(() => undefined, () => undefined);
   return task;
+}
+
+function active(job: StoredJob) {
+  return job.status === 'queued' || job.status === 'running';
+}
+
+const terminalHistoryLimit = 80;
+
+function protectedHistoryRow(job: StoredJob) {
+  return active(job) || job.stage === 'checking-export-completion';
+}
+
+function pruneHistory(rows: StoredJob[], justUpdated?: StoredJob) {
+  if (rows.length <= terminalHistoryLimit) return rows;
+  const terminal = rows.filter((job) => !protectedHistoryRow(job));
+  if (terminal.length <= terminalHistoryLimit) return rows;
+  // Keep terminal results independently of queued/running work. Rank by last
+  // update, with the just-published row winning even when clocks tie.
+  terminal.sort((a, b) => a === b ? 0 : a === justUpdated ? -1 : b === justUpdated ? 1
+    : b.updatedAt.localeCompare(a.updatedAt));
+  const keep = new Set(terminal.slice(0, terminalHistoryLimit));
+  // Preserve the original admission order used by the FIFO lane.
+  return rows.filter((job) => protectedHistoryRow(job) || keep.has(job));
+}
+
+function sameOperation(type: ProcessingJobType, left: JobPayload, right: JobPayload) {
+  const basis = (payload: JobPayload) => [
+    payload.sourceMediaFilename, payload.sourceMediaSize, payload.generationModel ?? 'automatic', payload.geminiModels,
+    payload.force ?? false, payload.transcriptionContext, payload.rebuildTimingRevision, payload.startMs, payload.endMs,
+    payload.proposalId, payload.strategy, payload.accuracyHint, payload.editedText, payload.useProposalAsBaseline ?? false,
+    ...(type === 'export-video' ? [payload.exportSettings, payload.exportAppearance, payload.exportCaptions,
+      payload.exportMediaFilename, payload.exportMediaSize] : []),
+  ];
+  return isDeepStrictEqual(basis(left), basis(right));
 }
 
 function laneFor(type: ProcessingJobType): JobLane {
@@ -195,7 +235,7 @@ async function load() {
       if (!Array.isArray(parsed) || !parsed.every(isStoredJob)) throw new Error('Invalid saved Activity structure');
       const now = new Date().toISOString();
       let interrupted = 0;
-      jobs = parsed.map((job) => {
+      jobs = pruneHistory(parsed.map((job) => {
         if (job.type === 'export-video' && job.payload.exportPublication && !['completed', 'cancelled'].includes(job.status)) {
           interrupted += 1;
           const pending = { ...job, status: 'interrupted' as const, stage: 'checking-export-completion',
@@ -216,7 +256,7 @@ async function load() {
           updatedAt: now,
           canResume: true,
         };
-      }).slice(0, 80);
+      }));
       if (interrupted) {
         await persist();
         console.warn(`[jobs] Recovered ${interrupted} interrupted job${interrupted === 1 ? '' : 's'} after restart. Resume from Activity to continue.`);
@@ -312,14 +352,15 @@ function notifySubscribers() {
 async function patchNow(id: string, value: Partial<StoredJob>, progressOnly = false, expectedStatuses?: StoredJob['status'][], publishBeforePersist = false) {
   const index = jobs.findIndex((job) => job.id === id);
   if (index < 0 || expectedStatuses && !expectedStatuses.includes(jobs[index].status)) return null;
-  jobs = jobs.map((job, position) => position === index ? { ...job, ...value, updatedAt: new Date().toISOString() } : job);
+  const updated = { ...jobs[index], ...value, updatedAt: new Date().toISOString() };
+  jobs = pruneHistory(jobs.map((job, position) => position === index ? updated : job), updated);
   if (publishBeforePersist) {
     publishedJobs = jobs;
     notifySubscribers();
   }
   if (progressOnly) persistence.progress();
   else await persist();
-  return jobs[index];
+  return updated;
 }
 
 function patch(id: string, value: Partial<StoredJob>, progressOnly = false, expectedStatuses?: StoredJob['status'][]) {
@@ -459,10 +500,30 @@ async function executeJobOperation(job: StoredJob) {
     });
     return;
   }
+  const checkCancelled = () => {
+    if (publishedJobs.find((item) => item.id === job.id)?.cancelRequested) throw new Error('Job cancelled by user.');
+  };
+  const progress: Parameters<typeof transcribeProject>[3] = (stage, percent, message) => {
+    // completeJob publishes the durable result. A second, cancellable progress
+    // write after a successful publication could misreport or lose that result.
+    if (stage !== 'complete') return reportJobProgress(job.id, stage, percent, message);
+  };
+  const control = {
+    checkCancelled,
+    // Older payloads retain their input for Resume. Without an admission
+    // baseline a saved glossary cannot safely be replaced by that input.
+    contextAdmission: job.payload.contextAdmission ?? { explicit: false },
+    beforeCommit: () => serializeMutation(async () => {
+      checkCancelled();
+      committingCaptionJobs.add(job.id);
+    }),
+  };
   if (job.type === 'transcribe') {
-    const result = await transcribeProject(job.projectId, job.payload.transcriptionContext, job.payload.force, (stage, progress, message) => reportJobProgress(job.id, stage, progress, message));
+    const result = job.payload.rebuildTimingRevision
+      ? await rebuildProjectTiming(job.projectId, job.payload.rebuildTimingRevision, progress, control)
+      : await transcribeProject(job.projectId, job.payload.transcriptionContext, job.payload.force, progress, control);
     await completeJob(job, {
-      message: 'Full transcription and local timing completed.',
+      message: job.payload.rebuildTimingRevision ? 'Saved captions aligned locally.' : 'Full transcription and local timing completed.',
       resultProjectId: result.id,
     }, result.captions.length);
     return;
@@ -473,7 +534,8 @@ async function executeJobOperation(job: StoredJob) {
       Number(job.payload.startMs),
       Number(job.payload.endMs),
       job.payload.transcriptionContext,
-      (stage, progress, message) => reportJobProgress(job.id, stage, progress, message),
+      progress,
+      control,
     );
     await completeJob(job, {
       message: 'Regeneration preview is ready for live A/B review.',
@@ -491,10 +553,12 @@ async function executeJobOperation(job: StoredJob) {
       editedText: job.payload.editedText,
       useProposalAsBaseline: job.payload.useProposalAsBaseline,
     },
-    (stage, progress, message) => reportJobProgress(job.id, stage, progress, message),
+    progress,
+    control,
   );
   await completeJob(job, {
-    message: `Refinement pass ${proposal.passNumber} is ready for live A/B review.`,
+    message: proposal.strategy === 'deep-verify' && proposal.candidates?.length === 1 && proposal.selectedCandidateReason
+      ? proposal.selectedCandidateReason : `Refinement pass ${proposal.passNumber} is ready for live A/B review.`,
     proposalId: proposal.id,
   }, proposal.proposedCaptions.length);
 }
@@ -534,7 +598,7 @@ async function execute(job: StoredJob) {
   try {
     // Older jobs predate per-project selection. Snapshot Automatic once on their
     // first execution/resume, then retain it just like newly admitted jobs.
-    if (job.type !== 'export-video' && !job.payload.geminiModels) {
+    if (job.type !== 'export-video' && !job.payload.rebuildTimingRevision && !job.payload.geminiModels) {
       const { model, fallbackModel } = await resolveGenerationSettings('automatic');
       job = { ...job, payload: { ...job.payload, geminiModels: { model, fallbackModel } } };
       await patch(job.id, { payload: job.payload });
@@ -554,7 +618,7 @@ async function execute(job: StoredJob) {
         : job.type === 'export-video' ? 'Video export failed. The source project and captions are unchanged.' : 'Processing failed. Saved checkpoints remain available for retry.',
       error: cancelled ? undefined : error instanceof Error ? error.message : 'Processing failed',
       completedAt: new Date().toISOString(),
-      canResume: !cancelled && !(error instanceof StaleJobMediaError),
+      canResume: !cancelled && !(error instanceof StaleJobMediaError || error instanceof StaleProjectRevisionError),
       performance: finalPerformance,
     });
     if (!cancelled && job.type !== 'export-video') {
@@ -564,6 +628,8 @@ async function execute(job: StoredJob) {
       });
     }
     if (cancelled && job.type !== 'export-video') await removeRunCheckpoints(job.projectId, job.id).catch(() => {});
+  } finally {
+    committingCaptionJobs.delete(job.id);
   }
   return true;
 }
@@ -573,7 +639,7 @@ async function pumpLane(lane: JobLane) {
   pumping[lane] = true;
   try {
     while (true) {
-      const next = publishedJobs.find((job) => job.status === 'queued' && laneFor(job.type) === lane);
+      const next = publishedJobs.slice().reverse().find((job) => job.status === 'queued' && laneFor(job.type) === lane);
       if (!next) break;
       if (!await execute(next)) break;
     }
@@ -596,35 +662,46 @@ async function createWithDisposition(type: ProcessingJobType, projectId: string,
     const project = await store.get(projectId);
     if (!project) throw new Error('Project not found');
     if (payload.generationModel !== undefined && !isCaptionGenerationModel(payload.generationModel)) throw new Error('Unsupported caption model choice.');
-    const settings = type === 'export-video' ? undefined : await resolveGenerationSettings(payload.generationModel ?? project.generationModel);
-    const result = await serializeMutation(async () => {
-    const duplicate = jobs.find((job) => job.projectId === projectId && job.type === type && ['queued', 'running'].includes(job.status));
-    if (duplicate) return { job: publicJob(duplicate), created: false };
-    const now = new Date().toISOString();
-    const job: StoredJob = {
-      id: nanoid(14),
-      type,
-      projectId,
-      projectTitle: project.title,
-      status: 'queued',
-      stage: 'queued',
-      progress: 0,
-      message: type === 'export-video' ? 'Captioned video export is queued.' : 'Waiting for the local processing worker…',
-      createdAt: now,
-      updatedAt: now,
-      canResume: false,
-      payload: {
-        ...payload,
-        // Never accept an arbitrary pair from callers or persist credentials.
-        ...(settings ? { geminiModels: { model: settings.model, fallbackModel: settings.fallbackModel } } : {}),
-        sourceMediaFilename: project.media.filename, sourceMediaSize: project.media.size,
-      },
+    const rebuildTimingRevision = payload.rebuildTimingRevision
+      ?? (type === 'transcribe' && payload.force && hasLegacyTranscript(project) ? project.updatedAt : undefined);
+    if (rebuildTimingRevision !== undefined && rebuildTimingRevision !== project.updatedAt) throw new StaleProjectRevisionError();
+    const settings = type === 'export-video' || rebuildTimingRevision ? undefined : await resolveGenerationSettings(payload.generationModel ?? project.generationModel);
+    const operation: JobPayload = {
+      ...(rebuildTimingRevision ? { rebuildTimingRevision } : payload),
+      ...(!rebuildTimingRevision && (type === 'transcribe' || type === 'regenerate-range') ? {
+        transcriptionContext: payload.transcriptionContext ?? project.transcriptionContext ?? { description: '', vocabulary: [] },
+        contextAdmission: { saved: project.transcriptionContext, explicit: payload.transcriptionContext != null },
+      } : {}),
+      ...(settings ? {
+        generationModel: payload.generationModel ?? project.generationModel ?? 'automatic',
+        geminiModels: { model: settings.model, fallbackModel: settings.fallbackModel },
+      } : {}),
+      sourceMediaFilename: project.media.filename, sourceMediaSize: project.media.size,
     };
-    // No await between the duplicate check and this reservation: concurrent
-    // callers cannot both report created:true for this project and job type.
-    jobs = [job, ...jobs].slice(0, 80);
-    await persist();
-    return { job: publicJob(job), created: true };
+    const result = await serializeMutation(async () => {
+      const activeJobs = jobs.filter((job) => job.projectId === projectId && job.type === type && active(job));
+      const duplicate = activeJobs.find((job) => !job.cancelRequested && sameOperation(type, job.payload, operation));
+      if (duplicate) return { job: publicJob(duplicate), created: false };
+      if (type === 'export-video' && activeJobs.length) throw new JobAdmissionError('A captioned-video export is already active for this project.');
+      const now = new Date().toISOString();
+      const job: StoredJob = {
+        id: nanoid(14),
+        type,
+        projectId,
+        projectTitle: project.title,
+        status: 'queued',
+        stage: 'queued',
+        progress: 0,
+        message: type === 'export-video' ? 'Captioned video export is queued.' : 'Waiting for the local processing worker…',
+        createdAt: now,
+        updatedAt: now,
+        canResume: false,
+        payload: operation,
+      };
+      // Reserve before yielding, so equivalent submissions share one durable job.
+      jobs = pruneHistory([job, ...jobs]);
+      await persist();
+      return { job: publicJob(job), created: true };
     });
     if (result.created && type !== 'export-video') void captureAnalytics('generation_started', { job_type: type });
     // Retrying a durably queued request also restarts a lane whose start-state
@@ -706,13 +783,19 @@ export const jobStore = {
       if (job.type === 'export-video' && job.payload.exportPublication && !job.canResume) {
         throw new Error('This video may already have finished. Check its completion in Activity and the export folder before starting another render.');
       }
-      if (jobs.some((other) => other.id !== id && other.projectId === job.projectId && other.type === job.type && ['queued', 'running'].includes(other.status))) {
+      if (jobs.some((other) => other.id !== id && other.projectId === job.projectId && other.type === job.type && active(other)
+        && (job.type === 'export-video' || sameOperation(job.type, other.payload, job.payload)))) {
         throw new Error('Another job of this kind is already active for this project. Finish or cancel it before resuming this saved job.');
       }
       await assertJobMediaCurrent(job.projectId, job.payload);
+      if (job.payload.rebuildTimingRevision && (await store.get(job.projectId))?.updatedAt !== job.payload.rebuildTimingRevision) {
+        throw new StaleProjectRevisionError();
+      }
       if (job.type === 'export-video' && (!job.payload.exportCaptions || !job.payload.exportSettings || !job.payload.exportAppearance)) {
         throw new Error('This older export job no longer has a complete render snapshot. Start a new export.');
       }
+      // Newest admission is stored first, including an explicit requeue.
+      jobs = [job, ...jobs.filter((other) => other.id !== id)];
       await patchNow(id, {
         status: 'queued',
         stage: 'queued',
@@ -737,17 +820,22 @@ export const jobStore = {
 
   async cancel(id: string) {
     await store.initialize();
-    await serializeMutation(async () => {
-    const job = jobs.find((item) => item.id === id);
-    if (!job) throw new Error('Job not found');
-    if (!isVisibleJob(job)) return;
-    if (job.status === 'queued') {
-      await patchNow(id, { status: 'cancelled', stage: 'cancelled', message: job.type === 'export-video' ? 'Video export cancelled before it started.' : 'Job cancelled before it started.', completedAt: new Date().toISOString(), canResume: false }, false, undefined, true);
-      if (job.type !== 'export-video') await removeRunCheckpoints(job.projectId, job.id).catch(() => {});
-    } else if (job.status === 'running') {
-      await patchNow(id, { cancelRequested: true, message: job.type === 'export-video' ? 'Cancellation requested. Stopping the local video encoder…' : 'Cancellation requested. The current external stage may finish first.' }, false, undefined, true);
-    }
+    const cancelled = await serializeMutation(async () => {
+      const job = jobs.find((item) => item.id === id);
+      if (!job) throw new Error('Job not found');
+      if (!isVisibleJob(job)) return;
+      if (job.status === 'queued') {
+        const updated = await patchNow(id, { status: 'cancelled', stage: 'cancelled',
+          message: job.type === 'export-video' ? 'Video export cancelled before it started.' : 'Job cancelled before it started.',
+          completedAt: new Date().toISOString(), canResume: false }, false, undefined, true);
+        if (job.type !== 'export-video') await removeRunCheckpoints(job.projectId, job.id).catch(() => {});
+        return updated;
+      }
+      if (job.status === 'running' && !committingCaptionJobs.has(id)) {
+        return patchNow(id, { cancelRequested: true, message: job.type === 'export-video'
+          ? 'Cancellation requested. Stopping the local video encoder…' : 'Cancellation requested. The current external stage may finish first.' }, false, undefined, true);
+      }
     }, true, false);
-    return (await this.get(id))!;
+    return cancelled ? publicJob(cancelled) : (await this.get(id))!;
   },
 };

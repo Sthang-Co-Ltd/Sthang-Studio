@@ -1,4 +1,5 @@
-import type { CaptionSegment } from '@kcs/shared';
+import { joinTokens, normalizeKhmerDisplayText, tokenizeText } from '../../server/src/services/tokenizer';
+import { reconcileCaptionWordTiming, type CaptionSegment } from '@kcs/shared';
 
 const KHMER = /[\u1780-\u17ff]/u;
 const CLOSING_PUNCTUATION = /^[,.;:!?…%\)\]\}»”’\u17d4-\u17da]/u;
@@ -34,4 +35,20 @@ export function captionTextForEditing(captions: CaptionSegment[]) {
   }
 
   return result.replace(/[ \t]+/g, ' ').trim();
+}
+
+export function distributePreviewText(text: string, slots: CaptionSegment[]) {
+  if (!slots.length) return [];
+  const tokens = tokenizeText(normalizeKhmerDisplayText(text));
+  const totalDuration = slots.reduce((sum, caption) => sum + Math.max(1, caption.endMs - caption.startMs), 0);
+  let cursor = 0;
+  let elapsed = 0;
+  return slots.map((caption, index) => {
+    elapsed += Math.max(1, caption.endMs - caption.startMs);
+    const end = index === slots.length - 1 ? tokens.length
+      : Math.min(tokens.length, Math.max(cursor + 1, Math.round(tokens.length * elapsed / totalDuration)));
+    const wording = joinTokens(tokens.slice(cursor, end));
+    cursor = end;
+    return caption.textLocked || !wording ? caption : reconcileCaptionWordTiming(caption, { ...caption, text: wording, approved: false });
+  });
 }
