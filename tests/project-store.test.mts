@@ -165,7 +165,7 @@ test('normalized-audio cache accepts detached metadata with identical fingerprin
   const dir = projectCacheDir(full.id);
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, 'normalized.wav'), wav);
-  await fs.writeFile(path.join(dir, 'audio-meta.json'), JSON.stringify({ mediaFingerprint: mediaFingerprint(full), durationMs: 1000, cachedAt: '2026-01-01T00:00:00Z' }));
+  await fs.writeFile(path.join(dir, 'audio-meta.json'), JSON.stringify({ mediaFingerprint: mediaFingerprint(full), durationMs: 1000, cachedAt: '2026-01-01T00:00:00Z', audioOrdinal: 0 }));
   const expected = await ensureNormalizedAudio(full);
   const actual = await ensureNormalizedAudio(metadata);
   assert.equal(actual.cacheHit, true);
