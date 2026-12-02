@@ -3,6 +3,7 @@ import { jobAdmission, JobAdmissionError } from '../services/job-admission.js';
 import { jobStore, JobHistoryUnavailableError, JobPersistenceError } from '../services/job-store.js';
 import { store } from '../services/store.js';
 import { isCaptionGenerationModel } from '../services/generation-settings.js';
+import { StaleProjectRevisionError } from '../services/project-processing.js';
 
 const router = Router();
 
@@ -27,7 +28,7 @@ async function createForMedia(type: Parameters<typeof jobStore.create>[0], proje
 }
 function jobErrorStatus(error: unknown) {
   return error instanceof JobHistoryUnavailableError || error instanceof JobPersistenceError ? 503
-    : error instanceof JobAdmissionError ? 409 : error instanceof JobMediaPreconditionError ? error.httpStatus : 400;
+    : error instanceof JobAdmissionError || error instanceof StaleProjectRevisionError ? 409 : error instanceof JobMediaPreconditionError ? error.httpStatus : 400;
 }
 
 function unavailableHistory(res: Response, error: JobHistoryUnavailableError) {
@@ -101,6 +102,18 @@ router.post('/transcribe', async (req, res) => {
     res.status(202).json({ ...job, created });
   } catch (error) {
     res.status(jobErrorStatus(error)).json({ error: error instanceof Error ? error.message : 'Could not create job' });
+  }
+});
+
+router.post('/rebuild-timing', async (req, res) => {
+  try {
+    const revision = req.body?.expectedUpdatedAt;
+    if (typeof revision !== 'string' || !revision) return res.status(428).json({ error: 'Reload the saved captions before rebuilding timing.' });
+    const { job, created } = await createForMedia('transcribe', String(req.body?.projectId || ''),
+      { rebuildTimingRevision: revision }, req.body?.expectedMedia);
+    res.status(202).json({ ...job, created });
+  } catch (error) {
+    res.status(jobErrorStatus(error)).json({ error: error instanceof Error ? error.message : 'Could not queue local timing' });
   }
 });
 

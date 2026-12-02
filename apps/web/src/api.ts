@@ -353,6 +353,9 @@ export const api = {
   startTranscribeJob: (projectId: string, transcriptionContext: TranscriptionContext, expectedMedia: MediaReplacementBasis['expectedMedia'], force = false, generationModel?: CaptionGenerationModel) => jobMutation(() => request<ProcessingJob>('/api/jobs/transcribe', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId, transcriptionContext, force, expectedMedia, generationModel }),
   })),
+  startTimingRebuild: (projectId: string, expectedUpdatedAt: string, expectedMedia: MediaReplacementBasis['expectedMedia']) => jobMutation(() => request<ProcessingJob>('/api/jobs/rebuild-timing', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId, expectedUpdatedAt, expectedMedia }),
+  })),
   saveGenerationModel: (projectId: string, generationModel: CaptionGenerationModel, expectedGenerationModel: CaptionGenerationModel, expectedMedia: MediaReplacementBasis['expectedMedia']) => request<CaptionProject>(`/api/projects/${encodeURIComponent(projectId)}/generation-model`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ generationModel, expectedGenerationModel, expectedMedia }),
   }),
