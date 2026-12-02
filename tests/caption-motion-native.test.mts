@@ -241,7 +241,7 @@ test('Rise/Soft Pop preserve entrance-overlap context after the blocker has ende
   assert.equal(previewSample({ captions, appearance: fadeAppearance, timesMs: [], focusIndices: [0] }, 150).captions.length, 1, 'Fade keeps the established active-cue compact path');
 });
 
-test('Rise displacement is capped by the saved bottom margin after conservative decoration clearance', async () => {
+async function checkDecoratedKhmerClearance(frameWidth: number, frameHeight: number) {
   const caption: CaptionSegment = { id: 'rise-clearance', startMs: 100, endMs: 900, text: 'ខ្មែរកម្ពុជា' };
   const style: CaptionAppearance = {
     ...baseAppearance,
@@ -256,19 +256,53 @@ test('Rise displacement is capped by the saved bottom margin after conservative 
     motionPreset: 'rise',
     motionDurationMs: 160,
   };
-  const document = buildAssDocument([caption], style, 1920, 1080, undefined, 120);
+  const document = buildAssDocument([caption], style, frameWidth, frameHeight, undefined, 120);
   const dialogue = document.split('\n').find((line) => line.startsWith('Dialogue:') && line.includes(',Default,'))!;
   const marginV = Number(dialogue.split(',')[7]);
-  const bottom = Math.max(8, Math.round(1080 * style.positionBottomPct / 100));
-  const decorationClearance = Math.max(style.outlineWidth1080 + style.shadowWidth1080, style.backgroundPadding1080, style.glowWidth1080! + 8);
+  const bottom = Math.max(8, Math.round(frameHeight * style.positionBottomPct / 100));
+  const decorationClearance = Math.ceil(Math.max(style.outlineWidth1080 + style.shadowWidth1080, style.backgroundPadding1080, style.glowWidth1080! + 8) * frameHeight / 1080);
   assert.ok(bottom - marginV <= Math.max(0, bottom - decorationClearance - 1), 'Rise cannot consume space reserved for outline/shadow/background/glow blur plus a one-pixel safety edge');
-  assert.ok(marginV > 0, 'extreme decoration still uses an explicit safe Rise margin when room remains');
+  assert.ok(marginV > 0, 'the Rise entry uses an explicit safe bottom margin');
 
-  const entry = paintedBounds(await renderFull([caption], style, 160))!;
-  const rest = paintedBounds(await renderFull([caption], style, 400))!;
+  async function checkedPaint(appearance: CaptionAppearance, atMs: number) {
+    const full = buildAssDocument([caption], appearance, frameWidth, frameHeight);
+    const frame = await renderDocument(full, atMs, frameWidth, frameHeight);
+    const frozen = buildAssDocument([caption], appearance, frameWidth, frameHeight, undefined, atMs);
+    const sampledFrame = await renderDocument(frozen, 0, frameWidth, frameHeight);
+    assert.ok(sampledFrame.equals(frame), 'sampled native preview must match the export state');
+    const bounds = paintedBounds(frame, frameWidth, frameHeight);
+    assert.ok(bounds, 'caption must have visible paint');
+    assert.ok(bounds.y + bounds.height < frameHeight, `${appearance.motionPreset} at ${atMs} ms must clear the final row`);
+    const stride = 4 * frameWidth;
+    assert.ok(frame.subarray(-stride).equals(frame.subarray(0, stride)), 'even faint glow must leave the final row untouched');
+    return bounds;
+  }
+
+  const base = await checkedPaint({ ...style, motionPreset: 'none' }, 400);
+  const entry = await checkedPaint(style, 160);
+  const rest = await checkedPaint(style, 400);
+  assert.deepEqual(rest, base, 'Rise must settle at the motion-off position');
   assert.ok(entry.y + entry.height <= rest.y + rest.height, 'Rise must not move extreme decoration below its saved resting extent');
-  assert.ok(entry.y + entry.height < height, 'Rise must not paint the final frame row under minimum bottom spacing');
-});
+  await checkedPaint({ ...style, fontSize1080: 120, motionPreset: 'none' }, 400);
+
+  const withRoom = { ...style, positionBottomPct: 6 };
+  for (const appearance of [withRoom, { ...baseAppearance, positionBottomPct: 3 }]) {
+    const ass = buildAssDocument([caption], appearance, frameWidth, frameHeight);
+    const defaultStyle = ass.split('\n').find((line) => line.startsWith('Style: Default,'))!;
+    assert.equal(Number(defaultStyle.split(',')[21]), Math.round(frameHeight * appearance.positionBottomPct / 100),
+      'a saved resting margin with sufficient clearance must be preserved');
+  }
+  // Equal-opacity Fade isolates actual translation from changes in halo visibility.
+  const stationary = await checkedPaint({ ...withRoom, motionPreset: 'fade' }, 120);
+  const moving = await checkedPaint(withRoom, 120);
+  assert.ok(moving.y > stationary.y, 'Rise must move visible paint when the saved margin has room');
+  assert.deepEqual({ ...moving, y: stationary.y }, stationary, 'Rise must translate the whole decorated caption intact');
+}
+
+for (const [frameWidth, frameHeight] of [[640, 360], [1920, 1080]]) {
+  test(`Decorated Khmer paint clears the bottom row at rest and during Rise at ${frameWidth}×${frameHeight}`,
+    () => checkDecoratedKhmerClearance(frameWidth, frameHeight));
+}
 
 test('Soft Pop proportional width compensation preserves native mixed-text line plan and saved anchors', async () => {
   const phrases = ['ខ្មែរ caption', 'Cambodia ខ្មែរ', 'Sthang Studio', 'ខ្មែរកម្ពុជា CapCut'];
