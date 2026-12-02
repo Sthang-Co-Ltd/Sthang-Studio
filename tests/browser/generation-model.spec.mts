@@ -275,7 +275,7 @@ test('closing Accuracy with its active toolbar button focuses Add context', asyn
 });
 
 for (const key of ['Enter', 'Escape']) {
-  test(`closing legacy Accuracy from the inspector with ${key} focuses Edit context`, async ({ page }) => {
+  test(`closing legacy Accuracy from the inspector with ${key} focuses Accuracy in the toolbar`, async ({ page }) => {
     state.projects[0].transcript!.tokens = [];
     state.projects[0].transcriptionContext = { description: '', vocabulary: ['Studio'] };
     await openProject(page);
@@ -284,8 +284,10 @@ for (const key of ['Enter', 'Escape']) {
     await toolbarAccuracy.press('Enter');
     const accuracy = page.getByRole('complementary', { name: 'Accuracy workspace' });
     await accuracy.getByRole('button', { name: 'Close tool', exact: true }).press(key);
-    await expect(toolbarAccuracy).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Edit context', exact: true })).toBeFocused({ timeout: 2000 });
+    await expect(accuracy).toBeHidden();
+    await expect(toolbarAccuracy).toBeFocused({ timeout: 2000 });
+    await expect(toolbarAccuracy).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByRole('button', { name: 'Edit context', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Fine timing', exact: true })).toBeVisible();
   });
 }
