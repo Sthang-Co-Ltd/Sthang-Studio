@@ -1,4 +1,6 @@
 import { test, expect, type Page, type Route } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { exportContentBasis } from '@kcs/shared';
 import { cleanFixtures, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';
 
 test.beforeAll(prepareFixtures);
@@ -284,6 +286,34 @@ test('caption-file duration blockers use the same recorded duration as the hando
   const blocker = checks(page).locator('.export-check-item[data-severity="blocker"]');
   await expect(blocker).toContainText('ends after the supplied media duration');
   await expect(blocker.getByRole('button', { name: 'Go to caption 3', exact: true })).toBeVisible();
+});
+
+test('a longer handoff timeline from different media cannot clear the current caption blocker', async ({ page }) => {
+  const project = state.projects[0];
+  project.transcript!.timing!.audioDurationMs = 2500;
+  await page.route('**/api/caption-handoff/*/export-history', route => route.fulfill({ json: {
+    entries: [], timeline: { projectId: project.id, durationMs: 12_000, media: { ...project.media, filename: 'earlier.mp4' } },
+  } }));
+  await openExport(page); await captionsMode(page);
+  await page.locator('.export-history summary').click();
+  await expect(page.locator('.export-history')).toContainText('No recorded exports');
+  await expect(page.getByRole('button', { name: 'Download SRT', exact: true })).toBeDisabled();
+});
+
+test('a confirmed unbounded handoff takes precedence over an older local transcript bound', async ({ page }) => {
+  const project = state.projects[0];
+  project.transcript!.timing!.audioDurationMs = 2500;
+  const saved = structuredClone(project);
+  delete saved.transcript!.timing;
+  const fingerprint = createHash('sha256').update(exportContentBasis(saved, 'data')).digest('hex');
+  await page.route('**/api/caption-handoff/*/export-history', route => route.fulfill({ json: {
+    entries: [{ version: 1, format: 'data', fingerprint, preparedAt: '2026-01-01T00:00:00Z' }],
+    timeline: { projectId: project.id, media: project.media },
+  } }));
+  await openExport(page); await captionsMode(page);
+  await page.locator('.export-history summary').click();
+  await expect(page.locator('.export-history')).toContainText('Matches open project content.');
+  await expect(page.getByRole('button', { name: 'Download SRT', exact: true })).toBeEnabled();
 });
 
 test('ASS explains failed appearance loads and retries without blocking SRT', async ({ page }) => {

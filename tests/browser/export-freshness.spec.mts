@@ -13,6 +13,58 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/caption-handoff/*/export-history', (route) => route.fulfill({ json: entries }));
 });
 
+test('silent-outro data and kit downloads match immediately and go stale on replacement or a caption edit', async ({ page }) => {
+  const project = state.projects[0];
+  project.transcript!.timing!.audioDurationMs = 1500;
+  const { createCaptionHandoffService, defaultCaptionHandoffDependencies } = await import('../../apps/server/src/services/caption-handoff.js');
+  const { readExportEvidence } = await import('../../apps/server/src/services/export-evidence.js');
+  const service = createCaptionHandoffService({
+    ...defaultCaptionHandoffDependencies(),
+    getProject: async () => state.projects[0],
+    withProjectWrite: async (_id, operation) => operation(state.projects[0], async () => { throw new Error('Unexpected project write'); }),
+    mediaDuration: async () => 4000,
+    geometry: async () => { throw new Error('Optional ASS unavailable in this fixture'); },
+  });
+  await page.route('**/api/caption-handoff/*/summary', async route => route.fulfill({ json: await service.summary(project.id) }));
+  await page.route('**/api/caption-handoff/*/export', async route => {
+    const file = await service.export(project.id, route.request().postDataJSON());
+    await route.fulfill({ body: file.body, contentType: file.contentType, headers: { 'Content-Disposition': `attachment; filename="${file.filename}"` } });
+  });
+  await page.route('**/api/caption-handoff/*/export-history', async route => route.fulfill({ json: {
+    timeline: await service.timeline(state.projects[0]), entries: await readExportEvidence(project.id),
+  } }));
+
+  const history = page.locator('.export-history');
+  const openHistory = async () => {
+    await openProject(page);
+    await page.getByRole('button', { name: /^Export$/ }).click();
+    await history.locator('summary').click();
+  };
+  await openHistory();
+  await page.getByRole('button', { name: /Captions file/ }).click();
+  await expect(page.getByRole('button', { name: 'Download SRT', exact: true })).toBeEnabled();
+  await page.locator('.handoff-advanced summary').click();
+  for (const [choice, action, format] of [
+    [/^Studio caption data/, 'Download Studio data', 'DATA'],
+    [/^Caption handoff kit/, 'Download handoff kit', 'BUNDLE'],
+  ] as const) {
+    await page.getByRole('button', { name: choice }).click();
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: action, exact: true }).click();
+    await download;
+    await expect(history.getByRole('listitem').filter({ has: page.getByText(format, { exact: true }) })).toContainText('Matches open project content.');
+  }
+  const original = { ...state.projects[0].media };
+  state.projects[0].media = { ...original, filename: 'replacement.mp4', url: '/media/replacement.mp4' };
+  await openHistory();
+  await expect(history.getByText(/Changed since export/)).toHaveCount(2);
+  state.projects[0].media = original;
+  await openHistory();
+  await expect(history.getByText('Matches open project content.', { exact: true })).toHaveCount(2);
+  await page.getByLabel('Caption 1 text', { exact: true }).fill('Edited closing credits');
+  await expect(history.getByText(/Changed since export/)).toHaveCount(2);
+});
+
 test('receipts match, become stale on edits, survive reload, and differ by format', async ({ page }, info) => {
   await openProject(page);
   await page.getByRole('button', { name: /^Export$/ }).click();

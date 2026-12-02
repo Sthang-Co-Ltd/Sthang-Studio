@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { formatInterfaceDate } from '../i18n/dates';
-import { type CaptionProject, type ExportEvidence, type ProcessingJob } from '@kcs/shared';
+import { captionFileDurationMs, EXPORT_HISTORY_WITH_TIMELINE, type CaptionProject, type ExportEvidence, type ProcessingJob } from '@kcs/shared';
 import { appearanceComparisonBasis, type ReconciledAppearance } from '../caption-appearance-reconciliation';
 import './export-history.css';
 
@@ -60,18 +60,15 @@ function useExportComparisons(owner: string, basis: string) {
   return { ...current, retry };
 }
 
-export function ExportHistory({ project, appearance, appearanceRecovery, activeJobId }: {
-  project: CaptionProject;
-  appearance: ReconciledAppearance;
-  appearanceRecovery?: { message: string; actionLabel: string; onRecover(trigger: HTMLButtonElement, focusTarget: HTMLElement | null): void };
-  activeJobId?: string;
-}) {
-  const { locale, t, tn } = useI18n();
+export function useExportHistory(project: CaptionProject, activeJobId?: string) {
   const [history, setHistory] = useState({ projectId: project.id, entries: [] as ExportEvidence[], loaded: false, loading: true, error: false });
   const { entries, loaded, loading, error } = history.projectId === project.id ? history
     : { entries: [] as ExportEvidence[], loaded: false, loading: true, error: false };
   const [refresh, setRefresh] = useState(0);
-  const summary = useRef<HTMLElement | null>(null);
+  const recordedDuration = captionFileDurationMs(project);
+  const { filename, size, mimeType } = project.media;
+  const owner = JSON.stringify([project.id, filename, size, mimeType, recordedDuration]);
+  const [timeline, setTimeline] = useState<{ owner: string; durationMs?: number } | null>(null);
   useEffect(() => {
     const update = () => setRefresh((value) => value + 1);
     window.addEventListener(EXPORT_HISTORY_UPDATED, update);
@@ -81,10 +78,19 @@ export function ExportHistory({ project, appearance, appearanceRecovery, activeJ
     const controller = new AbortController();
     setHistory((current) => ({ projectId: project.id, entries: current.projectId === project.id ? current.entries : [],
       loaded: current.projectId === project.id && current.loaded, loading: true, error: false }));
-    void fetch(`/api/caption-handoff/${encodeURIComponent(project.id)}/export-history`, { signal: controller.signal, cache: 'no-store' })
+    void fetch(`/api/caption-handoff/${encodeURIComponent(project.id)}/export-history`, {
+      signal: controller.signal, cache: 'no-store', headers: { Accept: EXPORT_HISTORY_WITH_TIMELINE },
+    })
       .then(async (response) => {
+        const body = await response.json();
+        if (controller.signal.aborted) return;
+        const source = body?.timeline;
+        if (source?.projectId === project.id && source.media?.filename === filename && source.media.size === size
+          && source.media.mimeType === mimeType && (source.durationMs === undefined || Number.isFinite(source.durationMs) && source.durationMs > 0)) {
+          setTimeline({ owner, durationMs: source.durationMs });
+        }
         if (!response.ok) throw new Error();
-        const value = await response.json();
+        const value = Array.isArray(body) ? body : body?.entries;
         if (!Array.isArray(value) || value.length > 9 || !value.every((entry) => entry?.version === 1
           && ['srt', 'vtt', 'ttml', 'word-srt', 'word-vtt', 'ass', 'data', 'bundle', 'video'].includes(entry.format)
           && typeof entry.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(entry.fingerprint)
@@ -92,11 +98,24 @@ export function ExportHistory({ project, appearance, appearanceRecovery, activeJ
         if (!controller.signal.aborted) setHistory({ projectId: project.id, entries: value, loaded: true, loading: false, error: false });
       }).catch(() => { if (!controller.signal.aborted) setHistory((current) => ({ ...current, loading: false, error: true })); });
     return () => controller.abort();
-  }, [project.id, activeJobId, refresh]);
+  }, [project.id, owner, activeJobId, refresh]);
+  const fileDurationMs = timeline?.owner === owner ? timeline.durationMs : recordedDuration;
+  return { entries, loaded, loading, error, fileDurationMs, refresh: () => setRefresh((value) => value + 1) };
+}
+
+export function ExportHistory({ project, appearance, appearanceRecovery, history }: {
+  project: CaptionProject;
+  appearance: ReconciledAppearance;
+  appearanceRecovery?: { message: string; actionLabel: string; onRecover(trigger: HTMLButtonElement, focusTarget: HTMLElement | null): void };
+  history: ReturnType<typeof useExportHistory>;
+}) {
+  const { locale, t, tn } = useI18n();
+  const { entries, loaded, loading, error, fileDurationMs } = history;
+  const summary = useRef<HTMLElement | null>(null);
   const basis = useMemo(() => JSON.stringify(entries.map((entry) => {
-    try { return [entry.format, appearanceComparisonBasis(project, entry.format, appearance)]; }
+    try { return [entry.format, appearanceComparisonBasis(project, entry.format, appearance, fileDurationMs ?? null)]; }
     catch { return [entry.format, null]; }
-  })), [entries, appearance, project.captions, project.captionAppearance, project.media.filename, project.media.size, project.media.mimeType, project.transcript, project.transcriptNeedsSync]);
+  })), [entries, appearance, fileDurationMs, project.captions, project.captionAppearance, project.media.filename, project.media.size, project.media.mimeType, project.transcript, project.transcriptNeedsSync]);
   const comparison = useExportComparisons(project.id, basis);
   const comparisons = comparison.values;
   const changed = entries.filter((entry) => comparisons[entry.format] && comparisons[entry.format] !== entry.fingerprint).length;
@@ -106,7 +125,7 @@ export function ExportHistory({ project, appearance, appearanceRecovery, activeJ
     <p>{t('export.history.description')}</p>
     {appearanceRecovery && <div role="status"><p>{t('export.history.withPlainAvailable', { message: appearanceRecovery.message })}</p><button type="button" onClick={(event) => appearanceRecovery.onRecover(event.currentTarget, summary.current)}>{appearanceRecovery.actionLabel}</button></div>}
     <div className="export-history-toolbar"><p role="status">{loading ? loaded ? t('export.history.refreshing') : t('export.history.loading') : loaded ? tn('export.history.recorded', entries.length) : t('export.history.unavailable')}</p>
-      <button type="button" aria-disabled={loading || undefined} onClick={() => { if (!loading) setRefresh((value) => value + 1); }}>{error ? t('export.history.retry') : t('export.history.refresh')}</button></div>
+      <button type="button" aria-disabled={loading || undefined} onClick={() => { if (!loading) history.refresh(); }}>{error ? t('export.history.retry') : t('export.history.refresh')}</button></div>
     {error && <p className="export-history-error" role="alert">{t(loaded ? 'export.history.refreshError' : 'export.history.loadError')}</p>}
     {comparison.failed.length > 0 && <div className="export-comparison-recovery">
       <p role="status">{comparison.pending.length ? t('export.history.retryingComparison') : t('export.history.comparisonError')}</p>

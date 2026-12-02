@@ -17,7 +17,7 @@ import {
 } from '@kcs/shared';
 import { Download, FileText, Film, HardDrive, LoaderCircle, Palette, RefreshCw, Save, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react';
 import { api } from '../api';
-import { ExportHistory } from './ExportHistory';
+import { ExportHistory, useExportHistory } from './ExportHistory';
 import type { AppearanceReconciliation } from '../caption-appearance-reconciliation';
 import { CaptionHandoffPanel } from './CaptionHandoffPanel';
 import { CaptionRestoreReview, type CaptionRestoreReviewState } from './CaptionRestoreReview';
@@ -354,13 +354,8 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
   const layoutMessage = currentLayout?.error || (layoutState === 'stale' && layoutCheck?.result?.status === 'blocked'
       ? t('export.workspace.staleLayoutHelp') : undefined);
 
-  // Match the handoff serializer's persisted duration authority, including
-  // full video timeline duration so valid outro captions are not falsely blocked.
-  const fileDurationMs = Math.max(
-    project.transcript?.timing?.audioDurationMs ?? 0,
-    source?.durationMs ?? 0,
-    'durationMs' in project.media && typeof project.media.durationMs === 'number' ? project.media.durationMs : 0,
-  ) || undefined;
+  const history = useExportHistory(project, activeExportJob?.id);
+  const fileDurationMs = history.fileDurationMs;
   const captionIssues = useMemo(() => buildExportCaptionIssues({ captions: project.captions, reviewIssues, format: selectedFormat,
     appearance, durationMs: fileDurationMs }), [project.captions, reviewIssues, selectedFormat, appearance, fileDurationMs]);
   const invalidCaptionFiles = useMemo(() => buildExportCaptionIssues({ captions: project.captions, reviewIssues: [], format: 'srt',
@@ -783,7 +778,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
         </div>
       </>}
     </>}
-    <ExportHistory project={project} appearance={appearanceState} activeJobId={activeExportJob?.id}
+    <ExportHistory project={project} appearance={appearanceState} history={history}
       appearanceRecovery={appearanceError ? {
         message: appearanceError === 'save'
           ? t('export.workspace.compareNeedsSave')
