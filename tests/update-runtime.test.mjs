@@ -145,7 +145,7 @@ test('macOS active-version resolution validates immutable marker and falls back 
   }
 });
 
-test('runtime activation keeps rollback material until the new version is healthy', async () => {
+test('a concurrent launcher defers to the live updater until the healthy candidate commits', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-runtime-'));
   try {
     const updates = path.join(root, 'updates');
@@ -155,7 +155,19 @@ test('runtime activation keeps rollback material until the new version is health
       installRoot: root,
       target: { version: '0.8.0', relativePath: 'versions/0.8.0', manifestDigest: 'b'.repeat(64) },
       launch: async () => Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null, killed: false }),
-      healthCheck: async () => true,
+      healthCheck: async () => {
+        const activePath = path.join(updates, 'active.json');
+        const transactionPath = path.join(updates, 'transaction.json');
+        const before = await fs.readFile(activePath, 'utf8');
+        assert.equal(JSON.parse(await fs.readFile(transactionPath, 'utf8')).ownerPid, process.pid);
+        const recover = spawnSync(process.execPath, ['scripts/update-runtime.mjs', 'recover', root]);
+        assert.equal(recover.status, 43);
+        assert.equal(await fs.readFile(activePath, 'utf8'), before);
+        assert.equal(JSON.parse(before).version, '0.8.0');
+        await fs.access(transactionPath);
+        await assert.rejects(fs.access(path.join(updates, 'last-failure.json')), { code: 'ENOENT' });
+        return true;
+      },
       stop: async () => {},
     });
     const rollback = JSON.parse(await fs.readFile(path.join(updates, 'rollback.json'), 'utf8'));
@@ -205,6 +217,41 @@ test('startup recovery rolls back an interrupted activation and records a safe n
   } finally {
     await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
+});
+
+test('recovery rolls back after the recorded updater process has exited', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-dead-updater-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const owner = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  assert.equal(owner.status, 0);
+  assert.ok(owner.pid > 0);
+  const updates = path.join(root, 'updates');
+  const previous = { version: '0.7.14' };
+  await writeJsonAtomic(path.join(updates, 'active.json'), { version: '0.8.0' });
+  await writeJsonAtomic(path.join(updates, 'transaction.json'), { status: 'activating', ownerPid: owner.pid, previous });
+  assert.equal(await recoverInterruptedActivation(root), true);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(updates, 'active.json'))), previous);
+  await assert.rejects(fs.access(path.join(updates, 'transaction.json')), { code: 'ENOENT' });
+});
+
+test('activation cannot record success or overwrite a pointer changed during the health check', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-pointer-drift-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const updates = path.join(root, 'updates');
+  const active = path.join(updates, 'active.json');
+  const target = { version: '0.8.0', relativePath: 'versions/0.8.0', manifestDigest: 'b'.repeat(64) };
+  const replacement = { ...target, manifestDigest: 'c'.repeat(64) };
+  const child = Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null });
+  let stopped = false;
+  await assert.rejects(activateWithRollback({
+    installRoot: root, target, launch: async () => child,
+    healthCheck: async () => { await writeJsonAtomic(active, replacement); return true; },
+    stop: async () => { stopped = true; },
+  }), /pointer changed/);
+  assert.equal(stopped, true);
+  assert.deepEqual(JSON.parse(await fs.readFile(active)), replacement);
+  await assert.rejects(fs.access(path.join(updates, 'rollback.json')), { code: 'ENOENT' });
+  await assert.rejects(fs.access(path.join(updates, 'transaction.json')), { code: 'ENOENT' });
 });
 
 test('runtime recovery is non-destructive when no transaction exists', async () => {

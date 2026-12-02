@@ -27,7 +27,7 @@ if server:
     sys.exit(2)  # Exercise transport-failure recovery.
 output = Path(sys.argv[sys.argv.index('--output') + 1])
 output.write_text(json.dumps({'transcript': 'hello', 'words': [{'text': 'hello', 'startMs': 0, 'endMs': 500}],
-                              'engine': 'kfa-local', 'model': 'synthetic-privacy-fixture', 'directAlignment': True}))
+                              'engine': 'kfa-local', 'model': 'synthetic-privacy-fixture', 'directAlignment': True}), encoding='utf-8')
 `);
     const python = process.env.STHANG_TEST_PYTHON ?? ['python', 'python3'].find(command =>
       spawnSync(command, ['-I', '-c', 'pass'], { timeout: 15_000, windowsHide: true }).status === 0);

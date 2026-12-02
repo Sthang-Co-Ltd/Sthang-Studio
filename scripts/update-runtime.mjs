@@ -149,11 +149,24 @@ async function appendFailure(updateRoot, message) {
   });
 }
 
+const ACTIVATION_IN_PROGRESS = 'activation-in-progress';
+
+function activationOwnerAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code !== 'ESRCH';
+  }
+}
+
 export async function recoverInterruptedActivation(installRoot) {
   const updateRoot = path.join(installRoot, 'updates');
   const transactionFile = path.join(updateRoot, 'transaction.json');
   const transaction = await readJson(transactionFile);
   if (!transaction || transaction.status !== 'activating') return false;
+  if (activationOwnerAlive(transaction.ownerPid)) return ACTIVATION_IN_PROGRESS;
   const activeFile = path.join(updateRoot, 'active.json');
   if (transaction.previous) await writeJsonAtomic(activeFile, transaction.previous);
   else await removeFileDurable(activeFile);
@@ -196,7 +209,18 @@ export async function activateWithRollback({ installRoot, target, launch, health
   const activeFile = path.join(updateRoot, 'active.json');
   const transactionFile = path.join(updateRoot, 'transaction.json');
   const previous = await readJson(activeFile);
-  const transaction = { schemaVersion: 1, status: 'activating', previous, target, startedAt: new Date().toISOString() };
+  const transaction = { schemaVersion: 1, status: 'activating', ownerPid: process.pid, previous, target, startedAt: new Date().toISOString() };
+  const candidatePointer = { schemaVersion: 1, ...target, activatedAt: transaction.startedAt };
+  const candidateIsActive = async () => {
+    let active;
+    try { active = JSON.parse((await fs.readFile(activeFile, 'utf8')).replace(/^\uFEFF/, '')); }
+    catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error; // Keep the transaction recoverable if its pointer cannot be inspected.
+    }
+    return active?.schemaVersion === 1 && active.version === target.version && active.relativePath === target.relativePath
+      && active.manifestDigest === target.manifestDigest && active.activatedAt === candidatePointer.activatedAt;
+  };
   await writeJsonAtomic(transactionFile, transaction);
   let launched;
   const health = new AbortController();
@@ -207,7 +231,7 @@ export async function activateWithRollback({ installRoot, target, launch, health
     }
   };
   try {
-    await writeJsonAtomic(activeFile, { schemaVersion: 1, ...target, activatedAt: new Date().toISOString() });
+    await writeJsonAtomic(activeFile, candidatePointer);
     launched = await launch();
     launched.once('exit', stopped);
     launched.once('error', stopped);
@@ -215,6 +239,8 @@ export async function activateWithRollback({ installRoot, target, launch, health
     const healthy = await healthCheck(launched, health.signal);
     requireAlive();
     if (!healthy) throw new Error('The new Studio version did not become healthy.');
+    if (!await candidateIsActive()) throw new Error('The active Studio pointer changed before activation completed.');
+    requireAlive();
     await writeJsonAtomic(path.join(updateRoot, 'rollback.json'), {
       schemaVersion: 1,
       previous,
@@ -228,8 +254,10 @@ export async function activateWithRollback({ installRoot, target, launch, health
   } catch (error) {
     health.abort();
     if (launched) await stop(launched).catch(() => {});
-    if (previous) await writeJsonAtomic(activeFile, previous);
-    else await removeFileDurable(activeFile);
+    if (await candidateIsActive()) {
+      if (previous) await writeJsonAtomic(activeFile, previous);
+      else await removeFileDurable(activeFile);
+    }
     await removeFileDurable(transactionFile);
     throw error;
   } finally {
@@ -604,7 +632,10 @@ export async function brokerMac(installRoot) {
   let selection;
   if (process.env.STHANG_STUDIO_UPDATE_ACTIVATION !== '1') {
     try {
-      await recoverInterruptedActivation(installRoot);
+      if (await recoverInterruptedActivation(installRoot) === ACTIVATION_IN_PROGRESS) {
+        console.log('Studio is applying an update and will reopen when ready.');
+        return 0;
+      }
     } catch (error) {
       console.warn('Studio could not complete update recovery. The manually installed version will be used.', safeFailureMessage(error instanceof Error ? error.message : error));
       selection = { sourceRoot: baselineRoot, activeVersion: '' };
@@ -648,7 +679,9 @@ async function cli() {
   const [command, argument] = process.argv.slice(2);
   if (command === 'recover') {
     if (!argument) throw new Error('Install root is required.');
-    await recoverInterruptedActivation(path.resolve(argument));
+    if (await recoverInterruptedActivation(path.resolve(argument)) === ACTIVATION_IN_PROGRESS) {
+      process.exitCode = 43; // The Windows launcher must leave service startup to the updater.
+    }
     return;
   }
   if (command === 'apply') {

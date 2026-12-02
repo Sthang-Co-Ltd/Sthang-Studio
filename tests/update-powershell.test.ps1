@@ -3,8 +3,10 @@ $Root = Split-Path -Parent $PSScriptRoot
 $TempRoot = Join-Path ([IO.Path]::GetTempPath()) ('Sthang-Studio-Updater-Test-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $TempRoot -Force | Out-Null
 
+$Assertions = 0
 function Assert-True([bool]$Condition, [string]$Message) {
   if (-not $Condition) { throw $Message }
+  $script:Assertions++
 }
 
 function New-TestZip([string]$Path, [object[]]$Entries) {
@@ -295,8 +297,113 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
 
   $Launcher = Get-Content -LiteralPath (Join-Path $Root 'run-windows.bat') -Raw
   Assert-True ($Launcher -match 'scripts\\launch-studio\.ps1') 'The stable Windows launcher is not wired to the update broker.'
-  $Installer = Get-Content -LiteralPath (Join-Path $Root 'scripts\install-release-package.ps1') -Raw
-  Assert-True ($Installer -match 'active\.json') 'The manual recovery installer does not clear the OTA active pointer.'
+  $Installer = Join-Path $Root 'scripts\install-release-package.ps1'
+  $OriginalLocalAppData = $env:LOCALAPPDATA
+  try {
+    $Package = Join-Path $TempRoot 'manual release'
+    foreach ($relative in @('apps\server', 'scripts', 'packages', 'local-timing', 'config', 'docs', '.sthang')) {
+      [IO.Directory]::CreateDirectory((Join-Path $Package $relative)) | Out-Null
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $Root -File -Force) {
+      [IO.File]::WriteAllText((Join-Path $Package $file.Name), 'fixture')
+    }
+    foreach ($relative in @('scripts\install-new-pc.ps1', 'docs\OTA-UPDATES.md', '.sthang\product-manifest.json',
+      '.sthang\macos-release-build.json', 'apps\new.txt')) {
+      [IO.File]::WriteAllText((Join-Path $Package $relative), 'new')
+    }
+    foreach ($mode in @('MissingSetup', 'CopyFailure', 'SetupFailure', 'EnvRestoreFailure', 'Success')) {
+      $env:LOCALAPPDATA = Join-Path $TempRoot $mode
+      $installedRoot = Join-Path $env:LOCALAPPDATA 'Sthang Studio\app'
+      $updateRoot = Join-Path $installedRoot 'updates'
+      $oldFiles = @('apps\old.txt', 'apps\server\.env', 'node_modules\working.txt', 'package.json',
+        'data\project.txt', 'docs\personal.txt', 'updates\high-water.json')
+      $controls = @('active.json', 'transaction.json', 'pending-install.json', 'last-failure.json', 'rollback.json')
+      foreach ($relative in ($oldFiles + @($controls | ForEach-Object { "updates\$_" }))) {
+        $dest = Join-Path $installedRoot $relative
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+        [IO.File]::WriteAllText($dest, 'original')
+      }
+      # npm links workspaces back into the stable source tree. Discarding old
+      # dependencies after success must leave the newly installed source intact.
+      New-Item -ItemType Junction -Path (Join-Path $installedRoot 'node_modules\workspace') -Target (Join-Path $installedRoot 'apps') | Out-Null
+      $setup = Join-Path $Package 'INSTALL-NEW-PC.bat'
+      $batch = @('@echo off', 'mkdir node_modules', 'echo replacement>node_modules\new.txt')
+      if ($mode -eq 'EnvRestoreFailure') {
+        $batch += @('del apps\server\.env', 'mkdir apps\server\.env')
+      }
+      $batch += $(if ($mode -eq 'SetupFailure') { 'exit /b 7' } else { 'exit /b 0' })
+      [IO.File]::WriteAllLines($setup, [string[]]$batch, [Text.Encoding]::ASCII)
+      if ($mode -eq 'MissingSetup') { [IO.File]::Delete($setup) }
+      $lockedSource = $null
+      try {
+        if ($mode -eq 'CopyFailure') {
+          $lockedSource = [IO.File]::Open((Join-Path $Package 'apps\new.txt'), 'Open', 'ReadWrite', 'None')
+        }
+        $output = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Installer -SourceRoot $Package
+        $result = $LASTEXITCODE
+      } finally {
+        if ($lockedSource) { $lockedSource.Dispose() }
+      }
+      if ($mode -eq 'Success') {
+        Assert-True ($result -eq 0) 'The manual recovery installation did not complete.'
+        Assert-True ([IO.File]::Exists((Join-Path $installedRoot 'node_modules\new.txt'))) 'Setup did not install candidate dependencies.'
+        Assert-True ([IO.File]::ReadAllText((Join-Path $installedRoot 'apps\new.txt')) -eq 'new') 'Cleaning up the old dependency junction damaged the new workspace.'
+        Assert-True (-not [IO.File]::Exists((Join-Path $installedRoot 'apps\old.txt'))) 'Old source survived successful replacement.'
+        foreach ($name in $controls) {
+          Assert-True (-not (Test-Path -LiteralPath (Join-Path $updateRoot $name))) "Manual recovery kept $name after success."
+        }
+      } else {
+        Assert-True ($result -eq 1) "The installer accepted $mode."
+        foreach ($relative in ($oldFiles + @($controls | ForEach-Object { "updates\$_" }))) {
+          Assert-True ([IO.File]::ReadAllText((Join-Path $installedRoot $relative)) -eq 'original') "$mode changed $relative."
+        }
+        Assert-True (-not [IO.File]::Exists((Join-Path $installedRoot 'node_modules\new.txt'))) "$mode retained incomplete dependencies."
+        Assert-True ([IO.File]::ReadAllText((Join-Path $installedRoot 'node_modules\workspace\old.txt')) -eq 'original') "$mode did not restore the npm workspace link."
+        if ($mode -eq 'MissingSetup') {
+          Assert-True (($output -join ' ') -match 'packaged Sthang Studio file is missing: INSTALL-NEW-PC.bat') 'The incomplete package was not rejected at validation.'
+        }
+        if ($mode -eq 'CopyFailure') {
+          Assert-True (($output -join ' ') -match 'new\.txt') 'The fixture did not reach the locked source file.'
+        }
+        if ($mode -eq 'SetupFailure') {
+          Assert-True (($output -join ' ') -match 'setup stopped with exit code 7') 'The fixture did not reach the destructive setup failure.'
+        }
+        if ($mode -eq 'EnvRestoreFailure') {
+          $backup = @(Get-ChildItem -LiteralPath (Split-Path -Parent $installedRoot) -Recurse -Filter 'server.env.backup')
+          Assert-True ($backup.Count -eq 1) 'A settings restore failure deleted the backup.'
+          Assert-True ([IO.File]::ReadAllText($backup[0].FullName) -eq 'original') 'The retained .env backup is incomplete.'
+          Assert-True (($output -join ' ').Contains($backup[0].FullName)) 'The settings recovery message did not identify the retained backup.'
+        }
+      }
+      foreach ($relative in @('apps\server\.env', 'data\project.txt', 'docs\personal.txt', 'updates\high-water.json')) {
+        Assert-True ([IO.File]::ReadAllText((Join-Path $installedRoot $relative)) -eq 'original') "$mode lost preserved settings or state."
+      }
+    }
+  } finally {
+    $env:LOCALAPPDATA = $OriginalLocalAppData
+  }
+
+  # Invoke the production capability probe without running the installer.
+  $setupAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Root 'scripts\install-new-pc.ps1'), [ref]$null, [ref]$null)
+  $probe = $setupAst.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-FFmpeg' }, $true)
+  . ([scriptblock]::Create($probe.Extent.Text))
+  $bin = Join-Path $TempRoot 'ffmpeg-fixture'
+  [IO.Directory]::CreateDirectory($bin) | Out-Null
+  $originalPath = $env:Path
+  try {
+    $env:Path = $bin + ';' + $originalPath
+    [IO.File]::WriteAllText((Join-Path $bin 'ffprobe.cmd'), "@exit /b 0")
+    foreach ($case in @(
+      @{ Help = 'Unknown filter ass'; Ready = $false },
+      @{ Help = 'fontsdir shaping simple'; Ready = $false },
+      @{ Help = 'fontsdir shaping simple complex'; Ready = $true }
+    )) {
+      [IO.File]::WriteAllLines((Join-Path $bin 'ffmpeg.cmd'), @('@echo off', 'if not "%*"=="-hide_banner -h filter=ass" exit /b 2', "echo $($case.Help)", 'exit /b 0'))
+      Assert-True ((Test-FFmpeg) -eq $case.Ready) 'FFmpeg ASS capability detection returned the wrong readiness.'
+    }
+  } finally {
+    $env:Path = $originalPath
+  }
 
   foreach ($Relative in @(
     'scripts\stage-ota-candidate.ps1',
@@ -318,7 +425,7 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
   Assert-True ($NpmIndex -ge 0 -and $PythonIndex -gt $NpmIndex -and $TypecheckIndex -gt $PythonIndex -and $BuildIndex -gt $TypecheckIndex -and $MoveIndex -gt $BuildIndex) 'Dependency/setup/build validation must finish before the immutable version is moved into place.'
   Assert-True ($Prepare -notmatch 'active\.json') 'The dependency preparation script must never modify the active-version pointer.'
 
-  Write-Host 'Windows updater PowerShell tests passed.' -ForegroundColor Green
+  Write-Host "Windows updater PowerShell tests passed ($Assertions assertions)." -ForegroundColor Green
 } finally {
   Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -348,13 +348,13 @@ rm -rf -- "$ICONSET"
   exit 1
 }
 
+[[ ! -f "$LAUNCHER" ]] || HAD_LAUNCHER=1
+[[ ! -d "$APP_BUNDLE" ]] || HAD_APP_BUNDLE=1
 LAUNCHERS_PUBLISHED=1
-if [[ -f "$LAUNCHER" ]]; then
-  HAD_LAUNCHER=1
+if [[ "$HAD_LAUNCHER" -eq 1 ]]; then
   "$MV_BIN" "$LAUNCHER" "$LAUNCHER_BACKUP"
 fi
-if [[ -d "$APP_BUNDLE" ]]; then
-  HAD_APP_BUNDLE=1
+if [[ "$HAD_APP_BUNDLE" -eq 1 ]]; then
   "$MV_BIN" "$APP_BUNDLE" "$APP_BUNDLE_BACKUP"
 fi
 "$MV_BIN" "$LAUNCHER_TMP" "$LAUNCHER"

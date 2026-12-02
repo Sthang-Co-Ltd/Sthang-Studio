@@ -42,24 +42,6 @@ jobs:
       - name: Install locked Node dependencies
         run: npm ci --include=dev --no-audit --no-fund
 
-      - name: Caption save coordination tests
-        run: node --import tsx --test tests/caption-save-coalescing.test.ts tests/caption-selection-acknowledgement.test.ts tests/accuracy-context-draft.test.ts
-
-      - name: Contribution privacy tests
-        run: npm run test:contribution
-
-      - name: Gemini request timeout tests
-        run: npm run test:gemini
-
-      - name: High-resolution media clock tests
-        run: npm run test:media-clock
-
-      - name: Project library tests
-        run: npm run test:project-library
-
-      - name: Project-loading benchmark source binding
-        run: npm run test:project-loading-source-binding
-
       # The real Express export-admission regression probes an actual synthetic
       # MP4 and available Khmer caption fonts; it must not silently skip CI.
       # Keep these native prerequisites identical to caption-rendering.yml.
@@ -106,8 +88,20 @@ jobs:
       - name: Captioned video export tests
         run: npm run test:video-export
 
-      - name: Updater tests
-        run: npm run test:updater
+      - name: Set up Python
+        id: test-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Node unit and integration tests
+        env:
+          STHANG_TEST_PYTHON: ${{ steps.test-python.outputs.python-path }}
+        run: npm run test:ci:node
+
+      - name: macOS installer compatibility fixtures
+        if: runner.os == 'Linux'
+        run: npm run test:macos
 
       - name: Windows updater broker tests
         if: runner.os == 'Windows'
@@ -126,11 +120,6 @@ jobs:
       - name: Package unsigned OTA candidate
         if: runner.os == 'Windows'
         run: npm run package:ota -- -SkipValidation
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
 
       - name: Check local timing worker syntax
         run: python -m py_compile local-timing/worker.py

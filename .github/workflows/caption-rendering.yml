@@ -74,6 +74,19 @@ jobs:
           }
       - name: Browser-compatible media preview tests
         run: npm run test:media-preview
+      - name: Media replacement
+        run: npm run test:media-replacement
+      - name: Set up Python for caption handoff
+        id: native-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Native caption handoff
+        env:
+          STHANG_TEST_PYTHON: ${{ steps.native-python.outputs.python-path }}
+        run: npm run test:caption-handoff-native
+      - name: Native caption effects and motion
+        run: npm run test:caption-effects-native
       - name: Gate the one approved Windows diagnostic candidate
         id: preview-diagnostic-gate
         if: ${{ runner.os == 'Windows' && github.event_name == 'pull_request' && github.event.pull_request.number == 82 && github.run_attempt == 1 }}
@@ -130,6 +143,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
       - name: Install isolated browser runtime
         run: npx playwright install --with-deps chromium
+      - name: Browser isolation and lifecycle regressions
+        if: matrix.shard == 1
+        run: npm run test:browser-lifecycle
       # Each launcher owns its listeners and vault; workers remain one per shard.
       # Playwright stops first so it can finish its report before the step/job cap.
       - name: Real app interaction and geometry tests

@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -337,13 +338,18 @@ def provision(root: Path, profile: str):
         candidate = base / f"{profile}-{digest}-{uuid.uuid4().hex}"
         # Keep the immutable creation path even after activation: entrypoints
         # contain absolute paths, including pip.exe on Windows and Mac shebangs.
-        run([sys.executable, "-m", "venv", candidate])
-        python = python_in(candidate)
-        run([python, "-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--no-deps", "--require-hashes", "--only-binary=:all:", "-r", tooling])
-        # emoji 2.6.0 alone is an approved pure-Python sdist. Build isolation is
-        # disabled so its build cannot resolve unreviewed tooling dependencies.
-        run([python, "-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--no-deps", "--require-hashes", "--only-binary=:all:", "--no-binary=emoji", "--no-build-isolation", "-r", requirements])
-        validate(candidate, profile)
+        candidate.mkdir()
+        try:
+            run([sys.executable, "-m", "venv", candidate])
+            python = python_in(candidate)
+            run([python, "-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--no-deps", "--require-hashes", "--only-binary=:all:", "-r", tooling])
+            # emoji 2.6.0 alone is an approved pure-Python sdist. Build isolation is
+            # disabled so its build cannot resolve unreviewed tooling dependencies.
+            run([python, "-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--no-deps", "--require-hashes", "--only-binary=:all:", "--no-binary=emoji", "--no-build-isolation", "-r", requirements])
+            validate(candidate, profile)
+        except BaseException:
+            shutil.rmtree(candidate)
+            raise
         activate(candidate, active, profile)
         print("Local timing setup complete; reviewed dependencies and model are READY.")
 
