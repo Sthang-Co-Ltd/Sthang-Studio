@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import worker, { validateSubmission } from '../infra/contribution-worker/src/index.mjs';
 import { cleanupExpiredSubmitted } from '../infra/contribution-worker/src/retention.mjs';
@@ -160,7 +163,7 @@ function contributionService(t) {
   }
   const auth = { 'X-Sthang-Contributor-Token': contributorToken };
   return {
-    env, sql, objects, sample,
+    env, sql, objects, sample, fetch, contributorToken,
     row: () => sql.prepare('SELECT * FROM samples WHERE candidate_id = ?').get(sample.candidateId),
     upload: (overrides) => fetch('/v1/contributions', { ...sample, ...overrides }, auth),
     statuses: () => fetch('/v1/contributors/' + sample.contributorId + '/status', undefined, auth),
@@ -183,6 +186,89 @@ test('withdrawal before any upload is idempotent and prevents late enrollment', 
   assert.equal((await s.upload()).status, 403);
   assert.equal(s.row(), undefined);
   assert.equal(s.objects.size, 0);
+});
+
+test('the upgraded desktop re-enrolls an acknowledged legacy withdrawal against the Worker', async (t) => {
+  const s = contributionService(t);
+  assert.equal((await s.upload()).status, 201);
+  assert.equal((await (await s.withdraw()).json()).withdrawn, true);
+
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-legacy-withdrawal-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const { register } = await import('tsx/esm/api');
+  const loader = register({ namespace: 'legacy-withdrawal' });
+  t.after(() => loader.unregister());
+  const { config } = await loader.import('../apps/server/src/config.ts', import.meta.url);
+  config.contributionStateFile = path.join(root, 'state.json');
+  config.profileFile = path.join(root, 'profile.json');
+  const { contributionStore } = await loader.import('../apps/server/src/services/contribution-store.ts', import.meta.url);
+  const setConsent = (consent) => fs.writeFile(config.profileFile, JSON.stringify({
+    version: 1, preferences: { khmerContributionConsent: consent },
+  }));
+  const readState = async () => JSON.parse(await fs.readFile(config.contributionStateFile, 'utf8'));
+  // Older desktops kept both credentials and the minimized receipt after the Worker acknowledged deletion.
+  await fs.writeFile(config.contributionStateFile, JSON.stringify({
+    version: 1, active: false, withdrawalPending: false,
+    contributorId: s.sample.contributorId, withdrawalToken: s.contributorToken,
+    candidates: [{ id: s.sample.candidateId, projectId: 'legacy', receiptId: s.row().receipt_id, status: 'withdrawn' }],
+  }));
+  await setConsent('granted');
+  await contributionStore.syncConsent();
+  const enrolled = await readState();
+  assert.equal(enrolled.active, true);
+  assert.ok(enrolled.contributorId && enrolled.contributorId !== s.sample.contributorId);
+  assert.ok(enrolled.withdrawalToken && enrolled.withdrawalToken !== s.contributorToken);
+  assert.equal((await s.upload()).status, 403);
+  assert.equal((await s.fetch('/v1/contributions', {
+    ...s.sample, candidateId: 'b'.repeat(32), contributorId: enrolled.contributorId,
+  }, { 'X-Sthang-Contributor-Token': enrolled.withdrawalToken })).status, 201);
+
+  // An ordinary consent toggle must keep the credentials for the new remote sample,
+  // even if its upload acknowledgement was lost and only the old receipt remains locally.
+  await setConsent('declined');
+  await contributionStore.syncConsent();
+  // An older desktop rewrites known top-level fields and retains the receipt entries.
+  const paused = await readState();
+  await fs.writeFile(config.contributionStateFile, JSON.stringify({
+    version: 1, active: false, withdrawalPending: false, candidates: paused.candidates,
+    contributorId: paused.contributorId, withdrawalToken: paused.withdrawalToken, joinedAt: paused.joinedAt,
+  }));
+  await setConsent('granted');
+  await contributionStore.syncConsent();
+  const resumed = await readState();
+  assert.ok(resumed.contributorId === enrolled.contributorId);
+  assert.ok(resumed.withdrawalToken === enrolled.withdrawalToken);
+  assert.equal(s.row().status, 'withdrawn');
+  assert.equal(s.objects.size, 1);
+
+  // Drop the first successful deletion response after the Worker has removed the
+  // new sample. Only an authenticated retry may retire the desktop credentials.
+  config.contributionEndpoint = 'https://test.invalid';
+  const acknowledgements = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, config.contributionEndpoint + '/v1/contributors/' + enrolled.contributorId + '/withdraw');
+    assert.ok(new Headers(init.headers).get('X-Sthang-Contributor-Token') === enrolled.withdrawalToken);
+    const response = await worker.fetch(new Request(url, init), s.env);
+    acknowledgements.push(response.status);
+    if (acknowledgements.length === 1) throw new Error('Lost acknowledgement');
+    return response;
+  });
+  await setConsent('declined');
+  await contributionStore.requestWithdrawal();
+  await contributionStore.syncPending();
+  assert.equal(s.objects.size, 0);
+  await setConsent('granted');
+  await contributionStore.syncConsent();
+  const pending = await readState();
+  assert.equal(pending.withdrawalPending, true);
+  assert.equal(pending.active, false);
+  assert.ok(pending.contributorId === enrolled.contributorId);
+  assert.ok(pending.withdrawalToken === enrolled.withdrawalToken);
+  await contributionStore.syncPending();
+  const retired = await readState();
+  assert.deepEqual(acknowledgements, [200, 200]);
+  assert.equal(retired.withdrawalPending, false);
+  assert.ok(retired.contributorId === undefined && retired.withdrawalToken === undefined);
 });
 
 test('wrong withdrawal token does not alter matched contribution data', async (t) => {

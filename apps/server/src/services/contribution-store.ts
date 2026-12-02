@@ -22,6 +22,8 @@ type ContributionCandidate = PublicContributionCandidate & {
   sourceMediaFingerprint?: string;
   /** Older queues identified only the media open at approval. */
   mediaFingerprint?: string;
+  /** Historical receipts cannot retire the identity of a later enrollment. */
+  historicalWithdrawal?: true;
 };
 
 interface ContributionState {
@@ -62,11 +64,18 @@ let syncInFlight: Promise<void> | null = null;
 
 function normalizeState(value: unknown): ContributionState {
   const raw = value && typeof value === 'object' ? value as Partial<ContributionState> : {};
+  const contributorId = typeof raw.contributorId === 'string' ? raw.contributorId : undefined;
+  const withdrawalToken = typeof raw.withdrawalToken === 'string' ? raw.withdrawalToken : undefined;
+  // Check the legacy acknowledgement before defaults, filtering or the size cap
+  // could make incomplete state look like a completed contributor-wide deletion.
+  const legacyWithdrawal = raw.active === false && raw.withdrawalPending === false && Boolean(contributorId && withdrawalToken)
+    && Array.isArray(raw.candidates) && raw.candidates.length > 0 && raw.candidates.every((item) => item?.status === 'withdrawn');
   const allowedStatuses = new Set(['queued', 'uploading', 'submitted', 'verified', 'rejected', 'withdrawn']);
   const candidates = Array.isArray(raw.candidates)
     ? raw.candidates.filter((item): item is ContributionCandidate => Boolean(item && typeof item === 'object' && item.id && item.projectId))
       .map((item) => ({
         ...item,
+        ...(item.status === 'withdrawn' && !legacyWithdrawal ? { historicalWithdrawal: true as const } : {}),
         status: allowedStatuses.has(String(item.status)) ? item.status : 'queued',
         originalText: String(item.originalText || '').slice(0, 1000),
         correctedText: String(item.correctedText || '').slice(0, 1000),
@@ -78,8 +87,8 @@ function normalizeState(value: unknown): ContributionState {
   return {
     version: 1,
     active: raw.active === true,
-    contributorId: typeof raw.contributorId === 'string' ? raw.contributorId : undefined,
-    withdrawalToken: typeof raw.withdrawalToken === 'string' ? raw.withdrawalToken : undefined,
+    contributorId,
+    withdrawalToken,
     joinedAt: typeof raw.joinedAt === 'string' ? raw.joinedAt : undefined,
     consentGrantedAt: typeof raw.consentGrantedAt === 'string' ? raw.consentGrantedAt : undefined,
     candidates,
@@ -178,6 +187,11 @@ async function syncConsentState() {
     const consent = (await profileStore.get()).preferences.khmerContributionConsent;
     if (consent === 'granted') {
       if (state.withdrawalPending) return;
+      if (!state.active && state.candidates.length > 0
+        && state.candidates.every((item) => item.status === 'withdrawn' && !item.historicalWithdrawal)) {
+        state.contributorId = undefined;
+        state.withdrawalToken = undefined;
+      }
       ensureIdentity(state);
       if (!state.active) {
         const now = new Date().toISOString();

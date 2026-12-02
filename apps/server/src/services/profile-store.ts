@@ -298,10 +298,14 @@ function initialProfile(priorStudioState: boolean): AppProfile {
   };
 }
 
+class SavedProfileReadError extends Error {
+  constructor() { super('The saved Studio profile could not be read.'); }
+}
+
 async function readSavedProfile() {
-  const serialized = await fs.readFile(config.profileFile, 'utf8');
+  const bytes = await fs.readFile(config.profileFile);
   try {
-    const value = JSON.parse(serialized);
+    const value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
     if (value?.version !== 1 || !value.preferences || typeof value.preferences !== 'object' || Array.isArray(value.preferences)
       || ['defaultVocabulary', 'styles', 'topicPacks', 'correctionRules', 'correctionEvents', 'captionAppearances', 'videoExportPresets']
         .some((field) => field in value && !Array.isArray(value[field]))) {
@@ -309,7 +313,7 @@ async function readSavedProfile() {
     }
     return structuredClone(normalizeProfile(value));
   } catch {
-    throw new Error('The saved Studio profile could not be read.');
+    throw new SavedProfileReadError();
   }
 }
 
@@ -342,16 +346,21 @@ async function load(): Promise<AppProfile> {
     return await readSavedProfile();
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return structuredClone(await initializeMissingProfile());
-    throw new Error('The saved Studio profile could not be read.');
+    throw new SavedProfileReadError();
   }
 }
 
-async function atomicWrite(targetPath: string, content: string) {
+async function atomicWrite(targetPath: string, content: string, quarantineExisting = false) {
   const dir = path.dirname(targetPath);
   await fs.mkdir(dir, { recursive: true });
   const tempPath = path.join(dir, `.${path.basename(targetPath)}.${nanoid(8)}.tmp`);
   try {
     await fs.writeFile(tempPath, content, 'utf8');
+    if (quarantineExisting) {
+      // Keep the live path in place until rename succeeds, including for concurrent readers.
+      const backup = path.join(dir, `profile.corrupt-${Date.now()}-${nanoid(8)}.json`);
+      await fs.copyFile(targetPath, backup, fs.constants.COPYFILE_EXCL);
+    }
     await fs.rename(tempPath, targetPath);
   } catch (error) {
     await fs.rm(tempPath, { force: true }).catch(() => {});
@@ -361,6 +370,12 @@ async function atomicWrite(targetPath: string, content: string) {
 
 let writeQueue = Promise.resolve();
 
+function queueProfileWrite<T>(run: () => Promise<T>): Promise<T> {
+  const execution = writeQueue.then(run);
+  writeQueue = execution.then(() => {}, () => {});
+  return execution;
+}
+
 type ProfileMutationOutcome<T> =
   | { save: false; result: T }
   | { save?: true; next: AppProfile; result?: (saved: AppProfile) => T };
@@ -368,7 +383,7 @@ type ProfileMutationOutcome<T> =
 function queueProfileMutation<T>(
   mutation: (current: AppProfile) => Promise<ProfileMutationOutcome<T>> | ProfileMutationOutcome<T>,
 ): Promise<T> {
-  const run = async (): Promise<T> => {
+  return queueProfileWrite(async (): Promise<T> => {
     const current = await load();
     const cloned = structuredClone(current);
     const outcome = await mutation(cloned);
@@ -378,16 +393,50 @@ function queueProfileMutation<T>(
     const saved = await save(outcome.next);
     const result = outcome.result ? outcome.result(saved) : (saved as unknown as T);
     return structuredClone(result);
-  };
-  const execution = writeQueue.then(run, run);
-  writeQueue = execution.then(() => {}, () => {});
-  return execution;
+  });
 }
 
-async function save(profile: AppProfile): Promise<AppProfile> {
+async function save(profile: AppProfile, quarantineExisting = false): Promise<AppProfile> {
   const normalized = normalizeProfile({ ...profile, updatedAt: new Date().toISOString() });
-  await atomicWrite(config.profileFile, JSON.stringify(normalized, null, 2));
+  await atomicWrite(config.profileFile, JSON.stringify(normalized, null, 2), quarantineExisting);
   return structuredClone(normalized);
+}
+
+async function importProfile(value: unknown): Promise<AppProfile> {
+  let imported: AppProfile;
+  try {
+    const raw: AppProfile = JSON.parse(JSON.stringify(value));
+    const isRecord = (entry: unknown) => !!entry && typeof entry === 'object' && !Array.isArray(entry);
+    if (!isProfileImport(raw)
+      || ![raw.styles, raw.topicPacks, raw.correctionRules, raw.correctionEvents].every((rows) => rows.every(isRecord))
+      || raw.correctionRules.some((rule) => typeof rule.canonical !== 'string' || !rule.canonical.trim())
+      || raw.correctionEvents.some((event) => typeof event.id !== 'string' || !event.id || typeof event.projectId !== 'string' || !event.projectId)
+      || [raw.captionAppearances, raw.videoExportPresets].some((rows) => rows !== undefined && !Array.isArray(rows))
+      || (raw.lastVideoExportSettings !== undefined && !isRecord(raw.lastVideoExportSettings))) {
+      throw new Error('Invalid profile');
+    }
+    imported = normalizeProfile(raw);
+  } catch {
+    throw new Error('This file is not a readable Studio profile. Choose a JSON file created by Export profile.');
+  }
+  imported.preferences = {
+    ...imported.preferences, analyticsConsent: 'unset', khmerContributionConsent: 'unset',
+    privacyUpgradeNoticeVersion: undefined,
+  };
+  return queueProfileWrite(async () => {
+    let quarantineExisting = false;
+    try {
+      imported.preferences.privacyUpgradeNoticeVersion = (await load()).preferences.privacyUpgradeNoticeVersion;
+    } catch (error) {
+      if (!(error instanceof SavedProfileReadError)) throw error;
+      quarantineExisting = true;
+    }
+    try {
+      return await save(imported, quarantineExisting);
+    } catch {
+      throw new Error('Studio could not safely install the imported profile.');
+    }
+  });
 }
 
 function looksKhmer(value: string) {
@@ -513,22 +562,8 @@ export const profileStore = {
     });
   },
 
-  async replace(value: unknown): Promise<AppProfile> {
-    if (!isProfileImport(value)) throw new Error('This file is not a readable Studio profile. Choose a JSON file created by Export profile.');
-    const raw = structuredClone(value);
-    return queueProfileMutation((current) => {
-      const imported = normalizeProfile(raw);
-      // Privacy consent and the upgrade-introduction marker are installation-specific.
-      // Profile transfer never opts another machine in or replays a handled notice.
-      imported.preferences = {
-        ...imported.preferences,
-        analyticsConsent: 'unset',
-        khmerContributionConsent: 'unset',
-        privacyUpgradeNoticeVersion: current.preferences.privacyUpgradeNoticeVersion,
-      };
-      return { next: imported };
-    });
-  },
+  importProfile,
+  replace: importProfile,
 
   async recordCaptionChanges(project: CaptionProject, before: CaptionSegment[], after: CaptionSegment[]) {
     const projectClone = structuredClone(project);

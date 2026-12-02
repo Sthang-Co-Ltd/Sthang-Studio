@@ -67,7 +67,7 @@ router.get('/export', async (_req, res) => {
 
 router.post('/import', async (req, res) => {
   try {
-    const profile = await profileStore.replace(req.body);
+    const profile = await profileStore.importProfile(req.body);
     await contributionStore.syncConsent();
     await resetAnalyticsIdentity();
     res.json(profile);

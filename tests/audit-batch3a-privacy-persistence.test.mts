@@ -121,15 +121,41 @@ test('authorization failure preserves the deletion request and the exact origina
   config.contributionEndpoint = 'https://fixture.invalid';
   try {
     assert.equal((await request('/contribution/withdraw', 'POST')).status, 200);
+    await profileStore.patch({ preferences: { khmerContributionConsent: 'granted' } });
+    await contributionStore.syncConsent();
+    await contributionStore.syncPending();
     const pending = JSON.parse(await fs.readFile(config.contributionStateFile, 'utf8'));
     assert.equal(pending.withdrawalPending, true);
     assert.equal(pending.active, false);
-    assert.equal(pending.contributorId, before.contributorId);
-    assert.equal(pending.withdrawalToken, before.withdrawalToken);
+    assert.ok(pending.contributorId === before.contributorId);
+    assert.ok(pending.withdrawalToken === before.withdrawalToken);
   } finally {
     config.contributionEndpoint = '';
     await fs.rm(config.contributionStateFile, { force: true });
   }
+});
+
+test('opting back in preserves credentials without an unambiguous legacy withdrawal', async () => {
+  await profileStore.patch({ preferences: { khmerContributionConsent: 'granted' } });
+  const withdrawn = { id: 'retired', projectId: 'legacy', status: 'withdrawn' };
+  const identity = { contributorId: crypto.randomUUID(), withdrawalToken: crypto.randomUUID() };
+  for (const state of [
+    { active: false, withdrawalPending: true, candidates: [withdrawn] },
+    { active: true, withdrawalPending: false, candidates: [withdrawn] },
+    { active: false, withdrawalPending: false, candidates: [] },
+    ...['queued', 'uploading', 'submitted', 'verified', 'rejected'].map((status) => ({
+      active: false, withdrawalPending: false, candidates: [withdrawn, { id: 'other', projectId: 'legacy', status }],
+    })),
+  ]) {
+    await write(config.contributionStateFile, JSON.stringify({ version: 1, ...identity, ...state }));
+    await contributionStore.syncConsent();
+    const saved = JSON.parse(await fs.readFile(config.contributionStateFile, 'utf8'));
+    assert.equal(saved.active, !state.withdrawalPending);
+    assert.equal(saved.withdrawalPending, state.withdrawalPending);
+    assert.ok(saved.contributorId === identity.contributorId);
+    assert.ok(saved.withdrawalToken === identity.withdrawalToken);
+  }
+  await fs.rm(config.contributionStateFile);
 });
 
 test('body timeout releases admission, the next sample uploads, and one sync tries the failing sample once', { timeout: 25_000 }, async (t) => {
@@ -238,6 +264,8 @@ test('malformed saved state survives automatic contribution recovery, correction
   try {
     for (const damaged of ['{truncated', 'null', '{}', '{"version":1,"preferences":{},"correctionEvents":{}}']) {
       await write(config.profileFile, damaged);
+      await assert.rejects(profileStore.get(), /saved Studio profile could not be read/);
+      await assert.rejects(profileStore.patch({ defaultVocabulary: ['replacement'] }), /saved Studio profile could not be read/);
       await assert.rejects(profileStore.recordCaptionChanges(p, p.captions, [{ ...p.captions[0], text: 'changed' }]));
       assert.equal(await fs.readFile(config.profileFile, 'utf8'), damaged);
       await write(config.contributionStateFile, damaged);
@@ -264,6 +292,42 @@ test('malformed saved state survives automatic contribution recovery, correction
   await write(snapshot, '{damaged');
   await assert.rejects(historyStore.checkpoint({ ...p, captions: [] }, 'Autosave', 'autosave', { dedupeWindowMs: 60_000 }));
   assert.equal(await fs.readFile(snapshot, 'utf8'), '{damaged');
+});
+
+test('only a validated profile import quarantines corrupt bytes and restores the profile', async () => {
+  const saved = await profileStore.get();
+  // Replacement decoding would turn this into valid JSON with a silently changed term.
+  const damaged = Buffer.concat([Buffer.from('{"version":1,"preferences":{},"defaultVocabulary":["'),
+    Buffer.from([0xff]), Buffer.from('"]}\r\n')]);
+  const directory = path.dirname(config.profileFile);
+  const names = await fs.readdir(directory);
+  const backup = { ...saved, defaultVocabulary: ['Recovered term'], preferences: {
+    ...saved.preferences, analyticsConsent: 'granted', khmerContributionConsent: 'granted',
+    privacyUpgradeNoticeVersion: 'foreign-marker',
+  } };
+  try {
+    await fs.writeFile(config.profileFile, damaged);
+    await assert.rejects(profileStore.get(), /saved Studio profile could not be read/);
+    await assert.rejects(profileStore.patch({ defaultVocabulary: [] }), /saved Studio profile could not be read/);
+    for (const invalid of [{ version: 1 }, { ...backup, videoExportPresets: {} }, { ...backup, topicPacks: [null] },
+      { ...backup, correctionEvents: [{ id: 'missing-project' }] }, { ...backup, correctionRules: [{ canonical: [] }] },
+      { ...backup, preferences: { reviewPreRollMs: { toString: 'invalid' } } }]) {
+      assert.equal((await request('/profile/import', 'POST', invalid)).status, 400);
+      assert.deepEqual(await fs.readFile(config.profileFile), damaged);
+      assert.deepEqual(await fs.readdir(directory), names);
+    }
+    const reply = await request('/profile/import', 'POST', backup);
+    assert.equal(reply.status, 200);
+    const installed = await reply.json();
+    assert.deepEqual(installed.defaultVocabulary, backup.defaultVocabulary);
+    assert.equal(installed.preferences.analyticsConsent, 'unset');
+    assert.equal(installed.preferences.khmerContributionConsent, 'unset');
+    assert.equal(installed.preferences.privacyUpgradeNoticeVersion, undefined);
+    assert.deepEqual(JSON.parse(await fs.readFile(config.profileFile, 'utf8')), installed);
+    const copies = (await fs.readdir(directory)).filter((name) => /^profile\.corrupt-.*\.json$/.test(name));
+    assert.equal(copies.length, 1);
+    assert.deepEqual(await fs.readFile(path.join(directory, copies[0])), damaged);
+  } finally { await fs.writeFile(config.profileFile, JSON.stringify(saved)); }
 });
 
 test('I/O failure preserves the readable source bytes in each store', async (t) => {
