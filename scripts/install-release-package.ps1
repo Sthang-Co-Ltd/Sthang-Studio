@@ -80,11 +80,35 @@ try {
   $brokerPath = Join-Path $InstallRoot 'scripts\update-runtime.mjs'
   if ([IO.File]::Exists($brokerPath)) {
     $PriorBroker = [IO.File]::Open($brokerPath, 'Open', 'Read', 'Delete')
-    $pendingPath = Join-Path $InstallRoot 'updates\pending-install.json'
-    $commandPattern = '^\s*(?:"[^"]+"|\S+)\s+"?' + [regex]::Escape($brokerPath) +
-      '"?\s+apply\s+"?' + [regex]::Escape($pendingPath) + '"?\s*$'
+    function Resolve-LongPath([string]$Value) {
+      if (-not $Value -or -not [IO.Path]::IsPathRooted($Value)) { return $null }
+      try {
+        $full = [IO.Path]::GetFullPath($Value)
+        if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
+        $tail = New-Object 'System.Collections.Generic.List[string]'
+        $cursor = $full
+        while ($cursor -and -not (Test-Path -LiteralPath $cursor)) {
+          $parent = [IO.Path]::GetDirectoryName($cursor)
+          if (-not $parent -or $parent -eq $cursor) { return $full }
+          $tail.Add([IO.Path]::GetFileName($cursor))
+          $cursor = $parent
+        }
+        if (-not $cursor) { return $full }
+        $resolved = (Get-Item -LiteralPath $cursor -Force).FullName
+        if ($resolved.Length -gt 3) { $resolved = $resolved.TrimEnd('\') }
+        for ($i = $tail.Count - 1; $i -ge 0; $i--) { $resolved = Join-Path $resolved $tail[$i] }
+        return $resolved
+      } catch { return $null }
+    }
+    $expectedBroker = Resolve-LongPath $brokerPath
+    $expectedPending = Resolve-LongPath (Join-Path $InstallRoot 'updates\pending-install.json')
     $running = Get-CimInstance Win32_Process -Filter "Name = 'node.exe' AND CommandLine LIKE '%update-runtime.mjs%apply%'" |
-      Where-Object { $_.CommandLine -match $commandPattern } | Select-Object -First 1
+      Where-Object {
+        if ($_.CommandLine -notmatch '^\s*(?:"[^"]+"|\S+)\s+(?:"([^"]+)"|(\S+))\s+apply\s+(?:"([^"]+)"|(\S+))\s*$') { return $false }
+        $argBroker = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+        $argPending = if ($Matches[3]) { $Matches[3] } else { $Matches[4] }
+        return ($expectedBroker -and $expectedPending -and (Resolve-LongPath $argBroker) -ieq $expectedBroker -and (Resolve-LongPath $argPending) -ieq $expectedPending)
+      } | Select-Object -First 1
     if ($running) { throw 'Another Studio installation or update is running. Try again when it finishes.' }
   }
   $BackupRoot = Join-Path $StudioRoot ('.manual-install-' + [Guid]::NewGuid().ToString('N'))

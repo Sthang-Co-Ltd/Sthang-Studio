@@ -151,6 +151,23 @@ async function appendFailure(updateRoot, message) {
 
 const ACTIVATION_IN_PROGRESS = 'activation-in-progress';
 const UV_FS_O_EXLOCK_WINDOWS = 0x10000000;
+// Keep a strong module-level root for active lock FileHandles so V8 GC can
+// never close an OS lock while an activation/recovery awaits an unsettled promise.
+const activeInstallLocks = new Set();
+
+function retainInstallLock(handle) {
+  activeInstallLocks.add(handle);
+  let closed = false;
+  return {
+    get fd() { return handle.fd; },
+    async close() {
+      if (closed) return;
+      closed = true;
+      activeInstallLocks.delete(handle);
+      await handle.close();
+    },
+  };
+}
 
 // The handle is the ownership proof. Never unlink a POSIX lock file: a second
 // opener could otherwise lock a different inode while the first is still held.
@@ -160,7 +177,7 @@ async function tryInstallLock(installRoot) {
     // the same kernel lock as the Windows manual installer's FileShare.None.
     const lockFile = path.join(path.dirname(installRoot), '.manual-install.lock');
     try {
-      return await fs.open(lockFile, fsSync.constants.O_CREAT | fsSync.constants.O_RDWR | UV_FS_O_EXLOCK_WINDOWS, 0o600);
+      return retainInstallLock(await fs.open(lockFile, fsSync.constants.O_CREAT | fsSync.constants.O_RDWR | UV_FS_O_EXLOCK_WINDOWS, 0o600));
     } catch (error) {
       if (error.code === 'EBUSY') return null;
       throw error;
@@ -171,9 +188,9 @@ async function tryInstallLock(installRoot) {
     // flock applies to the inherited open file description. Node retains it
     // after Perl exits, including while update preparation blocks its event loop.
     const lock = spawnSync('/usr/bin/perl', ['-MFcntl=:flock', '-e',
-      'flock(STDIN, LOCK_EX|LOCK_NB) or exit($!{EWOULDBLOCK} ? 43 : 1)'],
+      'flock(STDIN, LOCK_EX|LOCK_NB) or exit(($!{EWOULDBLOCK} || $!{EAGAIN}) ? 43 : 1)'],
     { stdio: [handle.fd, 'ignore', 'ignore'] });
-    if (lock.status === 0) return handle;
+    if (lock.status === 0) return retainInstallLock(handle);
     if (lock.status !== 43) throw new Error('Studio could not lock the installation.');
   } catch (error) {
     await handle.close();
@@ -229,11 +246,34 @@ async function legacyOwnerActive(installRoot, transaction) {
   if (process.platform === 'win32') {
     const probe = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
       $ErrorActionPreference = 'Stop'
+      function Resolve-LongPath([string]$Value) {
+        if (-not $Value -or -not [IO.Path]::IsPathRooted($Value)) { return $null }
+        try {
+          $full = [IO.Path]::GetFullPath($Value)
+          if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
+          $tail = New-Object 'System.Collections.Generic.List[string]'
+          $cursor = $full
+          while ($cursor -and -not (Test-Path -LiteralPath $cursor)) {
+            $parent = [IO.Path]::GetDirectoryName($cursor)
+            if (-not $parent -or $parent -eq $cursor) { return $full }
+            $tail.Add([IO.Path]::GetFileName($cursor))
+            $cursor = $parent
+          }
+          if (-not $cursor) { return $full }
+          $resolved = (Get-Item -LiteralPath $cursor -Force).FullName
+          if ($resolved.Length -gt 3) { $resolved = $resolved.TrimEnd('\') }
+          for ($i = $tail.Count - 1; $i -ge 0; $i--) { $resolved = Join-Path $resolved $tail[$i] }
+          return $resolved
+        } catch { return $null }
+      }
       $p = Get-CimInstance Win32_Process -Filter "ProcessId = $env:STUDIO_PROBE_PID AND Name = 'node.exe'"
       if (!$p -or $p.CreationDate.ToUniversalTime() -gt [DateTimeOffset]::Parse($env:STUDIO_PROBE_TIME).UtcDateTime) { exit 0 }
-      $broker = [regex]::Escape($env:STUDIO_PROBE_BROKER)
-      $pending = [regex]::Escape($env:STUDIO_PROBE_PENDING)
-      if ($p.CommandLine -match ('^\s*(?:"[^"]+"|\S+)\s+"?' + $broker + '"?\s+apply\s+"?' + $pending + '"?\s*$')) { exit 43 }
+      if ($p.CommandLine -notmatch '^\s*(?:"[^"]+"|\S+)\s+(?:"([^"]+)"|(\S+))\s+apply\s+(?:"([^"]+)"|(\S+))\s*$') { exit 0 }
+      $argBroker = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+      $argPending = if ($Matches[3]) { $Matches[3] } else { $Matches[4] }
+      $expectedBroker = Resolve-LongPath $env:STUDIO_PROBE_BROKER
+      $expectedPending = Resolve-LongPath $env:STUDIO_PROBE_PENDING
+      if ($expectedBroker -and $expectedPending -and (Resolve-LongPath $argBroker) -ieq $expectedBroker -and (Resolve-LongPath $argPending) -ieq $expectedPending) { exit 43 }
       exit 0
     `], { stdio: 'ignore', windowsHide: true, timeout: 10_000, env: {
       ...process.env, STUDIO_PROBE_PID: String(pid), STUDIO_PROBE_TIME: transaction.startedAt,

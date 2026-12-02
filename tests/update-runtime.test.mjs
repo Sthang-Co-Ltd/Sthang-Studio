@@ -256,20 +256,22 @@ test('killing the actual owner releases its lock and concurrent recovery restore
       installRoot: process.argv[2],
       target: { version: '0.8.0', relativePath: 'versions/0.8.0', manifestDigest: 'b'.repeat(64) },
       launch: async () => Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null }),
-      healthCheck: async () => {
-        process.on('message', () => {});
+      healthCheck: async () => new Promise((resolve) => {
+        process.on('message', resolve);
         process.send('candidate selected');
-        return new Promise(() => {});
-      },
+      }),
       stop: async () => {},
     });
   `);
-  const owner = fork(script, [root], { execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const owner = fork(script, [root], { execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+  let stderr = '';
+  owner.stderr?.on('data', (chunk) => { stderr += String(chunk); });
   const closed = once(owner, 'exit');
   try {
     assert.deepEqual(await Promise.race([once(owner, 'message'), closed]), ['candidate selected', undefined]);
+    assert.equal(owner.exitCode, null, stderr);
     const before = await fs.readFile(path.join(updates, 'transaction.json'));
-    assert.equal(await recoverInterruptedActivation(root), 'activation-in-progress');
+    assert.equal(await recoverInterruptedActivation(root), 'activation-in-progress', stderr);
     assert.deepEqual(await fs.readFile(path.join(updates, 'transaction.json')), before);
   } finally {
     owner.kill('SIGKILL');

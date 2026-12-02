@@ -121,7 +121,14 @@ test('a pre-lock Windows apply is fenced during a manual upgrade and authenticat
   await fs.mkdir(updates);
   await fs.writeFile(script, "process.on('message', () => {}); process.send('ready');");
   const manualInstall = await manualInstallFixture(profile);
-  const legacy = fork(script, ['apply', pending], { execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const shortProfile = spawnSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-Command',
+    `(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:STUDIO_TEST_PROFILE).ShortPath`,
+  ], { encoding: 'utf8', windowsHide: true, env: { ...process.env, STUDIO_TEST_PROFILE: profile } }).stdout?.trim() || profile;
+  const legacyRoot = path.join(shortProfile, 'Sthang Studio', 'app');
+  const legacy = fork(path.join(legacyRoot, 'scripts', 'update-runtime.mjs'), ['apply', path.join(legacyRoot, 'updates', 'pending-install.json')], {
+    execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
   const closed = once(legacy, 'exit');
   try {
     assert.deepEqual(await Promise.race([once(legacy, 'message'), closed]), ['ready', undefined]);
