@@ -7,6 +7,8 @@ $ErrorActionPreference = 'Stop'
 $ExitCode = 1
 $BackupRoot = $null
 $Lock = $null
+$PriorBroker = $null
+$SavedBroker = $null
 $RetainBackup = $false
 $PreviousEntries = New-Object 'System.Collections.Generic.List[string]'
 $ResetControls = New-Object 'System.Collections.Generic.List[string]'
@@ -61,9 +63,30 @@ try {
   $SourceFiles = @($SourceFiles | Where-Object { Test-Path -LiteralPath (Join-Path $SourceRoot $_) -PathType Leaf })
 
   [IO.Directory]::CreateDirectory($StudioRoot) | Out-Null
-  $Lock = [IO.FileStream]::new((Join-Path $StudioRoot '.manual-install.lock'), [IO.FileMode]::OpenOrCreate,
-    [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+  # The OTA broker opens this same stable file with exclusive Windows sharing.
+  # Its existence carries no ownership across a close, crash, or reboot.
+  try {
+    $Lock = [IO.File]::Open((Join-Path $StudioRoot '.manual-install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+  } catch [IO.IOException] {
+    if (($_.Exception.GetBaseException().HResult -band 0xffff) -eq 32) {
+      throw 'Another Studio installation or update is running. Try again when it finishes.'
+    }
+    throw
+  }
   [IO.Directory]::CreateDirectory($InstallRoot) | Out-Null
+  # Older Windows brokers never took the installation lock. Deny new reads
+  # of their entry point before looking for an apply already running from it.
+  # Share deletion so the normal backup/restore renames can proceed.
+  $brokerPath = Join-Path $InstallRoot 'scripts\update-runtime.mjs'
+  if ([IO.File]::Exists($brokerPath)) {
+    $PriorBroker = [IO.File]::Open($brokerPath, 'Open', 'Read', 'Delete')
+    $pendingPath = Join-Path $InstallRoot 'updates\pending-install.json'
+    $commandPattern = '^\s*(?:"[^"]+"|\S+)\s+"?' + [regex]::Escape($brokerPath) +
+      '"?\s+apply\s+"?' + [regex]::Escape($pendingPath) + '"?\s*$'
+    $running = Get-CimInstance Win32_Process -Filter "Name = 'node.exe' AND CommandLine LIKE '%update-runtime.mjs%apply%'" |
+      Where-Object { $_.CommandLine -match $commandPattern } | Select-Object -First 1
+    if ($running) { throw 'Another Studio installation or update is running. Try again when it finishes.' }
+  }
   $BackupRoot = Join-Path $StudioRoot ('.manual-install-' + [Guid]::NewGuid().ToString('N'))
   $Previous = Join-Path $BackupRoot 'previous'
   $Discard = Join-Path $BackupRoot 'incomplete'
@@ -72,6 +95,14 @@ try {
   $HadServerEnv = [IO.File]::Exists($ServerEnv)
   $ServerEnvBackup = Join-Path $BackupRoot 'server.env.backup'
   if ($HadServerEnv) { [IO.File]::Copy($ServerEnv, $ServerEnvBackup) }
+  if ($PriorBroker) {
+    # NTFS allows renaming the share-delete file, but cannot rename its parent
+    # directory while that file is open. Preserve it separately for rollback.
+    $SavedBroker = Join-Path $BackupRoot 'prior-update-runtime.mjs'
+    [IO.File]::Move($brokerPath, $SavedBroker)
+    $PriorBroker.Dispose()
+    $PriorBroker = $null
+  }
 
   Write-Host 'Installing Sthang Studio into your Windows user profile...' -ForegroundColor Cyan
   # Same-volume renames retain the actual working dependencies, including npm
@@ -121,6 +152,7 @@ try {
       $saved = Join-Path $Previous $name
       if (Test-Path -LiteralPath $saved) { Move-Entry $saved $installed }
     }
+    if ($SavedBroker -and [IO.File]::Exists($SavedBroker)) { Move-Entry $SavedBroker $brokerPath }
     foreach ($name in $ResetControls) {
       Move-Entry (Join-Path $Previous "updates\$name") (Join-Path $UpdateRoot $name)
     }
@@ -130,6 +162,7 @@ try {
   }
 } finally {
   try {
+    if ($PriorBroker) { $PriorBroker.Dispose() }
     if ($BackupRoot -and -not $RetainBackup -and [IO.Directory]::Exists($BackupRoot)) {
       # Directory.Delete unlinks directory junctions without walking into them.
       [IO.Directory]::Delete($BackupRoot, $true)

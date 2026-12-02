@@ -311,11 +311,11 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
       '.sthang\macos-release-build.json', 'apps\new.txt')) {
       [IO.File]::WriteAllText((Join-Path $Package $relative), 'new')
     }
-    foreach ($mode in @('MissingSetup', 'CopyFailure', 'SetupFailure', 'EnvRestoreFailure', 'Success')) {
+    foreach ($mode in @('MissingSetup', 'CopyFailure', 'SetupFailure', 'EnvRestoreFailure', 'OtaDuringSetup', 'Success')) {
       $env:LOCALAPPDATA = Join-Path $TempRoot $mode
       $installedRoot = Join-Path $env:LOCALAPPDATA 'Sthang Studio\app'
       $updateRoot = Join-Path $installedRoot 'updates'
-      $oldFiles = @('apps\old.txt', 'apps\server\.env', 'node_modules\working.txt', 'package.json',
+      $oldFiles = @('apps\old.txt', 'apps\server\.env', 'node_modules\working.txt', 'package.json', 'scripts\update-runtime.mjs',
         'data\project.txt', 'docs\personal.txt', 'updates\high-water.json')
       $controls = @('active.json', 'transaction.json', 'pending-install.json', 'last-failure.json', 'rollback.json')
       foreach ($relative in ($oldFiles + @($controls | ForEach-Object { "updates\$_" }))) {
@@ -330,6 +330,20 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
       $batch = @('@echo off', 'mkdir node_modules', 'echo replacement>node_modules\new.txt')
       if ($mode -eq 'EnvRestoreFailure') {
         $batch += @('del apps\server\.env', 'mkdir apps\server\.env')
+      }
+      if ($mode -eq 'OtaDuringSetup') {
+        # Run both broker entry points inside the real manual install's critical
+        # section, after it has moved the installed source and dependencies.
+        $node = (Get-Command node.exe -ErrorAction Stop).Source
+        $runtime = Join-Path $Root 'scripts\update-runtime.mjs'
+        $batch += @(
+          ('"{0}" "{1}" recover "%CD%"' -f $node, $runtime),
+          'if not "%ERRORLEVEL%"=="43" exit /b 81',
+          ('"{0}" "{1}" apply "%CD%\updates\pending-install.json" >ota-result.txt 2>&1' -f $node, $runtime),
+          'if not "%ERRORLEVEL%"=="1" exit /b 82',
+          'findstr /C:"Another Studio installation or update is running" ota-result.txt >nul || exit /b 83',
+          'exit /b 7'
+        )
       }
       $batch += $(if ($mode -eq 'SetupFailure') { 'exit /b 7' } else { 'exit /b 0' })
       [IO.File]::WriteAllLines($setup, [string[]]$batch, [Text.Encoding]::ASCII)
@@ -365,7 +379,7 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
         if ($mode -eq 'CopyFailure') {
           Assert-True (($output -join ' ') -match 'new\.txt') 'The fixture did not reach the locked source file.'
         }
-        if ($mode -eq 'SetupFailure') {
+        if ($mode -in @('SetupFailure', 'OtaDuringSetup')) {
           Assert-True (($output -join ' ') -match 'setup stopped with exit code 7') 'The fixture did not reach the destructive setup failure.'
         }
         if ($mode -eq 'EnvRestoreFailure') {

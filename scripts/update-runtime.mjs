@@ -150,28 +150,128 @@ async function appendFailure(updateRoot, message) {
 }
 
 const ACTIVATION_IN_PROGRESS = 'activation-in-progress';
+const UV_FS_O_EXLOCK_WINDOWS = 0x10000000;
 
-function activationOwnerAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code !== 'ESRCH';
+// The handle is the ownership proof. Never unlink a POSIX lock file: a second
+// opener could otherwise lock a different inode while the first is still held.
+async function tryInstallLock(installRoot) {
+  if (process.platform === 'win32') {
+    // libuv's UV_FS_O_EXLOCK (not exported in fs.constants) uses share mode 0,
+    // the same kernel lock as the Windows manual installer's FileShare.None.
+    const lockFile = path.join(path.dirname(installRoot), '.manual-install.lock');
+    try {
+      return await fs.open(lockFile, fsSync.constants.O_CREAT | fsSync.constants.O_RDWR | UV_FS_O_EXLOCK_WINDOWS, 0o600);
+    } catch (error) {
+      if (error.code === 'EBUSY') return null;
+      throw error;
+    }
   }
+  const handle = await fs.open(path.join(installRoot, '.studio-install.lock'), 'a+', 0o600);
+  try {
+    // flock applies to the inherited open file description. Node retains it
+    // after Perl exits, including while update preparation blocks its event loop.
+    const lock = spawnSync('/usr/bin/perl', ['-MFcntl=:flock', '-e',
+      'flock(STDIN, LOCK_EX|LOCK_NB) or exit($!{EWOULDBLOCK} ? 43 : 1)'],
+    { stdio: [handle.fd, 'ignore', 'ignore'] });
+    if (lock.status === 0) return handle;
+    if (lock.status !== 43) throw new Error('Studio could not lock the installation.');
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+  await handle.close();
+  return null;
 }
 
 export async function recoverInterruptedActivation(installRoot) {
+  const lock = await tryInstallLock(installRoot);
+  if (!lock) return ACTIVATION_IN_PROGRESS;
+  try { return await recoverUnderLock(installRoot); }
+  finally { await lock.close(); }
+}
+
+async function readControl(file) {
+  try { return JSON.parse((await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, '')); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function ownsActivePointer(transaction, active) {
+  const target = transaction.target;
+  if (!active || !target || active.version !== target.version || active.relativePath !== target.relativePath
+    || active.manifestDigest !== target.manifestDigest) return false;
+  if (transaction.transactionId) return active.schemaVersion === 1 && active.transactionId === transaction.transactionId
+    && active.activatedAt === transaction.startedAt;
+  // Earlier brokers identified a candidate with the transaction's timestamp.
+  return !active.transactionId && (!active.activatedAt || active.activatedAt === transaction.startedAt);
+}
+
+// A pre-lock broker can still be finishing a transaction during a manual
+// upgrade. Only the installed broker command for this root, already running
+// when the journal was written, can own a legacy journal.
+async function legacyOwnerActive(installRoot, transaction) {
+  if (transaction.transactionId) return false;
+  const started = Date.parse(transaction.startedAt);
+  if (!Number.isFinite(started)) return false;
+  let pid = transaction.ownerPid;
+  if (process.platform === 'darwin') {
+    // Released Mac brokers also held shlock, including ones predating ownerPid.
+    let lockedPid;
+    try { lockedPid = Number((await fs.readFile(path.join(installRoot, '.manual-install.lock'), 'utf8')).trim()); }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    if (pid != null && pid !== lockedPid) return false;
+    pid = lockedPid;
+  }
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
+  const pending = path.join(installRoot, 'updates', 'pending-install.json');
+  if (process.platform === 'win32') {
+    const probe = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+      $ErrorActionPreference = 'Stop'
+      $p = Get-CimInstance Win32_Process -Filter "ProcessId = $env:STUDIO_PROBE_PID AND Name = 'node.exe'"
+      if (!$p -or $p.CreationDate.ToUniversalTime() -gt [DateTimeOffset]::Parse($env:STUDIO_PROBE_TIME).UtcDateTime) { exit 0 }
+      $broker = [regex]::Escape($env:STUDIO_PROBE_BROKER)
+      $pending = [regex]::Escape($env:STUDIO_PROBE_PENDING)
+      if ($p.CommandLine -match ('^\s*(?:"[^"]+"|\S+)\s+"?' + $broker + '"?\s+apply\s+"?' + $pending + '"?\s*$')) { exit 43 }
+      exit 0
+    `], { stdio: 'ignore', windowsHide: true, timeout: 10_000, env: {
+      ...process.env, STUDIO_PROBE_PID: String(pid), STUDIO_PROBE_TIME: transaction.startedAt,
+      STUDIO_PROBE_BROKER: path.join(installRoot, 'scripts', 'update-runtime.mjs'), STUDIO_PROBE_PENDING: pending,
+    } });
+    if (probe.status === 43) return true;
+    if (probe.status !== 0) throw new Error('Studio could not verify the previous update process.');
+  }
+  if (process.platform === 'darwin') {
+    const probe = spawnSync('/bin/ps', ['-ww', '-p', String(pid), '-o', 'lstart=', '-o', 'command='],
+      { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' }, timeout: 5_000 });
+    if (probe.status === 1) return false;
+    if (probe.status !== 0) throw new Error('Studio could not verify the previous update process.');
+    const fields = /^\s*(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.*?)\s*$/.exec(probe.stdout);
+    if (!fields || !(Date.parse(fields[1] + ' GMT') <= started)) return false;
+    const broker = path.join(installRoot, 'app', 'scripts', 'update-runtime.mjs');
+    return [` ${broker} broker-macos ${installRoot}`, ` ${broker} apply ${pending}`].some((args) =>
+      fields[2].endsWith(args) && path.basename(fields[2].slice(0, -args.length)) === 'node');
+  }
+  return false;
+}
+
+async function recoverUnderLock(installRoot) {
   const updateRoot = path.join(installRoot, 'updates');
   const transactionFile = path.join(updateRoot, 'transaction.json');
-  const transaction = await readJson(transactionFile);
+  const transaction = await readControl(transactionFile);
   if (!transaction || transaction.status !== 'activating') return false;
-  if (activationOwnerAlive(transaction.ownerPid)) return ACTIVATION_IN_PROGRESS;
+  if (await legacyOwnerActive(installRoot, transaction)) return ACTIVATION_IN_PROGRESS;
   const activeFile = path.join(updateRoot, 'active.json');
-  if (transaction.previous) await writeJsonAtomic(activeFile, transaction.previous);
-  else await removeFileDurable(activeFile);
+  const selected = ownsActivePointer(transaction, await readControl(activeFile));
+  if (selected) {
+    if (transaction.previous) await writeJsonAtomic(activeFile, transaction.previous);
+    else await removeFileDurable(activeFile);
+  }
   await removeFileDurable(transactionFile);
-  await appendFailure(updateRoot, 'An interrupted Studio update was rolled back before launch. The previous version remains active.');
+  await appendFailure(updateRoot, selected
+    ? 'An interrupted Studio update was rolled back before launch. The previous version remains active.'
+    : 'An interrupted Studio update was cleared before launch. The current version remains selected.');
   return true;
 }
 
@@ -204,23 +304,26 @@ function launchedProcessAlive(child) {
   return Boolean(child?.pid) && child.exitCode === null && child.signalCode === null && !child.killed;
 }
 
-export async function activateWithRollback({ installRoot, target, launch, healthCheck, stop }) {
+export async function activateWithRollback(options) {
+  const lock = await tryInstallLock(options.installRoot);
+  if (!lock) throw new Error('Another Studio installation or update is running.');
+  try {
+    if (await recoverUnderLock(options.installRoot) === ACTIVATION_IN_PROGRESS) {
+      throw new Error('Another Studio installation or update is running.');
+    }
+    return await activateUnderLock(options);
+  } finally { await lock.close(); }
+}
+
+async function activateUnderLock({ installRoot, target, launch, healthCheck, stop }) {
   const updateRoot = path.join(installRoot, 'updates');
   const activeFile = path.join(updateRoot, 'active.json');
   const transactionFile = path.join(updateRoot, 'transaction.json');
-  const previous = await readJson(activeFile);
-  const transaction = { schemaVersion: 1, status: 'activating', ownerPid: process.pid, previous, target, startedAt: new Date().toISOString() };
-  const candidatePointer = { schemaVersion: 1, ...target, activatedAt: transaction.startedAt };
-  const candidateIsActive = async () => {
-    let active;
-    try { active = JSON.parse((await fs.readFile(activeFile, 'utf8')).replace(/^\uFEFF/, '')); }
-    catch (error) {
-      if (error.code === 'ENOENT') return false;
-      throw error; // Keep the transaction recoverable if its pointer cannot be inspected.
-    }
-    return active?.schemaVersion === 1 && active.version === target.version && active.relativePath === target.relativePath
-      && active.manifestDigest === target.manifestDigest && active.activatedAt === candidatePointer.activatedAt;
-  };
+  const previous = await readControl(activeFile);
+  const transaction = { schemaVersion: 1, status: 'activating', transactionId: crypto.randomUUID(),
+    ownerPid: process.pid, previous, target, startedAt: new Date().toISOString() };
+  const candidatePointer = { schemaVersion: 1, ...target, activatedAt: transaction.startedAt, transactionId: transaction.transactionId };
+  const candidateIsActive = async () => ownsActivePointer(transaction, await readControl(activeFile));
   await writeJsonAtomic(transactionFile, transaction);
   let launched;
   const health = new AbortController();
@@ -424,13 +527,7 @@ async function stopTree(pid) {
   }
 }
 
-async function acquireMacInstallLock(pendingPath) {
-  const resolvedPending = path.resolve(pendingPath);
-  const updateRoot = path.dirname(resolvedPending);
-  if (path.basename(resolvedPending).toLowerCase() !== 'pending-install.json' || path.basename(updateRoot).toLowerCase() !== 'updates') {
-    throw new Error('The pending Studio update location is invalid.');
-  }
-  const installRoot = path.dirname(updateRoot);
+async function acquireMacInstallLock(installRoot) {
   const lockFile = path.join(installRoot, '.manual-install.lock');
   const shlock = process.env.STHANG_STUDIO_SHLOCK || '/usr/bin/shlock';
   const result = spawnSync(shlock, ['-p', String(process.pid), '-f', lockFile], {
@@ -438,11 +535,7 @@ async function acquireMacInstallLock(pendingPath) {
     windowsHide: true,
   });
   if (result.error || result.status !== 0) {
-    let owner = '';
-    try { owner = (await fs.readFile(lockFile, 'utf8')).trim(); } catch { }
-    throw new Error(owner
-      ? `Another Sthang Studio installation/update is running (PID ${owner}).`
-      : 'Another Sthang Studio installation/update is running.');
+    throw new Error('Another Sthang Studio installation/update is running.');
   }
   let released = false;
   return async () => {
@@ -540,86 +633,112 @@ export async function validatePending(pendingPath, updatePlatform = updatePlatfo
 export async function applyPending(pendingPath) {
   const updatePlatform = updatePlatformForRuntime();
   if (!updatePlatform) throw new Error('Studio update activation is not supported on this platform.');
-  let verified;
-  let updateRoot = path.dirname(path.resolve(pendingPath));
-  let installRoot = path.dirname(updateRoot);
-  let releaseMacInstallLock = async () => {};
+  pendingPath = path.resolve(pendingPath);
+  const updateRoot = path.dirname(pendingPath);
+  const installRoot = path.dirname(updateRoot);
+  if (path.basename(pendingPath).toLowerCase() !== 'pending-install.json' || path.basename(updateRoot).toLowerCase() !== 'updates') {
+    throw new Error('The pending Studio update location is invalid.');
+  }
+  const lock = await tryInstallLock(installRoot);
+  if (!lock) throw new Error('Another Studio installation or update is running.');
+  let releaseMacInstallLock;
+  let failure;
   try {
     if (updatePlatform === 'macos-arm64') {
-      releaseMacInstallLock = await acquireMacInstallLock(pendingPath);
+      releaseMacInstallLock = await acquireMacInstallLock(installRoot);
     }
-    verified = await validatePending(pendingPath, updatePlatform);
-    ({ updateRoot, installRoot } = verified.pending);
-    const brokerRoot = brokerSourceRoot(installRoot, updatePlatform);
-    const result = updatePlatform === 'windows-x64'
-      ? spawnSync('powershell.exe', [
-        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-        path.join(brokerRoot, 'scripts', 'prepare-studio-update.ps1'),
-        '-PendingPath', path.resolve(pendingPath),
-      ], { cwd: brokerRoot, stdio: 'inherit', windowsHide: false })
-      : spawnSync('/bin/bash', [
-        path.join(brokerRoot, 'scripts', 'prepare-studio-update-macos.sh'),
-        path.resolve(pendingPath),
-      ], {
-        cwd: brokerRoot,
-        stdio: 'inherit',
-        env: {
-          ...process.env,
-          STHANG_STUDIO_STATE_ROOT: installRoot,
-          STHANG_STUDIO_INSTALL_LOCK_HELD: '1',
-        },
-      });
-    if (result.status !== 0) throw new Error('Studio could not prepare the staged update or its dependencies.');
-
-    await fs.access(path.join(verified.targetDirectory, 'scripts', 'dev.mjs'));
-    await fs.access(path.join(verified.targetDirectory, '.sthang-update-version.json'));
-    if (updatePlatform === 'macos-arm64') {
-      await fs.access(path.join(verified.targetDirectory, 'apps', 'server', 'dist', 'index.js'));
-      await fs.access(path.join(verified.targetDirectory, 'apps', 'web', 'dist', 'index.html'));
-      await fs.access(path.join(verified.targetDirectory, 'packages', 'shared', 'dist', 'index.js'));
+    // A manual install or a winning broker may already have consumed the offer.
+    await fs.access(pendingPath);
+    if (await recoverUnderLock(installRoot) === ACTIVATION_IN_PROGRESS) {
+      throw new Error('Another Studio installation or update is running.');
     }
-    const target = {
-      version: verified.pending.targetVersion,
-      relativePath: verified.pending.targetRelativePath,
-      manifestDigest: verified.pending.manifestDigest,
-    };
-    // The signed/prepared frontend supplies its own identity. Never synthesize
-    // it from API health, the expected version, or a generic successful HTML page.
-    const webIdentity = validateWebIdentity(await readRequiredJson(
-      path.join(verified.targetDirectory, 'apps', 'web', 'dist', WEB_IDENTITY_FILE),
-      'The prepared Studio web identity',
-    ), target.version);
-    const activationId = crypto.randomUUID();
-    const expected = { version: target.version, activationId };
-    await activateWithRollback({
-      installRoot,
-      target,
-      launch: async () => startStudio(installRoot, true, updatePlatform === 'macos-arm64' ? 'darwin' : 'win32', activationId),
-      healthCheck: async (_child, signal) => {
-        const webPort = updatePlatform === 'macos-arm64' ? 8787 : 5188;
-        const [api, web] = await Promise.all([
-          urlReady('http://127.0.0.1:8787/api/health', expected, 90_000, { signal }),
-          urlReady(`http://127.0.0.1:${webPort}${WEB_IDENTITY_PATH}`, { ...expected, webBuildId: webIdentity.buildId }, 90_000, { signal }),
-        ]);
-        return api && web;
-      },
-      stop: async (child) => stopTree(child.pid),
-    });
-    await fs.rm(path.resolve(pendingPath), { force: true });
-    await fs.rm(path.join(updateRoot, 'last-failure.json'), { force: true });
-  } catch (error) {
-    await appendFailure(updateRoot, error instanceof Error ? error.message : error).catch(() => {});
-    await fs.rm(path.resolve(pendingPath), { force: true }).catch(() => {});
+    try {
+      await prepareAndActivate(pendingPath, installRoot, updatePlatform, lock);
+    } catch (error) {
+      failure = error;
+      await appendFailure(updateRoot, error instanceof Error ? error.message : error).catch(() => {});
+      await fs.rm(pendingPath, { force: true }).catch(() => {});
+    }
+    if (!failure) {
+      // Cleanup errors after commit must never relaunch over the healthy child.
+      await fs.rm(pendingPath, { force: true });
+      await fs.rm(path.join(updateRoot, 'last-failure.json'), { force: true });
+    }
+  } finally {
+    try { await releaseMacInstallLock?.(); }
+    finally { await lock.close(); }
+  }
+  if (failure) {
     const fallbackLauncher = updatePlatform === 'macos-arm64'
       ? path.join(installRoot, 'app', 'run-macos.sh')
       : path.join(installRoot, 'run-windows.bat');
     if (fsSync.existsSync(fallbackLauncher)) {
       await startStudio(installRoot, false, updatePlatform === 'macos-arm64' ? 'darwin' : 'win32');
     }
-    throw error;
-  } finally {
-    await releaseMacInstallLock();
+    throw failure;
   }
+}
+
+async function prepareAndActivate(pendingPath, installRoot, updatePlatform, lock) {
+  const verified = await validatePending(pendingPath, updatePlatform);
+  const brokerRoot = brokerSourceRoot(installRoot, updatePlatform);
+  // If the broker exits during preparation, the direct preparer keeps the
+  // same locked file description until it finishes changing the version tree.
+  const stdio = ['inherit', 'inherit', 'inherit', lock.fd];
+  const result = updatePlatform === 'windows-x64'
+    ? spawnSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+      path.join(brokerRoot, 'scripts', 'prepare-studio-update.ps1'),
+      '-PendingPath', path.resolve(pendingPath),
+    ], { cwd: brokerRoot, stdio, windowsHide: false })
+    : spawnSync('/bin/bash', [
+      path.join(brokerRoot, 'scripts', 'prepare-studio-update-macos.sh'),
+      path.resolve(pendingPath),
+    ], {
+      cwd: brokerRoot,
+      stdio,
+      env: {
+        ...process.env,
+        STHANG_STUDIO_STATE_ROOT: installRoot,
+        STHANG_STUDIO_INSTALL_LOCK_HELD: '1',
+      },
+    });
+  if (result.status !== 0) throw new Error('Studio could not prepare the staged update or its dependencies.');
+
+  await fs.access(path.join(verified.targetDirectory, 'scripts', 'dev.mjs'));
+  await fs.access(path.join(verified.targetDirectory, '.sthang-update-version.json'));
+  if (updatePlatform === 'macos-arm64') {
+    await fs.access(path.join(verified.targetDirectory, 'apps', 'server', 'dist', 'index.js'));
+    await fs.access(path.join(verified.targetDirectory, 'apps', 'web', 'dist', 'index.html'));
+    await fs.access(path.join(verified.targetDirectory, 'packages', 'shared', 'dist', 'index.js'));
+  }
+  const target = {
+    version: verified.pending.targetVersion,
+    relativePath: verified.pending.targetRelativePath,
+    manifestDigest: verified.pending.manifestDigest,
+  };
+  // The signed/prepared frontend supplies its own identity. Never synthesize
+  // it from API health, the expected version, or a generic successful HTML page.
+  const webIdentity = validateWebIdentity(await readRequiredJson(
+    path.join(verified.targetDirectory, 'apps', 'web', 'dist', WEB_IDENTITY_FILE),
+    'The prepared Studio web identity',
+  ), target.version);
+  const activationId = crypto.randomUUID();
+  const expected = { version: target.version, activationId };
+  await activateUnderLock({
+    installRoot,
+    target,
+    launch: async () => startStudio(installRoot, true, updatePlatform === 'macos-arm64' ? 'darwin' : 'win32', activationId),
+    healthCheck: async (_child, signal) => {
+      const webPort = updatePlatform === 'macos-arm64' ? 8787 : 5188;
+      const [api, web] = await Promise.all([
+        urlReady('http://127.0.0.1:8787/api/health', expected, 90_000, { signal }),
+        urlReady(`http://127.0.0.1:${webPort}${WEB_IDENTITY_PATH}`, { ...expected, webBuildId: webIdentity.buildId }, 90_000, { signal }),
+      ]);
+      return api && web;
+    },
+    stop: async (child) => stopTree(child.pid),
+  });
 }
 
 export async function brokerMac(installRoot) {
@@ -631,23 +750,16 @@ export async function brokerMac(installRoot) {
   const baselineRoot = path.join(installRoot, 'app');
   let selection;
   if (process.env.STHANG_STUDIO_UPDATE_ACTIVATION !== '1') {
-    try {
-      if (await recoverInterruptedActivation(installRoot) === ACTIVATION_IN_PROGRESS) {
-        console.log('Studio is applying an update and will reopen when ready.');
-        return 0;
-      }
-    } catch (error) {
-      console.warn('Studio could not complete update recovery. The manually installed version will be used.', safeFailureMessage(error instanceof Error ? error.message : error));
-      selection = { sourceRoot: baselineRoot, activeVersion: '' };
+    if (await recoverInterruptedActivation(installRoot) === ACTIVATION_IN_PROGRESS) {
+      console.log('A Studio installation or update is in progress.');
+      return 0;
     }
   }
-  if (!selection) {
-    try {
-      selection = await resolveActiveSourceRoot(installRoot, 'macos-arm64');
-    } catch (error) {
-      console.warn('The active update pointer was invalid. The manually installed version will be used.', safeFailureMessage(error instanceof Error ? error.message : error));
-      selection = { sourceRoot: baselineRoot, activeVersion: '' };
-    }
+  try {
+    selection = await resolveActiveSourceRoot(installRoot, 'macos-arm64');
+  } catch (error) {
+    console.warn('The active update pointer was invalid. The manually installed version will be used.', safeFailureMessage(error instanceof Error ? error.message : error));
+    selection = { sourceRoot: baselineRoot, activeVersion: '' };
   }
   const environment = {
     ...process.env,

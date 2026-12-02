@@ -136,6 +136,13 @@ finish_install_process() {
 
 acquire_lock() {
   local prior_pid=""
+  # Lock the same open file description as recovery, even before a journal
+  # exists. The OS releases fd 9 on exit. Keep shlock for older Mac brokers.
+  exec 9>>"$STATE_ROOT/.studio-install.lock"
+  if ! /usr/bin/perl -MFcntl=:flock -e 'flock(STDIN, LOCK_EX|LOCK_NB) or exit 1' <&9; then
+    echo "ERROR: Another Sthang Studio installation/update is running or the installation cannot be locked." >&2
+    return 1
+  fi
   if [[ ! -x "$SHLOCK_BIN" ]]; then
     echo "ERROR: macOS installation locking is unavailable at $SHLOCK_BIN." >&2
     return 1

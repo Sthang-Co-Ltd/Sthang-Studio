@@ -5,8 +5,7 @@ $UpdateRoot = Join-Path $InstallRoot 'updates'
 $ActiveFile = Join-Path $UpdateRoot 'active.json'
 $PendingFile = Join-Path $UpdateRoot 'pending-install.json'
 $BrokerVersion = '1.0.0'
-$ActivationLaunch = [bool]$env:STHANG_STUDIO_UPDATE_ACTIVATION
-$ForceLegacy = $false
+$ActivationLaunch = $env:STHANG_STUDIO_UPDATE_ACTIVATION -eq '1'
 . (Join-Path $PSScriptRoot 'windows-managed-runtime.ps1')
 $Node = Get-StudioManagedNode -NoDownload
 $env:Path = (Split-Path -Parent $Node) + ';' + $env:Path
@@ -14,18 +13,17 @@ $env:Path = (Split-Path -Parent $Node) + ';' + $env:Path
 if (-not $ActivationLaunch) {
   & $Node (Join-Path $InstallRoot 'scripts\update-runtime.mjs') recover $InstallRoot
   if ($LASTEXITCODE -eq 43) {
-    Write-Host 'Studio is applying an update and will reopen when ready.'
+    Write-Host 'A Studio installation or update is in progress.'
     exit 42 # run-windows.bat closes the redundant launcher without pausing.
   }
   if ($LASTEXITCODE -ne 0) {
-    Write-Host 'Studio could not complete update recovery. The legacy installed version will be used.' -ForegroundColor Yellow
-    $ForceLegacy = $true
+    throw 'Studio could not complete update recovery. Close any installer and try again.'
   }
 }
 
 $SourceRoot = $InstallRoot
 $ActiveVersion = ''
-if (-not $ForceLegacy -and (Test-Path -LiteralPath $ActiveFile)) {
+if (Test-Path -LiteralPath $ActiveFile) {
   try {
     $Active = Get-Content -LiteralPath $ActiveFile -Raw | ConvertFrom-Json
     $Version = [string]$Active.version
