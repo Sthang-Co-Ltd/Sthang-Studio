@@ -617,7 +617,10 @@ async function buildRangeRegenerationProposal(
       vocabularyTerms,
       tokens: replaced.tokens,
       segments: segmentTimedTokens(replaced.tokens, { mode: 'single-line', protectedPhrases: vocabularyTerms }),
-      timing: rebuildDiagnostics(replaced.tokens, project.transcript.timing, normalized.durationMs, selected.aligned.diagnostics),
+      // Timing diagnostics describe the complete transcript, not the selected
+      // excerpt. Partial replacement must not enable the full local workflow.
+      timing: rebuildDiagnostics(replaced.tokens, project.transcript.timing, normalized.durationMs,
+        startMs === 0 && endMs === normalized.durationMs ? selected.aligned.diagnostics : undefined),
     };
     const { changes, unchangedCount } = buildDiff(originalRange, proposedRange);
     const now = new Date();

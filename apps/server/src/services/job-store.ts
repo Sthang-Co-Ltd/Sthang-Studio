@@ -133,11 +133,23 @@ function active(job: StoredJob) {
   return job.status === 'queued' || job.status === 'running';
 }
 
-function pruneHistory(rows: StoredJob[]) {
-  if (rows.length <= 80) return rows;
-  const protectedRow = (job: StoredJob) => active(job) || job.stage === 'checking-export-completion';
-  let terminalSlots = Math.max(0, 80 - rows.filter(protectedRow).length);
-  return rows.filter((job) => protectedRow(job) || terminalSlots-- > 0);
+const terminalHistoryLimit = 80;
+
+function protectedHistoryRow(job: StoredJob) {
+  return active(job) || job.stage === 'checking-export-completion';
+}
+
+function pruneHistory(rows: StoredJob[], justUpdated?: StoredJob) {
+  if (rows.length <= terminalHistoryLimit) return rows;
+  const terminal = rows.filter((job) => !protectedHistoryRow(job));
+  if (terminal.length <= terminalHistoryLimit) return rows;
+  // Keep terminal results independently of queued/running work. Rank by last
+  // update, with the just-published row winning even when clocks tie.
+  terminal.sort((a, b) => a === b ? 0 : a === justUpdated ? -1 : b === justUpdated ? 1
+    : b.updatedAt.localeCompare(a.updatedAt));
+  const keep = new Set(terminal.slice(0, terminalHistoryLimit));
+  // Preserve the original admission order used by the FIFO lane.
+  return rows.filter((job) => protectedHistoryRow(job) || keep.has(job));
 }
 
 function sameOperation(type: ProcessingJobType, left: JobPayload, right: JobPayload) {
@@ -338,7 +350,7 @@ async function patchNow(id: string, value: Partial<StoredJob>, progressOnly = fa
   const index = jobs.findIndex((job) => job.id === id);
   if (index < 0 || expectedStatuses && !expectedStatuses.includes(jobs[index].status)) return null;
   const updated = { ...jobs[index], ...value, updatedAt: new Date().toISOString() };
-  jobs = pruneHistory(jobs.map((job, position) => position === index ? updated : job));
+  jobs = pruneHistory(jobs.map((job, position) => position === index ? updated : job), updated);
   if (publishBeforePersist) {
     publishedJobs = jobs;
     notifySubscribers();
@@ -809,7 +821,6 @@ export const jobStore = {
           ? 'Cancellation requested. Stopping the local video encoder…' : 'Cancellation requested. The current external stage may finish first.' }, false, undefined, true);
       }
     }, true, false);
-    // An oversubscribed history can prune the newly terminal row at this same write.
     return cancelled ? publicJob(cancelled) : (await this.get(id))!;
   },
 };

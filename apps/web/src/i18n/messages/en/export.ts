@@ -24,6 +24,7 @@ export const exportMessages = {
     presetsLoadError: 'Could not load saved video presets. Your current export settings are kept.',
     supportError: 'Could not inspect video export support',
     hevcFallback: 'HEVC is unavailable on this PC. The current video settings now use H.264 and Auto encoder; your saved preset is unchanged.',
+    h264Fallback: 'H.264 is unavailable on this PC. The current video settings now use HEVC and Auto encoder; your saved preset is unchanged.',
     staleLayoutHelp: 'Previous layout findings remain below for inspection. Recheck to verify the current captions, appearance and resolution.',
     previousLayout: 'Previous layout finding · recheck needed',
     overlapOverflow: 'Overlapping captions extend outside the frame',

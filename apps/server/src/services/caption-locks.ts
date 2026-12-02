@@ -133,9 +133,22 @@ export function partitionCaptionRange(captions: CaptionSegment[], tokens: TimedT
 function wordingTokens(text: string) {
   const clean = text.trim();
   if (!clean) return [];
-  const starts = segmentKhmerWords(clean).filter((piece) => piece.isWordLike).map((piece) => piece.index);
-  if (!starts.length) return [{ text: clean, spaceBefore: false }];
-  starts[0] = 0;
+  const wordPieces = segmentKhmerWords(clean).filter((piece) => piece.isWordLike);
+  if (!wordPieces.length) return [{ text: clean, spaceBefore: false }];
+  const starts = wordPieces.map((piece, i) => {
+    if (i === 0) return 0;
+    const previous = wordPieces[i - 1];
+    const gapStart = previous.index + previous.segment.length;
+    const gap = clean.slice(gapStart, piece.index);
+    const prefix = gap.match(/[\p{Ps}\p{Pi}\p{Sc}+\-−"'“‘]+$/u)?.[0];
+    if (!prefix) return piece.index;
+    const start = piece.index - prefix.length;
+    // An opening quote/bracket or currency symbol can sit immediately after a
+    // prior word. Treat ambiguous straight quotes/signs as prefixes only
+    // after whitespace (don't split contractions and hyphenated words).
+    return /[\p{Ps}\p{Pi}\p{Sc}]/u.test(prefix[0]) || /\s/u.test(clean[start - 1])
+      ? start : piece.index;
+  });
   return starts.map((start, i) => ({
     text: clean.slice(start, starts[i + 1]).trimEnd(),
     spaceBefore: start > 0 && /\s/u.test(clean[start - 1]),
@@ -171,8 +184,19 @@ export function distributeCaptionWording(text: string, slots: CaptionSegment[]) 
   for (const [index, slot] of slots.entries()) {
     if (!slot.textLocked) continue;
     const locked = wordingTokens(slot.text);
-    const match = locked.length ? tokens.findIndex((_, i) => i >= firstWord && locked.every((word, j) => tokens[i + j]?.text === word.text)) : -1;
+    const matchesAt = (_: typeof tokens[number], i: number) =>
+      i >= firstWord && locked.every((word, j) => tokens[i + j]?.text === word.text);
+    const match = locked.length ? tokens.findIndex(matchesAt) : -1;
     if (match < 0) continue;
+    if (tokens.findIndex((word, i) => i > match && matchesAt(word, i)) >= 0) {
+      // If the supplied wording already follows the slot boundaries, preserve
+      // each occurrence instead of resolving it from the flattened text.
+      if (slots.map((cue) => cue.text.trim()).filter(Boolean).join(' ') === text.trim()) {
+        return slots.filter((cue) => cue.textLocked || cue.timingLocked || cue.text.trim())
+          .map((cue) => cue.textLocked ? cue : { ...cue, approved: false });
+      }
+      throw new Error('Repeated wording makes a caption text lock ambiguous. Select a smaller range or unlock the caption before applying this edit.');
+    }
     const preceding = slots.slice(firstSlot, index);
     groups.push({ words: tokens.slice(firstWord, match), slots: preceding }, { words: [], slots: [slot] });
     firstWord = match + locked.length;

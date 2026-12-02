@@ -21,7 +21,7 @@ const { store } = await import('../apps/server/src/services/store.js');
 const { cancelScheduledProjectPrewarm } = await import('../apps/server/src/services/prewarm.js');
 const { proposalStore } = await import('../apps/server/src/services/proposal-store.js');
 const { writeStageCache, readStageCache, projectCacheDir } = await import('../apps/server/src/services/cache.js');
-const { preserveCaptionLocks } = await import('../apps/server/src/services/caption-locks.js');
+const { distributeCaptionWording, preserveCaptionLocks } = await import('../apps/server/src/services/caption-locks.js');
 const { rebuildDiagnostics } = await import('../apps/server/src/services/transcript.js');
 const { profileStore } = await import('../apps/server/src/services/profile-store.js');
 const gemini = await import('../apps/server/src/services/gemini.js');
@@ -106,6 +106,13 @@ if (child) {
       }
     }
     assert.equal(listens, 6);
+    const legacy = await seed('legacy-range');
+    legacy.transcript!.timing = { ...diagnostics, engine: 'google-cloud-stt-v2', provider: 'google-cloud' };
+    await store.upsert(legacy);
+    const range = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 1000);
+    assert.equal((await proposalStore.get(range.id))!.proposedTranscript?.timing?.engine, 'google-cloud-stt-v2');
+    const full = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 3000);
+    assert.equal((await proposalStore.get(full.id))!.proposedTranscript?.timing?.engine, 'kfa-local');
     const files = await fs.readdir(config.proposalDir);
     await assert.rejects(pipeline.createRangeRegenerationProposal(project.id, 0, 3000, undefined, undefined,
       { checkCancelled() {}, beforeCommit() { throw new Error('cancel at publication'); } }), /cancel at publication/);
@@ -154,15 +161,37 @@ if (child) {
       await continueSaving.promise;
       return save(value);
     });
+    const nextStarted = Promise.withResolvers<void>();
+    const drainBacklog = Promise.withResolvers<void>();
+    const pendingMedia = mock.method(store, 'getMedia');
     try {
       const job = await jobStore.create('regenerate-range', race.id, { startMs: 0, endMs: 3000 });
       await publishing.promise;
-      await jobStore.cancel(job.id);
+      pendingMedia.mock.mockImplementation(async () => {
+        nextStarted.resolve();
+        await drainBacklog.promise;
+        return null; // Following jobs never touch audio or the mocked provider.
+      });
+      for (let i = 0; i < 81; i++) {
+        await jobStore.create('regenerate-range', race.id, { startMs: i + 1, endMs: 3000 });
+      }
+      await jobStore.cancel(job.id); // Too late: publication already started.
       continueSaving.resolve();
-      const completed = await finished(job.id);
-      assert.equal(completed.status, 'completed');
-      assert.ok(await proposalStore.get(completed.proposalId!));
-    } finally { continueSaving.resolve(); publication.mock.restore(); }
+      await nextStarted.promise;
+      const completed = await jobStore.get(job.id);
+      assert.equal(completed?.status, 'completed', 'the paid result must be visible even with more than 80 active jobs');
+      assert.ok(completed.proposalId && await proposalStore.get(completed.proposalId));
+      const disk = JSON.parse(await fs.readFile(config.jobsFile, 'utf8'));
+      assert.ok(disk.some((row: { id: string; status: string }) => row.id === job.id && row.status === 'completed'));
+    } finally {
+      continueSaving.resolve();
+      drainBacklog.resolve();
+      try { await finished('drain-backlog'); }
+      finally {
+        pendingMedia.mock.restore();
+        publication.mock.restore();
+      }
+    }
   } finally {
     await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -284,6 +313,19 @@ if (child) {
     const ctx = await pipeline.resolveRequestedContext(await seed('terms'), { vocabulary: [...defaults, 'Widget | project alias', 'Specific'] });
     assert.deepEqual(ctx.vocabulary.slice(0, 2), ['Widget | project alias | profile alias', 'Specific']);
     assert.equal(ctx.vocabulary.length, 100);
+  });
+
+  test('wording redistribution keeps interior opening symbols and preserves repeated lock occurrences', () => {
+    const two = [cue('a', 'old', 0, 1000), cue('b', '$25', 1000, 2000)];
+    const locked = [two[0], { ...two[1], textLocked: true }];
+    const texts = (result: CaptionSegment[]) => result.map((item) => item.text);
+    assert.deepEqual(texts(distributeCaptionWording('Pay $25', two)), ['Pay', '$25']);
+    assert.deepEqual(texts(distributeCaptionWording('Pay $25', locked)), ['Pay', '$25']);
+    assert.deepEqual(texts(distributeCaptionWording('Say “yes”', two)), ['Say', '“yes”']);
+    const repeated = [{ ...original[0], text: 'alpha OK beta' },
+      { ...original[1], text: 'OK', textLocked: true }, { ...original[2], text: 'gamma' }];
+    assert.deepEqual(texts(distributeCaptionWording('alpha OK beta OK gamma', repeated)), texts(repeated));
+    assert.throws(() => distributeCaptionWording('alpha OK revised OK gamma', repeated), /ambiguous/i);
   });
 
   test('rebuilt diagnostics identify the actual local aligner after regenerating a legacy range', () => {
