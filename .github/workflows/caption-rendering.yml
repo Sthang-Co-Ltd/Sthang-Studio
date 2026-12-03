@@ -85,6 +85,8 @@ jobs:
         env:
           STHANG_TEST_PYTHON: ${{ steps.native-python.outputs.python-path }}
         run: npm run test:caption-handoff-native
+      - name: Native transparent caption layer
+        run: npm run test:caption-layer-native
       - name: Native caption effects and motion
         run: npm run test:caption-effects-native
       - name: Gate the one approved Windows diagnostic candidate

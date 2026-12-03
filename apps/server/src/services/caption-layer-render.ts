@@ -8,6 +8,7 @@ import { buildAssCaptionFilter } from './caption-renderer.js';
 import { buildCompactCaptionLayerAss, type CaptionLayerPlan } from './caption-layer-plan.js';
 import { probeSetparamsAlphaMode } from './preview-filter.js';
 import type { CaptionLayerRenderCallbacks } from './caption-layer-types.js';
+import { diskFreeBytes } from './video-export.js';
 
 export interface CaptionLayerOperation {
   signal: AbortSignal;
@@ -65,9 +66,21 @@ export async function renderCaptionLayerPngs(
 ) {
   const { uniquePaints, header } = plan;
   const count = uniquePaints.length;
-  const workers = width * height <= 2_100_000 && os.freemem() >= 3 * 1024 ** 3 && count >= 8 ? 2 : 1;
   const pngDir = path.join(workDir, 'png');
   await fs.mkdir(pngDir, { recursive: true });
+  // Allow more than raw RGBA for PNG compression and container overhead.
+  // Keep enough space for project state even if the scratch frames compress poorly.
+  const perPngBound = width * height * 8 + 1024 ** 2;
+  const slotsAvailable = async () => {
+    const free = await diskFreeBytes(pngDir);
+    if (free < 256 * 1024 ** 2 + perPngBound) {
+      throw new Error('Not enough free disk space to render the transparent caption layer.');
+    }
+    return Math.floor((free - 256 * 1024 ** 2) / perPngBound);
+  };
+  const initialSlots = await slotsAvailable();
+  // Keep the fast parallel path only when both workers' entire output fits.
+  const workers = initialSlots >= count && width * height <= 2_100_000 && os.freemem() >= 3 * 1024 ** 3 && count >= 8 ? 2 : 1;
   await reportCaptionLayerProgress(operation, 8, 'Rendering transparent captions…');
   const alphaModePrefix = await probeSetparamsAlphaMode() ? 'setparams=alpha_mode=premultiplied,' : '';
   const failure = new AbortController();
@@ -87,9 +100,7 @@ export async function renderCaptionLayerPngs(
     return pendingProgress;
   }
 
-  async function renderSlice(worker: number) {
-    const start = Math.floor(worker * count / workers);
-    const length = Math.floor((worker + 1) * count / workers) - start;
+  async function renderBatch(worker: number, start: number, length: number, workerStart: number) {
     const assPath = path.join(workDir, `paint-${worker}.ass`);
     signal.throwIfAborted();
     await fs.writeFile(assPath, buildCompactCaptionLayerAss(header, uniquePaints, start, length), { signal });
@@ -114,14 +125,28 @@ export async function renderCaptionLayerPngs(
     try {
       for await (const line of output) {
         const frame = /^frame=\s*(\d+)$/.exec(line);
-        if (frame) await updateProgress(worker, Math.min(length, Number(frame[1])));
+        if (frame) {
+          const index = Math.min(length, Number(frame[1]));
+          await updateProgress(worker, start - workerStart + index);
+        }
       }
       await process.done;
-      if (rendered[worker] !== length) throw new Error('Transparent caption rendering produced the wrong number of PNG frames.');
+      if (rendered[worker] !== start - workerStart + length) throw new Error('Transparent caption rendering produced the wrong number of PNG frames.');
     } finally {
       output.close();
       process.stop();
       await process.done.catch(() => {});
+    }
+  }
+
+  async function renderSlice(worker: number) {
+    const first = Math.floor(worker * count / workers);
+    const end = Math.floor((worker + 1) * count / workers);
+    for (let start = first; start < end;) {
+      signal.throwIfAborted();
+      const length = Math.min(end - start, workers === 1 ? await slotsAvailable() : initialSlots);
+      await renderBatch(worker, start, length, first);
+      start += length;
     }
   }
 

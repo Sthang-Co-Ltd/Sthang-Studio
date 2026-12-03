@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -303,6 +303,7 @@ for (const encoder of ['libx264', 'h264_nvenc', 'hevc_nvenc']) {
         await fs.writeFile(assPath, newAss);
         assert.deepEqual(await trySmartReExport({ ...input, assDocument: newAss }), { used: true });
         assertSplice(coldPath, input.partialPath, manifest, newAss);
+        assert.ok(!(await fs.readdir(input.workDir)).some((name) => name.startsWith('smart-splice-')));
         await fs.rm(input.partialPath);
       }
       const fewerFrames = path.join(input.workDir, 'fewer-frames.mp4');
@@ -315,10 +316,21 @@ for (const encoder of ['libx264', 'h264_nvenc', 'hevc_nvenc']) {
         await fs.writeFile(input.partialPath, 'partial output to discard');
         assert.deepEqual(await trySmartReExport({ ...state, coldVfChain: 'missing_smart_render_filter' }),
           { used: false, reason: 'dirty-run-encode-failed' });
+        assert.ok(!(await fs.readdir(input.workDir)).some((name) => name.startsWith('smart-splice-')));
         await assert.rejects(fs.stat(input.partialPath), { code: 'ENOENT' });
+
+        // The dirty encode has succeeded by the time the remux fails. A cold
+        // retry can now reuse the same outer directory without retained slices.
+        assert.deepEqual(await trySmartReExport({ ...state, partialPath: path.join(input.workDir, 'missing', 'partial.mp4') }),
+          { used: false, reason: 'splice-remux-failed' });
+        assert.ok(!(await fs.readdir(input.workDir)).some((name) => name.startsWith('smart-splice-')));
+        assert.ok((await fs.stat(assPath)).isFile());
+
         const workDir = await fs.mkdtemp(path.join(root, 'cancel-run-'));
-        await assert.rejects(trySmartReExport({ ...state, workDir, shouldCancel: () => existsSync(path.join(workDir, 'run-3-7.mp4')) }),
+        await assert.rejects(trySmartReExport({ ...state, workDir, shouldCancel: () =>
+          readdirSync(workDir, { recursive: true }).some((name) => path.basename(String(name)) === 'run-3-7.mp4') }),
           /Video export cancelled/);
+        assert.deepEqual(await fs.readdir(workDir), []);
         await assert.rejects(fs.stat(input.partialPath), { code: 'ENOENT' });
       }
 

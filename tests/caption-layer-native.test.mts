@@ -206,7 +206,8 @@ async function hdrProject() {
   ]);
   ffmpeg([
     '-display_rotation', '90', '-i', raw, '-map', '0', '-c', 'copy',
-    '-color_trc', 'smpte2084', '-color_primaries', 'bt2020', '-colorspace', 'bt2020nc', '-movflags', '+write_colr', source,
+    // Set HDR metadata in the stream so older MOV muxers cannot drop it with the color atom.
+    '-bsf:v', 'h264_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9', source,
   ]);
   project = {
     id: 'synthetic-caption-layer', title: 'Synthetic caption layer', mode: 'phrase', transcript: null,
@@ -310,4 +311,51 @@ test('N8: an HDR source exports a caption-only layer with exact rotated odd SAR 
   assert.deepEqual(await fs.readdir(path.join(config.exportDir, '.working')), []);
   assert.deepEqual(ffprobe(['-show_entries', 'stream=codec_type,pix_fmt', receipt.file]).streams,
     [{ codec_type: 'video', pix_fmt: 'rgba' }]);
+});
+
+test('N9: same-rate 302-frame source does not gain a transparent tail frame', async () => {
+  await fs.mkdir(config.uploadDir, { recursive: true });
+  const filename = 'same-rate-302.mp4';
+  const sourcePath = path.join(config.uploadDir, filename);
+  ffmpeg([
+    '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=30000/1001',
+    '-frames:v', '302', '-c:v', 'libx264', '-threads:v', '2', sourcePath,
+  ]);
+  const stream = (filename: string) => ffprobe(['-select_streams', 'v:0', '-show_entries',
+    'stream=nb_frames,avg_frame_rate,duration_ts,time_base', filename]).streams[0];
+  const input = stream(sourcePath);
+  assert.equal(input.nb_frames, '302');
+  assert.equal(input.avg_frame_rate, '30000/1001');
+  const base = await hdrProject();
+  const source = { ...base, media: { filename, originalName: filename, mimeType: 'video/mp4',
+    size: (await fs.stat(sourcePath)).size, url: `/media/${filename}` } };
+  const result = await renderCaptionLayer(source, captions, appearance);
+  const output = stream(path.join(config.exportDir, result.filename));
+  assert.equal(result.frameCount, 302);
+  assert.equal(output.nb_frames, input.nb_frames);
+  assert.equal(output.avg_frame_rate, input.avg_frame_rate);
+  const [srcNum, srcDen] = input.time_base.split('/').map(BigInt);
+  const [dstNum, dstDen] = output.time_base.split('/').map(BigInt);
+  assert.equal(BigInt(input.duration_ts) * srcNum * dstDen, BigInt(output.duration_ts) * dstNum * srcDen);
+});
+
+test('N10: low disk space stops caption PNG rendering before the first frame', async (t) => {
+  const scratch = await fs.mkdtemp(path.join(root, 'low-space-'));
+  t.mock.method(fs, 'statfs', async () => ({ bavail: 1024, bsize: 4096 }));
+  const plan = planCaptionLayerTimeline(document, durationMs, { num: 25, den: 1 });
+  await assert.rejects(renderCaptionLayerPngs({ plan, width, height, workDir: scratch, fontDirectory }, operation),
+    /Not enough free disk space to render/);
+  assert.deepEqual(await fs.readdir(path.join(scratch, 'png')), []);
+});
+
+test('N11: a constrained temporary volume is checked again between PNG batches', async (t) => {
+  const scratch = await fs.mkdtemp(path.join(root, 'disk-batch-'));
+  let checks = 0;
+  const roomForOne = 256 * 1024 ** 2 + width * height * 8 + 1024 ** 2;
+  t.mock.method(fs, 'statfs', async () => ({ bavail: ++checks <= 2 ? roomForOne : 0, bsize: 1 }));
+  const plan = planCaptionLayerTimeline(document, durationMs, { num: 25, den: 1 });
+  assert.ok(plan.uniquePaints.length > 1);
+  await assert.rejects(renderCaptionLayerPngs({ plan, width, height, workDir: scratch, fontDirectory }, operation),
+    /Not enough free disk space to render/);
+  assert.deepEqual(await fs.readdir(path.join(scratch, 'png')), ['000000.png']);
 });

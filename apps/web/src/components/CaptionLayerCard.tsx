@@ -74,7 +74,7 @@ export function CaptionLayerCard({ project, appearance, activeJob, completedJob,
     </>}
     {!activeJob && !preparing && result && (stale || checking || unknown) && <p role="status">{t(stale ? 'export.handoff.layerStale'
       : checking ? 'export.history.checking' : 'export.history.unknown')}</p>}
-    {(activeJob || !result || stale || unknown || preparing) && <button type="button" ref={trackAction} className="caption-layer-action"
+    {(activeJob || preparing || !checking) && <button type="button" ref={trackAction} className="caption-layer-action"
       disabled={!activeJob && !preparing && Boolean(blockedReason)}
       aria-disabled={preparing || stopping || undefined} aria-busy={preparing || stopping || undefined}
       aria-describedby={!activeJob && blockedReason ? reasonId : undefined}
@@ -82,7 +82,7 @@ export function CaptionLayerCard({ project, appearance, activeJob, completedJob,
         if (activeJob) { if (!stopping) onCancel(activeJob.id); }
         else if (!preparing && !blockedReason) onCreate();
       }}>{t(activeJob ? stopping ? 'activity.stoppingAction' : 'activity.cancel'
-        : preparing ? 'export.handoff.layerPreparing' : 'export.handoff.layerCreate')}</button>}
-    {!activeJob && !preparing && blockedReason && (!result || stale || unknown) && <p id={reasonId}>{blockedReason}</p>}
+        : preparing ? 'export.handoff.layerPreparing' : showDownload ? 'export.handoff.layerCreateAgain' : 'export.handoff.layerCreate')}</button>}
+    {!activeJob && !preparing && !checking && blockedReason && <p id={reasonId}>{blockedReason}</p>}
   </section>;
 }

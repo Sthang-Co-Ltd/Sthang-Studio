@@ -866,6 +866,7 @@ export async function trySmartReExport(input: SmartReExportInput): Promise<{ use
   const baseReason = baseIneligibility(eligibility);
   checkCancellation(input.shouldCancel);
   if (baseReason) return { used: false, reason: baseReason };
+  let scratch: string | undefined;
   try {
     const found = await findMatchingSmartRenderManifest(input.projectId, input.identityHash, input.shouldCancel);
     if (!found.manifest) return { used: false, reason: found.reason };
@@ -895,15 +896,18 @@ export async function trySmartReExport(input: SmartReExportInput): Promise<{ use
     });
     if (!decision.eligible) return { used: false, reason: decision.reason };
 
+    // Keep optional files separate from ASS/fonts and the publishable partial.
+    scratch = await fs.mkdtemp(path.join(input.workDir, 'smart-splice-'));
+    const scratchInput = { ...input, workDir: scratch };
     const pieces: SplicePiece[] = [];
     let cursor = 0;
     for (const run of decision.dirtyRuns) {
       if (cursor < run.startSegIdx) pieces.push(unchangedPiece(manifest, prior, exportPath, cursor, run.startSegIdx));
-      pieces.push(await renderDirtyRun(input, manifest, source, prior, run));
+      pieces.push(await renderDirtyRun(scratchInput, manifest, source, prior, run));
       cursor = run.endSegIdx;
     }
     if (cursor < manifest.segments.length) pieces.push(unchangedPiece(manifest, prior, exportPath, cursor, manifest.segments.length));
-    const listPath = path.join(input.workDir, 'smart-render.ffconcat');
+    const listPath = path.join(scratch, 'smart-render.ffconcat');
     await fs.writeFile(listPath, buildSmartConcatList(pieces.map((piece) => piece.range), prior.timeBase), 'utf8');
     await runSmartCommand(config.ffmpegPath, [
       ...ffmpegStart, '-copyts', '-auto_convert', '0', '-f', 'concat', '-safe', '0', '-i', listPath, '-i', exportPath,
@@ -919,5 +923,7 @@ export async function trySmartReExport(input: SmartReExportInput): Promise<{ use
     await fs.rm(input.partialPath, { force: true }).catch(() => {});
     propagateCancellation(error, input.shouldCancel);
     return { used: false, reason: error instanceof SmartRenderFailure ? error.message : 'smart-render-failed' };
+  } finally {
+    if (scratch) await fs.rm(scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 }

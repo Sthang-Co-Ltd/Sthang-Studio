@@ -77,3 +77,51 @@ test('plain caption mode exposes saved-appearance repair beside history', async 
   await page.locator('.export-history summary').click();
   await expect(page.locator('.export-history').getByText(/Changed since export/)).toHaveCount(1);
 });
+
+test('caption layer can be recreated after its matching export file is moved', async ({ page }) => {
+  const project = state.projects[0];
+  const fingerprint = createHash('sha256').update(exportContentBasis(project, 'caption-layer')).digest('hex');
+  const makeResult = (filename: string) => ({
+    filename, url: `/exports/${filename}`, sizeBytes: 9216, width: 640, height: 360, frameRate: 30,
+    frameRateNum: 30, frameRateDen: 1, frameCount: 120, uniqueStates: 3, durationMs: 4000,
+    codec: 'png' as const, container: 'mov' as const, createdAt: '2026-01-01T00:00:00Z',
+  });
+  const oldJob = {
+    id: 'old-caption-layer', projectId: project.id, projectTitle: project.title, type: 'export-caption-layer' as const,
+    status: 'completed' as const, stage: 'completed' as const, progress: 100, message: 'Done', canResume: false,
+    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', exportContentFingerprint: fingerprint,
+    resultCaptionLayer: makeResult('old-caption-layer.mov'),
+  };
+  state.jobs.push(oldJob);
+  await page.route('**/exports/old-caption-layer.mov', route => route.fulfill({ status: 404, body: 'Moved' }));
+  await page.route('**/exports/new-caption-layer.mov', route => route.fulfill({
+    contentType: 'video/quicktime', body: 'fixture',
+    headers: { 'Content-Disposition': 'attachment; filename="new-caption-layer.mov"' },
+  }));
+  let posted = 0;
+  await page.route(`**/api/caption-layer/${project.id}/jobs`, async (route) => {
+    posted++;
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON().expectedRevision).toBe('a'.repeat(64));
+    const job = { ...oldJob, id: 'new-caption-layer', resultCaptionLayer: makeResult('new-caption-layer.mov') };
+    state.jobs.unshift(job);
+    await route.fulfill({ status: 202, json: job });
+  });
+  await openProject(page);
+  await page.locator('.stage-rail').getByRole('button', { name: 'Export', exact: true }).click();
+  await page.getByRole('button', { name: /Captions file/ }).click();
+  const layer = page.getByRole('region', { name: 'Caption layer for your editor' });
+  const download = layer.getByRole('link', { name: 'Download caption layer' });
+  await expect(download).toHaveAttribute('href', '/exports/old-caption-layer.mov');
+  expect(await page.evaluate(async () => (await fetch('/exports/old-caption-layer.mov')).status)).toBe(404);
+
+  const recreate = layer.getByRole('button', { name: 'Create caption layer again' });
+  await expect(recreate).toBeEnabled();
+  await recreate.press('Enter');
+  await expect(download).toHaveAttribute('href', '/exports/new-caption-layer.mov');
+  const downloaded = page.waitForEvent('download');
+  await download.click();
+  expect((await downloaded).suggestedFilename()).toBe('new-caption-layer.mov');
+  expect(posted).toBe(1);
+  expect(createHash('sha256').update(exportContentBasis(project, 'caption-layer')).digest('hex')).toBe(fingerprint);
+});

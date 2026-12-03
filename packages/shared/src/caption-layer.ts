@@ -80,11 +80,15 @@ export function snapCaptionLayerFrameRate(nominalFps: number, avgFps: number): C
   return nearestStandardRate(basis);
 }
 
-/** Exact integer ceiling frame count: ceil(durationMs * num / (den * 1000)). */
-export function captionLayerFrameCount(durationMs: number, rate: CaptionLayerFrameRate): number {
-  const safeMs = Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs) : 1;
-  const num = BigInt(safeMs) * BigInt(rate.num);
-  const den = BigInt(rate.den) * 1000n;
+type ExactDuration = { numerator: bigint; denominator: bigint };
+
+/** Exact integer ceiling of duration (in seconds) multiplied by the output rate. */
+export function captionLayerFrameCount(duration: number | ExactDuration, rate: CaptionLayerFrameRate): number {
+  const { numerator, denominator } = typeof duration === 'number'
+    ? { numerator: BigInt(Number.isFinite(duration) && duration > 0 ? Math.round(duration) : 1), denominator: 1000n }
+    : duration;
+  const num = numerator * BigInt(rate.num);
+  const den = denominator * BigInt(rate.den);
   const frames = Number((num + den - 1n) / den);
   return Math.max(1, frames);
 }

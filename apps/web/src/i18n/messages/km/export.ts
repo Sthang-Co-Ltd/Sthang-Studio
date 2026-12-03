@@ -289,6 +289,7 @@ export const exportMessages: KhmerMessages<EnglishMessages['export']> = {
     layerRate: '{rate} ស៊ុម/វិនាទី',
     layerFormatLabel: 'ទ្រង់ទ្រាយ',
     layerFormat: 'MOV ថ្លា (PNG)',
+    layerCreateAgain: 'បង្កើតស្រទាប់អក្សររត់ឡើងវិញ',
     layerPreparing: 'កំពុងរៀបចំស្រទាប់អក្សររត់…',
     layerChecking: 'កំពុងពិនិត្យភាពរួចរាល់នៃស្រទាប់អក្សររត់…',
     layerNoCaptions: 'បង្កើត ឬបន្ថែមអក្សររត់ ដើម្បីបង្កើតស្រទាប់។',

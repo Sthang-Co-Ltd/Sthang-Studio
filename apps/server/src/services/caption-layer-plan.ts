@@ -20,11 +20,11 @@ function assMilliseconds(timestamp: string) {
   return hours * 3600000n + minutes * 60000n + seconds * 1000n + centiseconds * 10n;
 }
 
-export function planCaptionLayerTimeline(assDocument: string, durationMs: number, rate: CaptionLayerFrameRate): CaptionLayerPlan {
+export function planCaptionLayerTimeline(assDocument: string, duration: Parameters<typeof captionLayerFrameCount>[0], rate: CaptionLayerFrameRate): CaptionLayerPlan {
   if (![rate.num, rate.den].every((value) => Number.isSafeInteger(value) && value > 0)) {
     throw new Error('The caption layer requires a positive rational frame rate.');
   }
-  const frameCount = captionLayerFrameCount(durationMs, rate);
+  const frameCount = captionLayerFrameCount(duration, rate);
   if (!Number.isSafeInteger(frameCount)) throw new Error('The caption layer timeline is too long.');
 
   const events = /^\[Events\][ \t]*\r?$/m.exec(assDocument);

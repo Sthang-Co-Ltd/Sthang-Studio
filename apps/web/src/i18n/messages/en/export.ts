@@ -283,6 +283,7 @@ export const exportMessages = {
     layerRate: '{rate} fps',
     layerFormatLabel: 'Format',
     layerFormat: 'Transparent MOV (PNG)',
+    layerCreateAgain: 'Create caption layer again',
     layerPreparing: 'Preparing caption layer…',
     layerChecking: 'Checking caption layer readiness…',
     layerNoCaptions: 'Generate or add captions to create a layer.',
