@@ -54,11 +54,20 @@ letterboxing, pillarboxing, and responsive resizing.
    isolated alpha mask, extracting tight subtitle bounding boxes. In sequential
    Review mode, this provides precise coordinates for non-destructive corner focus
    brackets without altering caption pixels.
-4. **Frame caching & bounds**: The frontend maintains an in-memory session cache
-   capped at 24 frames and 32 MB of image data. Bounded prefetching fetches up to
-   8 future states (`maxPreviewFrames = 8`), while rapid scrubbing aborts obsolete
-   pending batches via `AbortController`. Gaps between captions return an empty
-   canvas rather than displaying stale frames.
+4. **Frame caching & bounds**: The frontend maintains a content-keyed, in-memory
+   LRU session cache capped at 32 MiB of compressed image data and up to 160 frames
+   for static previews at `<= 1080p` (`<= 1920 × 1080` pixels) or 24 frames for
+   temporal effects and `> 1080p` outputs. When the local server advertises
+   NDJSON streaming (`X-Studio-Preview-Stream: 16`), lookahead streams up to 16
+   frames incrementally from a single-load native FFmpeg pass running in parallel
+   with color-deduplicated overflow validation (backed by a bounded 64 MiB / 512-frame
+   in-memory server LRU cleared on project/media/font invalidation), falling back
+   to standard JSON requests (singletons for playback/static paused warming, up to
+   4 frames for paused temporal lookahead, and up to 8 frames for explicit Replay).
+   Active-playback streams and singletons stay in flight across short gaps and
+   cached cues while obsolete seeks or appearance edits abort via
+   `AbortController`. Gaps between captions return an empty canvas rather than
+   displaying stale frames.
 5. **Concurrency & process limits**: Backend preview generation is serialized and
    throttled to a maximum of 2 concurrent FFmpeg subprocesses (`maxConcurrentRenders = 2`),
    preventing daemon CPU starvation during scrubbing.

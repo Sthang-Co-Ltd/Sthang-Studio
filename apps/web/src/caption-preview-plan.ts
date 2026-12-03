@@ -24,6 +24,7 @@ export function captionPreviewLookahead(
   start: number,
   skipKeys: ReadonlySet<string> = new Set(),
   cueKey?: string,
+  keyOf = captionPreviewPaintKey,
 ) {
   const wanted: CaptionRenderState[] = [];
   const seen = new Set(skipKeys);
@@ -31,7 +32,7 @@ export function captionPreviewLookahead(
     const state = states[index];
     if (cueKey !== undefined && state.key !== cueKey) break;
     if (!state.key) continue;
-    const paintKey = captionPreviewPaintKey(state);
+    const paintKey = keyOf(state);
     if (seen.has(paintKey)) continue;
     seen.add(paintKey);
     wanted.push(state);
@@ -39,9 +40,7 @@ export function captionPreviewLookahead(
   return wanted;
 }
 
-/** Prepare just the opening of an explicitly requested replay. The normal eight-
- * frame request and 24-image cache bounds still apply; never preload a whole film.
- */
+/** Explicit Replay prepares at most two eight-frame requests from its opening. */
 export function captionPreviewReplayStates(states: readonly CaptionRenderState[], startMs: number, endMs: number) {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return [];
   const selected: CaptionRenderState[] = [];

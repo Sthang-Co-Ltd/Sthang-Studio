@@ -1,14 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PreviewFontCache, type FontLease } from './preview-font-cache.js';
-import { discoverCaptionFonts } from './font-library.js';
+import { discoverCaptionFonts, invalidateCaptionFontCache } from './font-library.js';
 import {
   normalizeCaptionAppearance, captionRenderTime, captionWordBreakOffsets, planCaptionRenderStates, compileHighlightPlan,
   type CaptionAppearance, type CaptionSegment, type PaintSpan, type VideoExportFontCapability,
 } from '@kcs/shared';
 
-export async function fontCapabilities() {
-  return discoverCaptionFonts();
+export async function fontCapabilities(options?: { staleWhileRevalidate?: boolean }) {
+  return discoverCaptionFonts(options);
 }
 
 export class CaptionFontUnavailableError extends Error {
@@ -16,7 +16,7 @@ export class CaptionFontUnavailableError extends Error {
 }
 
 /** Reject a changed typeface/weight rather than quietly restyling a creator's work. */
-export function requireCaptionFont(fonts: VideoExportFontCapability[], appearance: CaptionAppearance) {
+export function requireCaptionFont<T extends VideoExportFontCapability>(fonts: T[], appearance: CaptionAppearance): T {
   const font = fonts.find((item) => item.name === appearance.fontFamily && item.available);
   if (!font) throw new CaptionFontUnavailableError(`The saved font “${appearance.fontFamily}” is unavailable. Choose an available font in Appearance; your saved choice has not been changed.`);
   if (appearance.bold && !font.boldAvailable) throw new CaptionFontUnavailableError(`Bold “${appearance.fontFamily}” is unavailable. Turn off Bold or choose a font with an installed bold face in Appearance.`);
@@ -26,10 +26,9 @@ export function requireCaptionFont(fonts: VideoExportFontCapability[], appearanc
 /** Local copies pin both paths to the same reviewed faces and avoid scanning every system font.
  * These files are private working data, removed with the render directory; they are never served.
  */
-export async function prepareCaptionFonts(workDir: string, appearance: CaptionAppearance) {
+async function copyCaptionFonts(workDir: string, appearance: CaptionAppearance) {
   const fonts = await fontCapabilities();
-  requireCaptionFont(fonts, appearance);
-  const font = fonts.find((item) => item.name === appearance.fontFamily)!;
+  const font = requireCaptionFont(fonts, appearance);
   const directory = path.join(workDir, 'fonts');
   await fs.mkdir(directory, { recursive: true });
   await fs.copyFile(font.regularPath, path.join(directory, `regular${path.extname(font.regularPath)}`));
@@ -37,21 +36,29 @@ export async function prepareCaptionFonts(workDir: string, appearance: CaptionAp
   return directory;
 }
 
+export async function prepareCaptionFonts(workDir: string, appearance: CaptionAppearance) {
+  try { return await copyCaptionFonts(workDir, appearance); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  invalidateCaptionFontCache({ system: true });
+  return copyCaptionFonts(workDir, appearance);
+}
+
 const previewFontCache = new PreviewFontCache();
 
 /** Reuse font-only staging across preview batches; native layout math is unchanged. */
 export async function preparePreviewFonts(workDir: string, appearance: CaptionAppearance): Promise<FontLease> {
   try {
-    const fonts = await fontCapabilities();
-    requireCaptionFont(fonts, appearance);
-    const font = fonts.find((item) => item.name === appearance.fontFamily)!;
+    const fonts = await fontCapabilities({ staleWhileRevalidate: true });
+    const font = requireCaptionFont(fonts, appearance);
     const faces = [{ source: font.regularPath, name: `regular${path.extname(font.regularPath)}` }];
     if (appearance.bold && font.boldPath) faces.push({ source: font.boldPath, name: `bold${path.extname(font.boldPath)}` });
     const lease = await previewFontCache.acquire(path.dirname(workDir), faces);
     if (lease) return lease;
-  } catch {
+  } catch (error) {
     // Optional staging reuse may fail. The original isolated path still performs
     // the authoritative availability/weight checks and supplies actionable errors.
+    if (error instanceof CaptionFontUnavailableError || (error as NodeJS.ErrnoException).code === 'ENOENT')
+      invalidateCaptionFontCache({ system: true });
   }
   return { directory: await prepareCaptionFonts(workDir, appearance), release() {} };
 }
@@ -153,6 +160,19 @@ export function buildAssDocument(
   sampleAtMs?: number,
   stateCaptionIndices?: Map<string, number[]>,
 ) {
+  return compileAss(captions, appearanceInput, width, height, visibilityMask, sampleAtMs, stateCaptionIndices).document;
+}
+
+/** Freeze the actual compiled paint for cache identity while writing the full
+ * timeline for libass. Planning, word offsets and shaping tags are shared. */
+export function buildPreviewAssDocuments(captions: CaptionSegment[], appearance: CaptionAppearance, width: number,
+  height: number, timesMs: readonly number[], mask?: ReadonlySet<number>) {
+  return compileAss(captions, appearance, width, height, mask, undefined, undefined, timesMs);
+}
+
+function compileAss(captions: CaptionSegment[], appearanceInput: Partial<CaptionAppearance> | undefined,
+  width: number, height: number, visibilityMask?: ReadonlySet<number>, sampleAtMs?: number,
+  stateCaptionIndices?: Map<string, number[]>, timesMs: readonly number[] = []) {
   const a = normalizeCaptionAppearance(appearanceInput);
   const highlightWords = a.highlightMode === 'word';
   const scale = height / 1080;
@@ -201,6 +221,18 @@ export function buildAssDocument(
   const renderStates = sampleAtMs === undefined
     ? plannedStates
     : sampledState ? [{ ...sampledState, atMs: 0, endMs: 1000 }] : [];
+  const sampleEvents = new Array<string>(timesMs.length).fill('');
+  const priorEvents: Array<string | undefined> = new Array(timesMs.length);
+  const samplePoints = timesMs.flatMap((time, index) => {
+    // Some vf_ass builds truncate PTS * av_q2d(time_base) * 1000. At e.g.
+    // 8030 ms this can select 8029 ms instead. Retain both sides if this
+    // clock is on an ASS boundary, so the key is sound on either runtime.
+    const current = { time, index, prior: false };
+    if (time % 10 || Math.trunc(time * 0.001 * 1000) >= time) return [current];
+    priorEvents[index] = '';
+    return [{ time: time - 1, index, prior: true }, current];
+  });
+  let nextSample = 0;
   const events = renderStates.filter((c) => c.key).flatMap((c) => {
     // Optional diagnostic attribution follows the actual compiled paint state.
     // It never becomes an ASS field or changes preview/export document bytes.
@@ -255,9 +287,31 @@ export function buildAssDocument(
     }
     if (a.backgroundEnabled) output.push(event(layer++, 'Background', composeText('background', visibilityMask ? '#FFFFFF' : a.textColor)));
     output.push(event(layer, 'Default', defaultText));
+    while (nextSample < samplePoints.length && samplePoints[nextSample].time < c.endMs) {
+      const point = samplePoints[nextSample++];
+      if (point.time >= c.atMs) {
+        const samples = point.prior ? priorEvents : sampleEvents;
+        samples[point.index] = retimePaint(output.join('\n'), 0, 1000);
+      }
+    }
     return output;
   });
-  return `\uFEFF[Script Info]\nScriptType: v4.00+\nLanguage: km\nPlayResX: ${width}\nPlayResY: ${height}\nWrapStyle: 0\nScaledBorderAndShadow: yes\nYCbCr Matrix: None\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n${styles.join('\n')}\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${events.join('\n')}\n`;
+  const header = `\uFEFF[Script Info]\nScriptType: v4.00+\nLanguage: km\nPlayResX: ${width}\nPlayResY: ${height}\nWrapStyle: 0\nScaledBorderAndShadow: yes\nYCbCr Matrix: None\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n${styles.join('\n')}\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`;
+  const samples = sampleEvents.map((paint, index) => {
+    const prior = priorEvents[index];
+    if (prior === undefined || prior === paint) return header + paint + '\n';
+    // Preserve the native sample clock and both possible paints in this
+    // single-frame ASS document. Stream output still uses the original timeline.
+    const time = timesMs[index];
+    const adjacent = [retimePaint(prior, time - 10, time), retimePaint(paint, time, time + 10)].filter(Boolean);
+    return header + '; Sample at ' + time + ' ms\n' + adjacent.join('\n') + '\n';
+  });
+  return { document: header + events.join('\n') + '\n', samples };
+}
+
+function retimePaint(events: string, startMs: number, endMs: number) {
+  const times = assTimestamp(startMs) + ',' + assTimestamp(endMs) + ',';
+  return events.split('\n').map((event) => event.replace(/^(Dialogue: \d+,)[^,]+,[^,]+,/, (_, layer: string) => layer + times)).join('\n');
 }
 
 function filterPath(filePath: string) {

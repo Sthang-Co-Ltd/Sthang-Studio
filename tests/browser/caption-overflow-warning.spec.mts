@@ -86,13 +86,12 @@ test('overflow is scoped to its cue and seeking to a valid cue restores exact na
   const fixture = await installFixture(page);
   const savedCaptions = structuredClone(fixture.projects[0].captions);
   let rejectSecondCue = true;
+  let countCurrentRequests = false;
   let rejectedRequests = 0;
   await page.route(previewUrl, async (route) => {
     const body = route.request().postDataJSON();
     if (rejectSecondCue && body.timesMs.includes(savedCaptions[1].startMs)) {
-      // An initial gap may prefetch before openProject's first seek. Reject that
-      // batch too so the problematic cue can never arrive in the valid cache.
-      if (body.timesMs.length === 1) rejectedRequests += 1;
+      if (countCurrentRequests && body.timesMs.length === 1) rejectedRequests += 1;
       return rejectOverflow(route);
     }
     return route.fallback();
@@ -104,6 +103,7 @@ test('overflow is scoped to its cue and seeking to a valid cue restores exact na
   const warning = page.locator('.native-preview-status.error');
   await expect(surface).toHaveAttribute('data-preview-mode', 'exact');
 
+  countCurrentRequests = true;
   await seek(page, 1500);
   await expect(warning).toContainText(overflowMessage);
   await expect(image).toHaveCount(0);
@@ -126,8 +126,6 @@ test('overflow is scoped to its cue and seeking to a valid cue restores exact na
 
 test('a future prefetch overflow preserves valid current pixels and does not retry that lookahead while paused', async ({ page }) => {
   const fixture = await installFixture(page);
-  // Ordinary static previews only prefetch when at least four future paints are
-  // missing. Keep every cue inside the shared four-second synthetic video.
   fixture.projects[0].captions = [
     { id: 'current', text: 'Current valid caption', startMs: 200, endMs: 1000 },
     { id: 'future-1', text: 'Future oversized caption', startMs: 1200, endMs: 1700 },
@@ -139,9 +137,11 @@ test('a future prefetch overflow preserves valid current pixels and does not ret
   const entered = deferred();
   const release = deferred();
   const rejectedTimes: number[][] = [];
+  let attempts = 0;
   await page.route(previewUrl, async (route) => {
     const body = route.request().postDataJSON();
-    if (body.appearance.fontSize1080 !== 88 || body.timesMs.length <= 1) return route.fallback();
+    if (body.appearance.fontSize1080 !== 88 || body.timesMs.length !== 1 || body.timesMs[0] !== 1200) return route.fallback();
+    if (++attempts > 1) return route.fallback();
     rejectedTimes.push(body.timesMs);
     entered.resolve();
     await release.promise;
@@ -162,11 +162,11 @@ test('a future prefetch overflow preserves valid current pixels and does not ret
     await expect(image).toHaveAttribute('alt', savedCaptions[0].text);
     const currentPixels = await image.getAttribute('src');
     const currentPaint = await surface.getAttribute('data-paint-key');
-    expect(rejectedTimes).toEqual([[1200, 1800, 2400, 3000]]);
+    expect(rejectedTimes).toEqual([[1200]]);
 
     const response = page.waitForResponse((result) => result.url().endsWith('/api/video-export/landscape/preview')
       && result.request().postDataJSON().appearance.fontSize1080 === 88
-      && result.request().postDataJSON().timesMs.length > 1);
+      && result.request().postDataJSON().timesMs[0] === 1200);
     release.resolve();
     expect((await response).status()).toBe(400);
     // Allow the failure render and another scheduler delay. This also detects a
@@ -176,15 +176,32 @@ test('a future prefetch overflow preserves valid current pixels and does not ret
     await expect(surface).toHaveAttribute('data-paint-key', currentPaint!);
     await expect(image).toHaveAttribute('src', currentPixels!);
     await expect(page.locator('.native-preview-status')).toHaveCount(0);
-    expect(rejectedTimes).toHaveLength(1);
+    expect(attempts).toBe(1);
 
     // A failed warmup cannot poison a later current-priority request.
     await seek(page, 1500);
     await expect(surface).toHaveAttribute('data-preview-mode', 'exact');
     await expect(image).toHaveAttribute('alt', savedCaptions[1].text);
+    expect(attempts).toBe(2);
     await expect(page.locator('.native-preview-status')).toHaveCount(0);
     expect(fixture.projects[0].captions).toEqual(savedCaptions);
   } finally {
     release.resolve();
   }
+});
+
+test('correcting an overflowing caption retries its new content at the same playhead', async ({ page }) => {
+  const fixture = await installFixture(page);
+  const original = fixture.projects[0].captions[0].text;
+  await page.route(previewUrl, (route) => route.request().postDataJSON().captions.some((cue: { text: string }) => cue.text === original)
+    ? rejectOverflow(route) : route.fallback());
+  await openProject(page);
+  const warning = page.locator('.native-preview-status.error');
+  await expect(warning).toContainText(overflowMessage);
+  const field = page.locator('[data-caption-id="c1"] textarea');
+  await field.fill('Fits');
+  await field.blur();
+  await expect(page.locator('.native-caption-image')).toHaveAttribute('alt', 'Fits');
+  await expect(page.locator('.native-caption-surface')).toHaveAttribute('data-preview-mode', 'exact');
+  await expect(warning).toHaveCount(0);
 });

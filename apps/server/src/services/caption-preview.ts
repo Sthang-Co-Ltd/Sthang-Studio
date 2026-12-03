@@ -4,52 +4,23 @@ import { spawn } from 'node:child_process';
 import {
   hasWordTimingEvidence, normalizeCaptionAppearance, resolveVideoDimensions, validateMarkedWordTiming,
   type CaptionAppearance, type CaptionPreviewResult, type CaptionSegment,
-  type VideoExportCapabilities, type VideoResolutionPreset,
+  type VideoResolutionPreset,
 } from '@kcs/shared';
 import { config } from '../config.js';
 import { parsePreviewBboxes } from './caption-preview-bbox.js';
 import { validateCaptionOverflow } from './caption-overflow.js';
-import { buildAssDocument, buildAssCaptionFilter, preparePreviewFonts, requireCaptionFont } from './caption-renderer.js';
-import { renderPersistentCaptionPreview, retireIdleCaptionPreviews, type PreviewScope } from './persistent-caption-preview.js';
+import type { CaptionPreviewCapabilities } from './video-export.js';
+import { buildAssDocument, preparePreviewFonts, requireCaptionFont } from './caption-renderer.js';
+import { previewFilter, previewTimeFilter, probeSetparamsAlphaMode } from './preview-filter.js';
+import { maxStreamPreviewFrames } from './caption-preview-stream.js';
+export { maxStreamPreviewFrames, renderCaptionPreviewStream } from './caption-preview-stream.js';
+export { probeSetparamsAlphaMode, resetSetparamsAlphaModeCache } from './preview-filter.js';
+import { admitCaptionPreview, prepareOneShotCaptionPreview, releaseCaptionPreview, renderPersistentCaptionPreview,
+  type PreviewScope } from './persistent-caption-preview.js';
 import { captureCaptionPreviewDiagnostics, type CaptionPreviewDiagnostics, type CaptionPreviewDiagnosticSnapshot, type CaptionPreviewProcessDiagnostic } from './caption-preview-diagnostics.js';
 
-let activeRenders = 0;
-const maxConcurrentRenders = 2;
 export const maxPreviewFrames = 8;
 
-const alphaModeSupportCache = new Map<string, boolean>();
-
-/** Probe whether the installed FFmpeg runtime exposes setparams=alpha_mode=premultiplied.
- * When supported, setting alpha_mode to premultiplied allows unpremultiply to handle
- * the premultiplied ink stream without warnings. On runtimes where setparams does not
- * expose alpha_mode, unpremultiply runs directly without requiring that metadata parameter.
- */
-export async function probeSetparamsAlphaMode(ffmpegPath: string = config.ffmpegPath): Promise<boolean> {
-  const cached = alphaModeSupportCache.get(ffmpegPath);
-  if (cached !== undefined) return cached;
-  const supported = await new Promise<boolean>((resolve) => {
-    const child = spawn(ffmpegPath, [
-      '-hide_banner', '-nostdin',
-      '-f', 'lavfi', '-i', 'color=c=black:s=16x16:r=1',
-      '-frames:v', '1',
-      '-vf', 'setparams=alpha_mode=premultiplied',
-      '-f', 'null', '-',
-    ], { shell: false, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill(); resolve(false); }, 5000);
-    child.on('error', () => { clearTimeout(timer); resolve(false); });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve(!timedOut && code === 0);
-    });
-  }).catch(() => false);
-  alphaModeSupportCache.set(ffmpegPath, supported);
-  return supported;
-}
-
-export function resetSetparamsAlphaModeCache() {
-  alphaModeSupportCache.clear();
-}
 
 /** Inspect FFmpeg filter=ass help text for complex shaping and fontsdir support. */
 export function supportsComplexAssFilterHelp(details: string): boolean {
@@ -59,10 +30,11 @@ export function supportsComplexAssFilterHelp(details: string): boolean {
 }
 
 /** Validate at the local API boundary; never interpolate client strings into a filtergraph. */
-export function parseCaptionPreviewInput(value: unknown) {
+export function parseCaptionPreviewInput(value: unknown, streaming = false) {
   const input = value as { captions?: unknown; timesMs?: unknown; resolution?: unknown; focusIndices?: unknown; appearance?: Partial<CaptionAppearance> } | null;
   if (!input || !Array.isArray(input.captions) || !Array.isArray(input.timesMs)) throw new Error('Caption preview needs captions and sample times.');
-  if (input.timesMs.length < 1 || input.timesMs.length > maxPreviewFrames) throw new Error(`Preview requests need between 1 and ${maxPreviewFrames} frames.`);
+  const limit = streaming ? maxStreamPreviewFrames : maxPreviewFrames;
+  if (input.timesMs.length < 1 || input.timesMs.length > limit) throw new Error(`Preview requests need between 1 and ${limit} frames.`);
   const timesMs = input.timesMs.map((time) => {
     if (typeof time !== 'number' || !Number.isFinite(time) || time < 0 || time > 1_000_000_000) throw new Error('Invalid preview time.');
     return Math.floor(time);
@@ -120,22 +92,27 @@ export function parseCaptionPreviewInput(value: unknown) {
  */
 export async function renderCaptionPreview(
   input: ReturnType<typeof parseCaptionPreviewInput>,
-  capabilities: VideoExportCapabilities,
-  signal?: AbortSignal,
+  capabilities: CaptionPreviewCapabilities,
+  signals?: AbortSignal | { clientSignal?: AbortSignal; invalidationSignal?: AbortSignal },
   scope?: PreviewScope,
   diagnostics?: CaptionPreviewDiagnostics,
 ): Promise<CaptionPreviewResult> {
-  signal?.throwIfAborted();
+  const options = signals instanceof AbortSignal ? { clientSignal: signals } : signals;
+  const clientSignal = options?.clientSignal ?? AbortSignal.any([]);
+  clientSignal.throwIfAborted();
+  options?.invalidationSignal?.throwIfAborted();
   if (!capabilities.subtitlesFilter) throw new Error('This local video runtime cannot render the caption preview. Run System check before exporting video.');
   requireCaptionFont(capabilities.fonts, input.appearance);
-  if (activeRenders >= maxConcurrentRenders) throw new Error('Caption preview is busy. Try again shortly.');
-  activeRenders += 1;
+  const { width, height } = resolveVideoDimensions(capabilities.source.displayWidth, capabilities.source.displayHeight, input.resolution);
+  const fullMotionBatch = input.appearance.motionPreset !== 'none' && input.timesMs.length === maxPreviewFrames;
+  const request = admitCaptionPreview(scope, width, height, Boolean(input.focusIndices?.length), Boolean(scope) && !fullMotionBatch);
+  const invalidationSignal = options?.invalidationSignal ? AbortSignal.any([request.invalidation.signal, options.invalidationSignal]) : request.invalidation.signal;
+  const signal = AbortSignal.any([clientSignal, invalidationSignal]);
   let workDir: string | undefined;
   let fontLease: Awaited<ReturnType<typeof preparePreviewFonts>> | undefined;
   const diagnostic: CaptionPreviewDiagnosticSnapshot | undefined = diagnostics
     ? { input, startedAt: new Date().toISOString(), finishedAt: '', completed: false } : undefined;
   try {
-    const { width, height } = resolveVideoDimensions(capabilities.source.displayWidth, capabilities.source.displayHeight, input.resolution);
     if (diagnostic) diagnostic.dimensions = { width, height };
     // Guard decoded-frame allocation, not output choices. Unusually large sources can select a
     // supported output resolution; no hidden downscaling is used to claim an exact preview.
@@ -144,39 +121,25 @@ export async function renderCaptionPreview(
     // one-shot renderer handles that full batch in a single ASS load/process and
     // is materially faster than reinitializing the persistent graph eight times.
     // Keep ordinary/smaller requests on the warm worker where it remains faster.
-    const fullMotionBatch = input.appearance.motionPreset !== 'none' && input.timesMs.length === maxPreviewFrames;
     if (scope && !fullMotionBatch) {
-      const warm = await renderPersistentCaptionPreview(input, width, height, await probeSetparamsAlphaMode(config.ffmpegPath), scope, signal);
+      const warm = await renderPersistentCaptionPreview(input, width, height, await probeSetparamsAlphaMode(config.ffmpegPath),
+        scope, clientSignal, invalidationSignal, request);
       if (warm) return warm;
     }
-    await retireIdleCaptionPreviews();
+    await prepareOneShotCaptionPreview(request, signal);
     const parent = path.join(config.exportDir, '.working');
     await fs.mkdir(parent, { recursive: true });
     workDir = await fs.mkdtemp(path.join(parent, 'preview-'));
     fontLease = await preparePreviewFonts(workDir, input.appearance);
     const fonts = fontLease.directory;
-    await validateCaptionOverflow({ captions: input.captions, appearance: input.appearance, width, height, fontDirectory: fonts, workDir, signal, cacheScope: scope?.projectId });
+    await validateCaptionOverflow({ captions: input.captions, appearance: input.appearance, width, height, fontDirectory: fonts,
+      fontEvidence: fontLease.fontEvidence, allowBatches: false, workDir, signal, cacheScope: scope?.projectId });
     const assPath = path.join(workDir, 'captions.ass');
     await fs.writeFile(assPath, buildAssDocument(input.captions, input.appearance, width, height), 'utf8');
     signal?.throwIfAborted();
-    // One native process prepares adjacent caption states, including overlaps, rather than
-    // starting FFmpeg for every playback frame. PTS is the actual project timeline in ms.
-    const pts = input.timesMs.reduceRight((rest, time, index) => index === input.timesMs.length - 1 ? String(time) : `if(eq(N,${index}),${time},${rest})`, '0');
-    // Recover coverage from native renders on black and white. Using ASS's alpha plane
-    // directly applies style opacity twice on some FFmpeg builds (visible on soft shadows
-    // and translucent boxes). White minus black is transmission; 255 minus that is coverage.
-    // This keeps the preview's browser compositing faithful to native opaque-video drawing.
-    const ass = buildAssCaptionFilter(assPath, fonts);
-    let focusFilter = '';
-    if (input.focusIndices?.length) {
-      const focusPath = path.join(workDir, 'focus.ass');
-      await fs.writeFile(focusPath, buildAssDocument(input.captions, input.appearance, width, height, new Set(input.focusIndices)), 'utf8');
-      focusFilter = `;[focusbase]${buildAssCaptionFilter(focusPath, fonts)},format=gray,bbox@focus=min_val=1[focusBounds]`;
-    }
-    const split = focusFilter ? 'split=3[black][whitebase][focusbase]' : 'split[black][whitebase]';
-    const supportsAlphaMode = await probeSetparamsAlphaMode(config.ffmpegPath);
-    const alphaParam = supportsAlphaMode ? 'setparams=alpha_mode=premultiplied,' : '';
-    const filter = `[0:v]settb=1/1000,setpts='${pts}',${split};[black]${ass},split[ink][subtract];[whitebase]lutrgb=r=255:g=255:b=255,${ass}[white];[white][subtract]blend=all_mode=subtract,format=gbrp,extractplanes=r,lut=y=255-val,split[alpha][mask];[ink][alpha]alphamerge,${alphaParam}unpremultiply=inplace=1,format=rgba[png];[mask]bbox@caption=min_val=1[minmax]${focusFilter}`;
+    const focus = Boolean(input.focusIndices?.length);
+    if (focus) await fs.writeFile(path.join(workDir, 'focus.ass'), buildAssDocument(input.captions, input.appearance, width, height, new Set(input.focusIndices)), 'utf8');
+    const filter = previewFilter(previewTimeFilter(input.timesMs), workDir, fonts, focus, await probeSetparamsAlphaMode(config.ffmpegPath), false);
     const count = String(input.timesMs.length);
     const stderr = await runPreview([
       '-hide_banner', '-loglevel', 'info', '-nostdin', '-y',
@@ -184,7 +147,7 @@ export async function renderCaptionPreview(
       '-filter_complex_threads', '1', '-filter_complex', filter,
       '-map', '[png]', '-frames:v', count, '-fps_mode', 'passthrough', '-c:v', 'png', '-threads', '1', path.join(workDir, '%02d.png'),
       '-map', '[minmax]', '-frames:v', count, '-f', 'null', '-',
-      ...(focusFilter ? ['-map', '[focusBounds]', '-frames:v', count, '-f', 'null', '-'] : []),
+      ...(focus ? ['-map', '[focusBounds]', '-frames:v', count, '-f', 'null', '-'] : []),
     ], signal, diagnostic);
     const bounds = parsePreviewBboxes(stderr, width, height);
     if (diagnostic) diagnostic.parsedBboxes = bounds.map((match) => Array.from(match));
@@ -195,7 +158,7 @@ export async function renderCaptionPreview(
     };
     const frames = await Promise.all(input.timesMs.map(async (atMs, index) => {
       const image = await fs.readFile(path.join(workDir!, `${String(index + 1).padStart(2, '0')}.png`));
-      return { atMs, png: image.toString('base64'), bounds: boxFor('caption', index), ...(focusFilter ? { focusBounds: boxFor('focus', index) } : {}) };
+      return { atMs, png: image.toString('base64'), bounds: boxFor('caption', index), ...(focus ? { focusBounds: boxFor('focus', index) } : {}) };
     }));
     signal?.throwIfAborted();
     if (diagnostic) {
@@ -213,7 +176,7 @@ export async function renderCaptionPreview(
     // Wait for process close before touching its files, particularly on Windows.
     if (workDir) await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
     fontLease?.release();
-    activeRenders -= 1;
+    releaseCaptionPreview(request);
   }
 }
 

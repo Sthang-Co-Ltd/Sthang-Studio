@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { createHash } from 'node:crypto';
 import { buildCaptionWordTiming, DEFAULT_CAPTION_APPEARANCE, type CaptionAppearance, type CaptionProject, type CaptionSegment, type CaptionWord, type TimedToken, type VideoExportCapabilities } from '@kcs/shared';
 
@@ -343,6 +344,7 @@ test('marked partial and group tracks color only the supported glyphs with ident
 });
 
 test('default mixed Khmer and Latin captions stay on one line until appearance narrows the layout', async () => {
+  const appearance = geometryFixtureAppearance();
   const portraitCaps = { ...capabilities, source: { ...source, displayWidth: 360, displayHeight: 640 } };
   for (const text of ['កម្ពុជាខ្មែរ CapCut', 'កម្ពុជាខ្មែរ caption', 'កម្ពុជាខ្មែរ generate']) {
     const oneLine = await renderCaptionPreview(parseCaptionPreviewInput({ captions: cue(text), timesMs: [200], appearance, resolution: 'source' }), portraitCaps);
@@ -370,14 +372,16 @@ test('cancelled and rejected previews clean up after the native child has actual
   const input = parseCaptionPreviewInput({ captions: cue(), timesMs: [100], appearance, resolution: '2160p' });
   const controller = new AbortController();
   let nativeStarted = false;
-  const addListener = controller.signal.addEventListener.bind(controller.signal);
-  t.mock.method(controller.signal, 'addEventListener', (type, listener, options) => {
-    addListener(type, listener, options);
-    // The subprocess installs this listener after spawn. Abort there, rather than before
-    // setup, so removing process cancellation would fail this test instead of passing it.
-    if (type === 'abort') { nativeStarted = true; queueMicrotask(() => controller.abort()); }
+  const spawn = childProcess.spawn;
+  const hook = t.mock.method(childProcess, 'spawn', (executable: string, args: string[], options: childProcess.SpawnOptions) => {
+    const child = spawn(executable, args, options);
+    if (args.includes('-fps_mode')) child.once('spawn', () => { nativeStarted = true; controller.abort(); });
+    return child;
   });
-  await assert.rejects(renderCaptionPreview(input, capabilities, controller.signal), /Caption preview cancelled|operation was aborted/);
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(renderCaptionPreview(input, capabilities, controller.signal), /Caption preview cancelled|operation was aborted/);
+  } finally { hook.mock.restore(); syncBuiltinESMExports(); }
   assert.equal(nativeStarted, true, 'must exercise a running native child');
   await assert.rejects(renderCaptionPreview({ ...input, appearance: { ...appearance, fontFamily: 'Missing Font' } }, capabilities), /unavailable/);
   const remaining = await fs.readdir(path.join(config.exportDir, '.working')).catch(() => []);
@@ -553,14 +557,21 @@ test('unsafe whole words block one-shot, persistent preview and styled ASS witho
   const { disposePersistentCaptionPreviews, persistentPreviewDiagnostics } = await import('../apps/server/src/services/persistent-caption-preview.js');
   const { defaultCaptionHandoffDependencies } = await import('../apps/server/src/services/caption-handoff.js');
   const caps = { ...capabilities, source: { ...source, displayWidth: 360, displayHeight: 640 } };
-  const style = { ...appearance, fontSize1080: 120, bold: false, outlineWidth1080: 0, shadowWidth1080: 0 };
-  const input = parseCaptionPreviewInput({ captions: cue('SUBSCRIPTION'), appearance: style, timesMs: [200], resolution: 'source' });
+  const style = { ...geometryFixtureAppearance(), fontSize1080: 120, bold: false, outlineWidth1080: 0, shadowWidth1080: 0 };
+  const input = parseCaptionPreviewInput({ captions: cue('WIDESTWINDOW'), appearance: style, timesMs: [200], resolution: 'source' });
   await assert.rejects(renderCaptionPreview(input, caps), CaptionOverflowError);
   const before = persistentPreviewDiagnostics().fallbacks;
   try {
-    await assert.rejects(renderCaptionPreview(input, caps, undefined, { projectId: 'overflow-regression', mediaIdentity: 'fixture' }), CaptionOverflowError);
+    const scope = { projectId: 'overflow-regression', mediaIdentity: 'fixture' };
+    const smaller = { ...input, appearance: { ...style, fontSize1080: 64 } };
+    await renderCaptionPreview(smaller, caps, undefined, scope);
+    const starts = persistentPreviewDiagnostics().starts;
+    await assert.rejects(renderCaptionPreview(input, caps, undefined, scope),
+      (error) => error instanceof CaptionOverflowError && error.kind === 'overflow');
     assert.equal(persistentPreviewDiagnostics().fallbacks, before);
-    const safe = await renderCaptionPreview({ ...input, appearance: { ...style, fontSize1080: 64 } }, caps, undefined, { projectId: 'overflow-regression', mediaIdentity: 'fixture' });
+    assert.equal(persistentPreviewDiagnostics().workers, 1);
+    const safe = await renderCaptionPreview(smaller, caps, undefined, scope);
+    assert.equal(persistentPreviewDiagnostics().starts, starts);
     assert.ok(safe.frames[0].bounds);
     await assert.rejects(Promise.resolve(defaultCaptionHandoffDependencies().buildAss(input.captions, style, 360, 640, 'overflow-regression')), CaptionOverflowError);
   } finally { await disposePersistentCaptionPreviews('overflow-regression'); }

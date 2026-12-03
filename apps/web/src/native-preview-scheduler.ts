@@ -9,46 +9,79 @@ export interface NativePreviewBatch {
 // Bound the searched window as well as each HTTP batch. Otherwise, after an
 // old frame is evicted, a paused playhead can keep fetching distant or evicted
 // paints instead of warming only the next few visible transitions.
-export const TEMPORAL_PREVIEW_WINDOW = 9;
+export const PREVIEW_WINDOW = 9;
+export const STREAM_PREVIEW_WINDOW = 20;
+export const MAX_STREAM_FRAMES = 16;
+const streamBatchLimit = (advertised: number, highResolution: boolean) => Math.min(advertised, highResolution ? 8 : MAX_STREAM_FRAMES);
 
-/**
- * The first visible native paint is latency-sensitive. The persistent FFmpeg
- * worker returns a batch only after rendering EVERY sample, so a batch of eight
- * uncached spoken-word states needlessly holds the current word behind seven
- * future paints. Prepare that exact current state alone, then warm a small,
- * bounded lookahead when its decoded image is already available.
- *
- * This only schedules authentic server-rendered paint states. Never synthesize
- * browser text, alter word timing, or mark a retained bitmap as exact.
- */
+export function nativePreviewWindow(states: readonly CaptionRenderState[], index: number, streamMaxFrames = 0,
+  highResolution = false, keyOf = captionPreviewPaintKey) {
+  if (streamMaxFrames > 1) {
+    const window: CaptionRenderState[] = [];
+    const seen = new Set<string>();
+    const maxPaints = streamBatchLimit(streamMaxFrames, highResolution) + (states[index]?.key ? 1 : 0);
+    let drawable = 0;
+    for (let i = Math.max(0, index); i < states.length && drawable < STREAM_PREVIEW_WINDOW && window.length < maxPaints; i++) {
+      const state = states[i];
+      if (!state.key) continue;
+      drawable++;
+      const key = keyOf(state);
+      if (!seen.has(key)) {
+        window.push(state);
+        seen.add(key);
+      }
+    }
+    return window;
+  }
+  // Before the first cue, its leading gap occupies the current slot.
+  const start = Math.max(-1, index);
+  return states.slice(Math.max(0, start), start + PREVIEW_WINDOW);
+}
+
+/** JSON waits for the whole batch, so request a missing current paint alone.
+ * A stream delivers the current paint first and can warm future paints in the
+ * same request without delaying presentation of the current frame. */
 export function planNativePreviewBatch(
   states: readonly CaptionRenderState[],
   index: number,
   cached: ReadonlySet<string>,
   temporalPaint: boolean,
+  paused = true,
+  keyOf = captionPreviewPaintKey,
+  streamMaxFrames = 0,
+  highResolution = false,
 ): NativePreviewBatch | null {
   const current = index >= 0 ? states[index] : undefined;
-  if (current?.key && !cached.has(captionPreviewPaintKey(current))) {
+  if (streamMaxFrames > 1) {
+    const window = nativePreviewWindow(states, index, streamMaxFrames, highResolution, keyOf);
+    const missing = window.filter((state) => !cached.has(keyOf(state))).slice(0, streamBatchLimit(streamMaxFrames, highResolution));
+    return missing.length ? { kind: missing[0] === current ? 'current' : 'prefetch', states: missing } : null;
+  }
+  if (current?.key && !cached.has(keyOf(current))) {
     return { kind: 'current', states: [current] };
   }
 
-  const start = Math.max(0, index);
-  const window = temporalPaint ? states.slice(start, start + TEMPORAL_PREVIEW_WINDOW) : states;
-  const wanted = captionPreviewLookahead(
-    window,
-    temporalPaint ? 0 : start,
-    cached,
-  );
+  const wanted = captionPreviewLookahead(nativePreviewWindow(states, index), 0, cached, undefined, keyOf);
   if (!wanted.length) return null;
-  // Keep the established low-churn prefetch threshold for ordinary static
-  // captions. Temporal highlights warm nearby paints across cue boundaries too;
-  // restricting them to the current cue makes every adjacent caption start cold.
-  // The nine-state window and four-paint batch still bound speculative work.
-  if (!temporalPaint && current?.key && wanted.length < 4) return null;
   return {
     kind: 'prefetch',
-    states: temporalPaint ? wanted.slice(0, 4) : wanted,
+    states: wanted.slice(0, paused && temporalPaint ? 4 : 1),
   };
+}
+
+/** Keep the same reader through forward playback, including short gaps and
+ * cached words. Returning current promotes an undelivered target in place. */
+export function retainNativePreviewStream(
+  states: readonly CaptionRenderState[], index: number, cached: ReadonlySet<string>, pending: ReadonlySet<string>,
+  nowMs: number, previousMs: number, streamMaxFrames: number, highResolution = false, keyOf = captionPreviewPaintKey,
+): 'current' | 'prefetch' | null {
+  if (streamMaxFrames < 2 || !Number.isFinite(nowMs) || nowMs < previousMs) return null;
+  const current = states[index];
+  if (current?.key && !cached.has(keyOf(current))) return pending.has(keyOf(current)) ? 'current' : null;
+  // The final frame can publish before the done event reaches the reader.
+  if (!pending.size) return 'prefetch';
+  const upcoming = nativePreviewWindow(states, index, streamMaxFrames, highResolution, keyOf);
+  return upcoming.some((state) => state.endMs > nowMs && pending.has(keyOf(state))) ? 'prefetch' : null;
 }
 
 /** One bounded attempt to get ahead after a current paint completed too late.
@@ -58,11 +91,12 @@ export function planNativePreviewBatch(
 export function planNativePreviewCatchup(
   states: readonly CaptionRenderState[], index: number,
   cached: ReadonlySet<string>, nowMs: number, renderDurationMs: number, playbackRate: number,
+  keyOf = captionPreviewPaintKey,
 ): NativePreviewBatch | null {
   if (index < 0 || !Number.isFinite(nowMs) || !Number.isFinite(renderDurationMs)
     || renderDurationMs <= 0 || !Number.isFinite(playbackRate) || playbackRate <= 0) return null;
   const current = states[index];
-  if (!current?.key) return null;
+  if (!current) return null;
   // A late current render still needs its one recovery attempt when playback
   // lands on an already-cached paint. Keep those exact current pixels while
   // preparing a future interval that can outlive the measured render latency.
@@ -73,9 +107,9 @@ export function planNativePreviewCatchup(
   const targetMs = nowMs + leadMs;
   // Prepare a complete future interval, not the tail containing the estimate.
   // A few milliseconds of response/commit jitter can consume that entire tail.
-  const target = states.slice(index + 1, index + TEMPORAL_PREVIEW_WINDOW).find((state) =>
+  const target = states.slice(index + 1, index + PREVIEW_WINDOW).find((state) =>
     Boolean(state.key) && state.atMs >= targetMs && state.atMs <= nowMs + 1000
-    && !cached.has(captionPreviewPaintKey(state)));
+    && !cached.has(keyOf(state)));
   return target ? { kind: 'catchup', states: [target] } : null;
 }
 
@@ -91,10 +125,11 @@ export function nativePreviewCatchupTimeoutMs(endMs: number, nowMs: number, play
 export function retainNativePreviewPrefetch(
   states: readonly CaptionRenderState[], index: number, cached: ReadonlySet<string>,
   pending: ReadonlySet<string>, nowMs: number,
+  keyOf = captionPreviewPaintKey,
 ) {
   if (pending.size !== 1 || !Number.isFinite(nowMs)) return false;
   const current = index >= 0 ? states[index] : undefined;
-  if (current?.key && !cached.has(captionPreviewPaintKey(current))) return false;
-  return states.slice(Math.max(0, index), Math.max(0, index) + TEMPORAL_PREVIEW_WINDOW)
-    .some((state) => Boolean(state.key) && state.endMs > nowMs && pending.has(captionPreviewPaintKey(state)));
+  if (current?.key && !cached.has(keyOf(current))) return false;
+  return nativePreviewWindow(states, index)
+    .some((state) => Boolean(state.key) && state.endMs > nowMs && pending.has(keyOf(state)));
 }

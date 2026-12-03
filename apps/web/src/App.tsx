@@ -87,6 +87,7 @@ import { WorkspaceToolsMenu } from './components/WorkspaceToolsMenu';
 import { UpdatePanel } from './components/UpdatePanel';
 import { isVideoProject, normalizeCaptionAppearance, summarizeProject, hydrateCaptionWordTimings, reconcileCaptionWordTiming, createCaptionData, exportContentBasis } from '@kcs/shared';
 import { NativeCaptionPreview, type NativeCaptionPreviewHandle } from './components/NativeCaptionPreview';
+import { captionNavigationTimeMs, normalizeMediaTimeMs } from './caption-navigation';
 import { useStudioConfirm } from './components/ConfirmationDialog';
 import { ReplaceMediaDialog, RestoreMediaDialog } from './components/ReplaceMediaDialog';
 import { GroupingPreview } from './components/GroupingPreview';
@@ -1597,7 +1598,8 @@ export default function App() {
     expandAfterError={latestCaptionJob?.status === 'failed' && /google|gemini|model|safety/i.test(latestCaptionJob.error || '')}
     onApply={saveGenerationModel}/> : null;
 
-  const { active, selection } = useCaptionSelection(draft, selectionAnchor, selectionEnd, time * 1000);
+  const playheadMs = normalizeMediaTimeMs(time);
+  const { active, selection } = useCaptionSelection(draft, selectionAnchor, selectionEnd, playheadMs);
   const selectedReviewReasons = issueMap.get(selection.captions[0]?.id)?.reasons;
   const selectionIntent = useRef({ ids: [] as string[], startMs: 0, endMs: 0 });
   selectionIntent.current = { ids: [...selection.ids], startMs: selection.startMs, endMs: selection.endMs };
@@ -1690,14 +1692,13 @@ export default function App() {
     }
   };
   useEffect(() => { setPreviewResolution('source'); setLiveAppearance(null); }, [project?.id, project?.media.filename]);
-  const videoActive = useMemo(() => videoCaptions === draft ? active : videoCaptions.find((caption) => time * 1000 >= caption.startMs && time * 1000 < caption.endMs) ?? null, [videoCaptions, draft, active, time]);
+  const videoActive = useMemo(() => videoCaptions === draft ? active : videoCaptions.find((caption) => playheadMs >= caption.startMs && playheadMs < caption.endMs) ?? null, [videoCaptions, draft, active, playheadMs]);
   const reviewFocusMode = profile?.preferences.reviewFocusMode || 'brackets-label';
   const reviewFocusActive = useMemo(() => {
     if (!reviewMode || reviewFocusMode === 'off' || !videoActive) return false;
-    const playheadMs = time * 1000;
     if (proposal) return playheadMs >= proposal.startMs && playheadMs < proposal.endMs;
     return selection.captions.some((caption) => playheadMs >= caption.startMs && playheadMs < caption.endMs);
-  }, [reviewMode, reviewFocusMode, videoActive, time, proposal, selection.captions]);
+  }, [reviewMode, reviewFocusMode, videoActive, playheadMs, proposal, selection.captions]);
   const reviewFocusIndices = useMemo(() => reviewMode && reviewFocusMode !== 'off'
     ? videoCaptions.flatMap((caption, index) => (proposal
       ? caption.endMs > proposal.startMs && caption.startMs < proposal.endMs
@@ -1709,10 +1710,10 @@ export default function App() {
 
   useEffect(() => {
     const current = { anchor: selectionAnchor, end: selectionEnd };
-    const valid = reconcileCaptionSelection(draft, current, time * 1000);
+    const valid = reconcileCaptionSelection(draft, current, playheadMs);
     if (valid.anchor !== selectionAnchor) setSelectionAnchor(valid.anchor);
     if (valid.end !== selectionEnd) setSelectionEnd(valid.end);
-  }, [draft, selectionAnchor, selectionEnd, time]);
+  }, [draft, selectionAnchor, selectionEnd, playheadMs]);
 
   const refreshProfile = async () => {
     const basis = profile;
@@ -2505,7 +2506,10 @@ export default function App() {
         }
         // Selecting another row ends the previous audition at the new editing target.
         owner.media.pause();
-        seekMs ??= draftRef.current.find((caption) => caption.id === id)?.startMs;
+        if (seekMs === undefined) {
+          const target = draftRef.current.find((caption) => caption.id === id);
+          if (target) seekMs = captionNavigationTimeMs(target, mediaDurationMs);
+        }
       }
     }
     if (seekMs === undefined) cancelPlayback();
@@ -2519,7 +2523,8 @@ export default function App() {
     reviewPlaybackPass.current = 'context';
     setSelectionAnchor(id);
     setSelectionEnd(id);
-    armReviewPlayback('review', caption.startMs - reviewLeadMs('context'), true);
+    const lead = reviewLeadMs('context');
+    armReviewPlayback('review', lead ? caption.startMs - lead : captionNavigationTimeMs(caption, mediaDurationMs), true);
     schedulePlayback(() => {
       editor.current?.revealCaption(id);
       if (play) media.current?.play().catch(() => {});
@@ -4466,7 +4471,7 @@ export default function App() {
   const selectTimingCaption = (caption: CaptionSegment) => {
     setSelectionAnchor(caption.id);
     setSelectionEnd(caption.id);
-    const atMs = Math.max(0, Math.min(caption.startMs, mediaDurationMs ? mediaDurationMs - 1 : caption.startMs));
+    const atMs = captionNavigationTimeMs(caption, mediaDurationMs);
     if (media.current && media.current.readyState > 0) seek(atMs);
     else retainedMediaSeek.current = { key: mediaKey, timeMs: atMs };
     setTime(atMs / 1000);
@@ -4709,7 +4714,7 @@ export default function App() {
       onJump={(caption) => {
         cancelPlayback(); media.current?.pause();
         if (reviewMode && (caption.approved || !issueMap.has(caption.id))) { setReviewMode(false); setWorkspaceTool(null); }
-        selectCaption(caption.id, false, caption.startMs);
+        selectCaption(caption.id, false, captionNavigationTimeMs(caption, mediaDurationMs));
       }} onApply={(next, message) => { updateDraft(next, undefined, 'text'); setNotice(message); }} onRemember={rememberReplacement}/>
     <HistoryPanel open={showHistory} entries={historyEntries} busy={!!busy} loadState={historyLoadState} onClose={closeHistory} onRefresh={() => void loadHistory()} onRestore={(id) => void restoreHistory(id)}/>
     <UpdatePanel open={showUpdates} safety={{ dirty: unfinishedChanges, textEditing, reviewMode, proposalOpen: Boolean(proposal), busy: Boolean(busy), activeJobs: activeJobs.length }} onClose={() => setShowUpdates(false)} onError={setError} onNotice={setNotice}/>
@@ -4921,7 +4926,7 @@ export default function App() {
           {isVideo && <NativeCaptionPreview ref={nativeCaptionPreview} onChooseFont={proposal ? undefined : (trigger) => {
             cancelPlayback(); media.current?.pause(); setReviewMode(false);
             setFontFocusTrigger(trigger); setWorkspaceTool('appearance');
-          }} fontRevision={captionFontRevision} key={`captions:${mediaKey}`} project={project} media={media} recoveryFocusTarget={mediaPreviewFocus} mediaElement={mediaElement} captions={videoCaptions} appearance={previewAppearance} interacting={appearanceInteracting} resolution={previewResolution} timeMs={time * 1000} reviewFocus={reviewFocusActive} focusLabel={reviewFocusMode === 'brackets-label'} focusKey={reviewFocusKey} focusIndices={reviewFocusIndices}/>}
+          }} fontRevision={captionFontRevision} key={`captions:${mediaKey}`} project={project} media={media} recoveryFocusTarget={mediaPreviewFocus} mediaElement={mediaElement} captions={videoCaptions} appearance={previewAppearance} interacting={appearanceInteracting} resolution={previewResolution} timeMs={playheadMs} reviewFocus={reviewFocusActive} focusLabel={reviewFocusMode === 'brackets-label'} focusKey={reviewFocusKey} focusIndices={reviewFocusIndices}/>}
           {firstWatch && firstWatch.projectId === project.id && firstWatch.mediaKey === mediaKey && stage === 'captions' && !proposal && isVideo && (
             <div className="first-watch" role="group" aria-label={t('editor.firstWatch.label')} onKeyDown={(event) => {
               // Plain Escape only, matching the app's other dismiss handlers.
@@ -4957,7 +4962,7 @@ export default function App() {
       ) : null}
       captions={
         <CaptionEditor key={mediaKey} ref={editor} captions={draft} durationMs={mediaDurationMs} highlightEnabled={previewAppearance.highlightMode === 'word'} onWordTiming={openWordTiming} onNotice={setNotice}
-        active={active?.id || null} playheadMs={time * 1000} selectedIds={selection.ids} issues={issues} reviewMode={reviewMode} onChange={updateDraft} onSeek={seek} onSelect={selectCaption} onTextCommit={() => void saveDraft(true, 'text-edit', true)} onEditCommit={() => { if (reviewMode && selection.captions.length) schedulePlayback(replaySelection); }} onReviewComplete={() => { cancelPlayback(); media.current?.pause(); }} onEditingChange={setTextEditing}/>
+        active={active?.id || null} playheadMs={playheadMs} selectedIds={selection.ids} issues={issues} reviewMode={reviewMode} onChange={updateDraft} onSeek={seek} onSelect={selectCaption} onTextCommit={() => void saveDraft(true, 'text-edit', true)} onEditCommit={() => { if (reviewMode && selection.captions.length) schedulePlayback(replaySelection); }} onReviewComplete={() => { cancelPlayback(); media.current?.pause(); }} onEditingChange={setTextEditing}/>
       }
     >
         {proposal && <RegenerationReviewDock

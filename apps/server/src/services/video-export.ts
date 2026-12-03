@@ -23,7 +23,7 @@ import { config } from '../config.js';
 import { validateCaptionOverflow } from './caption-overflow.js';
 import { runCommand } from './media.js';
 import { buildAssDocument, buildAssCaptionFilter, fontCapabilities, requireCaptionFont, prepareCaptionFonts } from './caption-renderer.js';
-import { invalidateCaptionFontCache } from './font-library.js';
+import { invalidateCaptionFontCache, publicCaptionFonts } from './font-library.js';
 import { supportsComplexAssFilterHelp } from './caption-preview.js';
 import { hydrateProjectWordTimings } from './caption-word-timing.js';
 import { hashExportFile } from './export-publication.js';
@@ -64,6 +64,10 @@ interface RenderCallbacks {
 
 const encoderProbeCache = new Map<string, Promise<boolean>>();
 const capabilityCache = createPrerequisiteCache<string, VideoExportCapabilities>({ maxEntries: 32, ttlMs: 30_000 });
+export interface CaptionPreviewCapabilities extends Pick<VideoExportCapabilities, 'subtitlesFilter' | 'fonts'> {
+  source: Pick<VideoExportSourceInfo, 'displayWidth' | 'displayHeight' | 'rotation'> & { sampleAspectRatio?: number };
+}
+const previewCache = createPrerequisiteCache<string, Omit<CaptionPreviewCapabilities, 'fonts'>>({ maxEntries: 32, ttlMs: 30_000 });
 
 /**
  * Capture the exact caption payload a render job will own. Legacy projects gain
@@ -76,6 +80,7 @@ export function createVideoExportCaptionSnapshot(project: CaptionProject): Capti
 
 export function invalidateVideoExportCapabilityCache() {
   capabilityCache.invalidate();
+  previewCache.invalidate();
 }
 
 const resolutionLabels: Record<VideoResolutionPreset, string> = {
@@ -168,6 +173,27 @@ function resolutionOptions(source: VideoExportSourceInfo): VideoExportResolution
   }));
 }
 
+function displayGeometry(video: ProbeStream) {
+  if (!video.width || !video.height) throw new Error('The source does not contain a usable video stream.');
+  const rotation = streamRotation(video);
+  const sampleAspectRatio = parseSar(video.sample_aspect_ratio);
+  let displayWidth = even(video.width * sampleAspectRatio);
+  let displayHeight = even(video.height);
+  if (rotation === 90 || rotation === 270) [displayWidth, displayHeight] = [displayHeight, displayWidth];
+  return { displayWidth, displayHeight, rotation, sampleAspectRatio };
+}
+
+async function probePreviewGeometry(inputPath: string) {
+  try {
+    const { stdout } = await runCommand(config.ffprobePath, [
+      '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+      'stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation',
+      '-of', 'json', inputPath,
+    ], 'Caption preview geometry probe', 20_000);
+    return displayGeometry((JSON.parse(stdout) as ProbePayload).streams?.[0] ?? {});
+  } catch { throw new Error('Could not read the source video dimensions for caption preview.'); }
+}
+
 async function probeMedia(inputPath: string): Promise<VideoExportSourceInfo> {
   const { stdout } = await runCommand(config.ffprobePath, [
     '-v', 'error',
@@ -178,11 +204,7 @@ async function probeMedia(inputPath: string): Promise<VideoExportSourceInfo> {
   const payload = JSON.parse(stdout) as ProbePayload;
   const video = payload.streams?.find((stream) => stream.codec_type === 'video');
   if (!video?.width || !video.height) throw new Error('The source does not contain a usable video stream.');
-  const rotation = streamRotation(video);
-  const sar = parseSar(video.sample_aspect_ratio);
-  let displayWidth = even(video.width * sar);
-  let displayHeight = even(video.height);
-  if (rotation === 90 || rotation === 270) [displayWidth, displayHeight] = [displayHeight, displayWidth];
+  const { displayWidth, displayHeight, rotation } = displayGeometry(video);
   const avgFrameRate = parseRate(video.avg_frame_rate);
   const nominalFrameRate = parseRate(video.r_frame_rate);
   const frameRate = avgFrameRate || nominalFrameRate || 30;
@@ -266,8 +288,25 @@ async function diskFreeBytes(dir: string) {
   }
 }
 
-function projectMediaPath(project: CaptionProject) {
+function projectMediaPath(project: Pick<CaptionProject, 'media'>) {
   return path.join(config.uploadDir, project.media.filename);
+}
+
+export async function probeCaptionPreviewCapabilities(project: Pick<CaptionProject, 'id' | 'media'>, appearance: CaptionAppearance, force = false): Promise<CaptionPreviewCapabilities> {
+  if (force) {
+    invalidateVideoExportCapabilityCache();
+    invalidateCaptionFontCache({ system: true });
+  }
+  const key = JSON.stringify([project.id, project.media.filename, project.media.size, config.ffmpegPath, config.ffprobePath]);
+  const [capabilities, fonts] = await Promise.all([
+    previewCache.read(key, async () => {
+      const [source, subtitlesFilter] = await Promise.all([probePreviewGeometry(projectMediaPath(project)), hasComplexAssFilter()]);
+      return { source, subtitlesFilter };
+    }),
+    fontCapabilities({ staleWhileRevalidate: !force }),
+  ]);
+  const selected = requireCaptionFont(fonts, appearance);
+  return { ...capabilities, fonts: publicCaptionFonts([selected]) };
 }
 
 export async function probeVideoExportCapabilities(project: CaptionProject, force = false): Promise<VideoExportCapabilities> {

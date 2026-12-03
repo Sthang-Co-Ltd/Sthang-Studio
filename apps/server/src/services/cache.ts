@@ -195,6 +195,8 @@ export async function cacheDuration(projectId: string) {
 }
 
 export async function invalidateProjectCache(projectId: string) {
+  const { invalidateVideoExportCapabilityCache } = await import('./video-export.js');
+  invalidateVideoExportCapabilityCache();
   wordHighlightCandidateStore.invalidateProject(projectId);
   wordHighlightPublicationReceipts.invalidateProject(projectId);
   const { invalidateMediaPreview } = await import('./media-preview.js');

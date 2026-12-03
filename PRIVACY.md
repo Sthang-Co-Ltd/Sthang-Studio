@@ -361,12 +361,20 @@ processes and their last ASS documents in `exports/.working/preview-session-*`.
 These documents contain the requested caption state and styling, not source media.
 PNG output is streamed through local pipes and returned to the browser, not saved
 as session PNG files. Workers expire after 15 seconds idle, are evicted as needed,
-and are stopped on project/media invalidation, font-library changes, cancellation
-or failure. Cleanup waits for native process closure before removing scratch and
+and are stopped immediately on project/media invalidation, font-library changes,
+or failure. On a client HTTP disconnect, a healthy worker may drain at most one
+already-seeded frame for up to 1 second (1000 ms) so it can stay warm for the
+next request until its 15-second idle expiry; if that 1-second drain deadline
+expires or framing fails, the worker is terminated and its scratch is removed.
+Cleanup waits for native process closure before removing scratch and
 releasing font leases. Abnormal termination/filesystem errors can leave scratch
 for startup cleanup. No preview content or font files are uploaded, added to
-analytics or contributed by this rendering optimization. Browser preview images
-remain memory-only and project/look-scoped.
+analytics or contributed by this rendering optimization. The local server may
+also keep up to 512 validated, compressed preview PNG frames in process memory
+(capped at 64 MiB across projects, project-scoped and cleared on project/media
+invalidation, font-library changes, or server exit) to avoid re-rendering
+recently viewed frames. Browser preview images remain memory-only and
+project/look-scoped.
 
 The performance work described in `docs/PERFORMANCE-VALIDATION.md` may reuse
 copies of already-installed regular/bold font files between local

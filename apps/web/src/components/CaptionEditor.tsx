@@ -13,6 +13,7 @@ import {
   type CSSProperties,
 } from 'react';
 import type { CaptionSegment } from '@kcs/shared';
+import { captionNavigationTimeMs } from '../caption-navigation';
 import { useSurfacePresence } from '../use-surface-presence';
 import { useMenuKeyboard } from '../use-menu-keyboard';
 import { highlightAttention, reconcileCaptionWordTiming } from '@kcs/shared';
@@ -546,7 +547,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
       nextVisible?.id,
       'metadata',
     );
-    if (nextVisible) onSeek(nextVisible.startMs);
+    if (nextVisible) onSeek(captionNavigationTimeMs(nextVisible, durationMs));
     else if (reviewMode && approving) onReviewComplete?.();
   };
   const patchTime = (index: number, kind: 'start' | 'end' | 'move', value: number) => {
@@ -658,7 +659,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
           if (event.target === rowsByKey.current.get(rowKey)) { setFollowPlayback(false); return; }
           if (pointerActionFocus.current === event.target) { pointerActionFocus.current = null; return; }
           onSelect(id, false); return;
-        case 'click': onSelect(id, event.extend, caption.startMs); return;
+        case 'click': onSelect(id, event.extend, captionNavigationTimeMs(caption, durationMs)); return;
         case 'timeFocus': setFollowPlayback(false); return;
         case 'editing': setEditingRow(event.editing ? id : null); onEditingChange?.(event.editing); return;
         case 'timeCommit': {

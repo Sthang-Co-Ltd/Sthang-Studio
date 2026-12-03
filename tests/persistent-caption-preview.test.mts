@@ -154,23 +154,53 @@ test('persistent native frames preserve gaps, overlaps, focus, wrapping and tran
   }
 });
 
-test('running persistent work cancels without fallback, frees admission slots and removes caption scratch', async () => {
+test('a client disconnect drains the outstanding real frame and a same-key retry reuses the worker', async (t) => {
   await disposePersistentCaptionPreviews();
-  const input = parseCaptionPreviewInput({ captions: [{ text: 'កម្ពុជា CapCut', startMs: 0, endMs: 1000 }], timesMs: [200], appearance, resolution: '2160p' });
+  const input = parseCaptionPreviewInput({ captions: [{ text: 'កម្ពុជា CapCut', startMs: 0, endMs: 1000 }],
+    timesMs: [200, 201], focusIndices: [0], appearance, resolution: 'source' });
   const before = persistentPreviewDiagnostics();
   const controller = new AbortController();
-  const timer = setInterval(() => { if (persistentPreviewDiagnostics().starts > before.starts) controller.abort(); }, 1);
+  const scope = { projectId: 'cancel', mediaIdentity: 'v1' };
+  const spawn = childProcess.spawn;
+  const hook = t.mock.method(childProcess, 'spawn', (exe: string, args: string[], options: childProcess.SpawnOptions) => {
+    const child = spawn(exe, args, options);
+    if (args.includes('-reinit_filter')) child.stdout!.once('data', () => controller.abort());
+    return child;
+  });
+  syncBuiltinESMExports();
   try {
-    await assert.rejects(renderCaptionPreview(input, capabilities, controller.signal, { projectId: 'cancel', mediaIdentity: 'v1' }), /cancelled|abort/i);
-  } finally { clearInterval(timer); }
-  assert.equal(persistentPreviewDiagnostics().fallbacks, before.fallbacks);
-  assert.equal(persistentPreviewDiagnostics().workers, 0);
-  const remaining = await fs.readdir(path.join(config.exportDir, '.working'));
-  assert.ok(remaining.every((name) => name.startsWith('preview-fonts-')));
-  const retried = await renderCaptionPreview({ ...input, resolution: 'source' }, capabilities, undefined, { projectId: 'cancel', mediaIdentity: 'v1' });
-  assert.ok(retried.frames[0].bounds);
-  await disposePersistentCaptionPreviews('cancel');
-  assert.equal(persistentPreviewDiagnostics().workers, 0);
+    await assert.rejects(renderCaptionPreview(input, capabilities, controller.signal, scope), /abort/i);
+    const retried = await renderCaptionPreview(input, capabilities, undefined, scope);
+    assert.ok(retried.frames[0].focusBounds);
+    const after = persistentPreviewDiagnostics();
+    assert.equal(after.drains - before.drains, 1);
+    assert.equal(after.starts - before.starts, 1);
+    assert.equal(after.drainKills, before.drainKills);
+    assert.equal(after.fallbacks, before.fallbacks);
+    assert.equal(after.workers, 1);
+  } finally { hook.mock.restore(); syncBuiltinESMExports(); await disposePersistentCaptionPreviews(); }
+});
+
+test('invalidation during a seeded frame closes the process and cleans session scratch before returning', async (t) => {
+  await disposePersistentCaptionPreviews();
+  const input = parseCaptionPreviewInput({ captions: [], timesMs: [200], appearance, resolution: 'source' });
+  const scope = { projectId: 'invalidate', mediaIdentity: 'v1' };
+  const controller = new AbortController();
+  const before = persistentPreviewDiagnostics();
+  const spawn = childProcess.spawn;
+  const hook = t.mock.method(childProcess, 'spawn', (exe: string, args: string[], options: childProcess.SpawnOptions) => {
+    const child = spawn(exe, args, options);
+    if (args.includes('-reinit_filter')) child.stdout!.once('data', () => controller.abort());
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(renderCaptionPreview(input, capabilities, { invalidationSignal: controller.signal }, scope), /cancelled|abort/i);
+    assert.equal(persistentPreviewDiagnostics().workers, 0);
+    assert.equal(persistentPreviewDiagnostics().fallbacks, before.fallbacks);
+    assert.equal(persistentPreviewDiagnostics().drains, before.drains);
+    assert.ok((await fs.readdir(path.join(config.exportDir, '.working'))).every((name) => name.startsWith('preview-fonts-')));
+  } finally { hook.mock.restore(); syncBuiltinESMExports(); await disposePersistentCaptionPreviews(); }
 });
 
 test('persistent workers are bounded across projects and rebuild after source identity changes', async () => {

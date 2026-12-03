@@ -48,12 +48,20 @@ validation and packaging. This implementation adds no such dependency and never
 switches to a different installed libass or browser/WASM layout implementation.
 
 PNGs stream through bounded, chunk-framed stdout; bounding boxes are associated
-with the single outstanding frame. Workers time out, terminate on cancellation,
-and expire after 15 seconds idle. Scratch cleanup waits for process closure and
-outstanding writes. Project/media invalidation and font-library changes dispose
-workers. Unsupported/crashed transport falls back to the established one-shot
-native renderer and cools down repeated transport attempts for 60 seconds.
-Cancellation never invokes fallback. See `PRIVACY.md` for local scratch retention.
+with the single outstanding frame. Each frame has a per-frame render watchdog
+(5 s for `<= 2.5 MP`, 10 s for `> 2.5 MP`). On a client HTTP disconnect, a
+healthy seeded worker stops sending new seeds and drains at most that single
+outstanding frame within a 1-second ceiling before returning to idle so the next
+request can reuse it (without starting the 60-second fallback cooldown if the
+drain ceiling expires); project/media invalidation and font-library changes
+still terminate workers immediately. Overflow/unverifiable layout rejections
+release healthy workers rather than disposing them, and idle workers are only
+evicted on stale media identity or when the two-worker cap is reached. Workers
+expire after 15 seconds idle. Scratch cleanup waits for process closure and
+all outstanding ASS writes (`Promise.allSettled`). Unsupported/crashed transport
+falls back to the established one-shot native renderer and cools down repeated
+transport attempts for 60 seconds. Cancellation never invokes fallback. See
+`PRIVACY.md` for local scratch retention.
 
 ## Local validation
 
@@ -126,6 +134,54 @@ Each geometry used one persistent native process for all twelve requests, with n
 fallback. These are synthetic native-render timings, not browser-frame timings,
 real-project performance claims, or a guarantee of 60 FPS. The separate immediate
 pixel transform supplies feedback while full-resolution native rendering catches up.
+
+## Recorded local benchmark — 2026-12-02 (Phase 1 real-time preview hardening)
+
+Windows, 13th Gen Intel Core i5-13400F, Node v24.19.0, FFmpeg 8.1 essentials
+build (Gyan), ASvadek FastHand regular/bold. Measured on branch
+`fix/realtime-caption-preview` after adding bounded client-disconnect drain,
+narrow preview capability caching, SWR system-font refresh, 4096-entry LRU
+overflow caching with font-evidence reuse, content-keyed client caching, and
+gap-safe singleton playback lookahead.
+
+### `npm run benchmark:caption-preview` (12 distinct size/position samples, cold overflow proof per sample)
+
+| Output canvas | One-shot median | Persistent first request | Persistent warm median (incl. cold overflow proof) | Native processes | Byte-identical |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 640 × 360 | 416.4 ms | 384.4 ms | 257.0 ms | 1 | Yes |
+| 1080 × 1920 | 557.2 ms | 485.2 ms | 397.0 ms | 1 | Yes |
+| 3840 × 2160 | 951.9 ms | 897.1 ms | 823.7 ms | 1 | Yes |
+
+### Cold overflow validation vs. warm persistent render (5 distinct Khmer/Latin cues)
+
+| Output canvas | Cold cue (overflow check + persistent render) | Warm cue (overflow cached + persistent render) | Compressed base64 PNG |
+| --- | ---: | ---: | ---: |
+| 1080 × 1920 | 400.8 – 466.2 ms (median 431.9 ms) | 140.9 – 150.5 ms (median 145.7 ms) | ~53 KB |
+| 3840 × 2160 | 826.7 – 1029.2 ms (median 847.9 ms) | 396.7 – 416.6 ms (median 404.2 ms) | ~90 KB |
+
+### PNG `-compression_level 1` trial (rejected)
+
+Benchmarking `-c:v png -compression_level 1` against FFmpeg's default PNG
+compression on transparent RGBA canvases produced **no speed gain** and a
+**6.6×–8.6× size regression** (`1080×1920`: 119.6 ms / 12.5 KB default vs.
+126.5 ms / 82.2 KB level 1; `3840×2160`: 182.3 ms / 37.6 KB default vs.
+183.1 ms / 325.0 KB level 1). Default PNG compression was retained.
+
+### Phase 2 streaming & color-deduplicated overflow (2026-12-02)
+
+On a real 1080 × 1920 portrait Khmer project with `highlightMode: "word"`
+(122 captions / 384 word states, median cue 640 ms):
+
+- Normalizing pure RGB `\1c` word-highlight overrides inside
+  `buildCaptionOverflowProbe` reduced 5 real captions from **25 probe frames to 5**
+  (367.4 ms vs. 1,112.2 ms), combined with a padded-key per-state overflow fit LRU.
+- Streaming up to 16 frames (`Accept: application/x-ndjson`, advertised via
+  `X-Studio-Preview-Stream: 16`) from one single-load FFmpeg pass in parallel
+  with overflow validation (strictly fail-closed before emitting any frame)
+  rendered **16 opening word states (3.14 s of playback) in 875 ms** (first
+  validated frame at 522 ms; byte-identical PNGs and bounds vs. one-shot).
+- Re-requesting the same 16 frames hit the bounded 64 MiB / 512-frame
+  project-scoped server PNG LRU in **10 ms** with 0 FFmpeg spawns.
 
 ## Public impact and publication boundary
 

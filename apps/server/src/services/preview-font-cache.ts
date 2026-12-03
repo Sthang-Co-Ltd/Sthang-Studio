@@ -3,8 +3,13 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 export interface FontFaceFile { source: string; name: string }
-interface Entry { directory: string; bytes: number; users: number; touched: number; files: Array<{ name: string; size: number }> }
-export interface FontLease { directory: string; release(): void }
+export interface FontEvidence {
+  directory: string;
+  signature: string;
+  files: ReadonlyArray<{ name: string; size: number; mtimeMs: number; sha256: string }>;
+}
+interface Entry { directory: string; bytes: number; users: number; touched: number; evidence: FontEvidence }
+export interface FontLease { directory: string; fontEvidence?: FontEvidence; release(): void }
 
 /** Font-only immutable staging. Never contains ASS, caption text, frames or source media. */
 export class PreviewFontCache {
@@ -36,13 +41,16 @@ export class PreviewFontCache {
       files.push({ name: face.name, data });
     }
     const hash = createHash('sha256');
-    for (const file of files) hash.update(file.name).update('\0').update(String(file.data.length)).update('\0').update(file.data);
-    const key = `${path.resolve(root)}:${hash.digest('hex')}`;
+    files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    for (const file of files) hash.update(file.name).update('\0').update(file.data).update('\0');
+    const signature = hash.digest('hex');
+    const key = JSON.stringify([path.resolve(root), files.map((file) => file.data.length), signature]);
     let entry = this.entries.get(key);
     if (entry) {
-      const intact = await Promise.all(entry.files.map((file) => fs.stat(path.join(entry!.directory, file.name))
-        .then((stat) => stat.isFile() && stat.size === file.size).catch(() => false)));
-      if (intact.every(Boolean)) return this.lease(entry);
+      const names = await fs.readdir(entry.directory).catch(() => []);
+      const intact = await Promise.all(entry.evidence.files.map((file) => fs.lstat(path.join(entry!.directory, file.name))
+        .then((stat) => stat.isFile() && stat.size === file.size && stat.mtimeMs === file.mtimeMs).catch(() => false)));
+      if (names.length === files.length && intact.every(Boolean)) return this.lease(entry);
       // Startup cleanup can remove old scratch paths. Never delete a directory
       // still held by another render; fall back to that render's own work folder.
       if (entry.users) return null;
@@ -59,13 +67,19 @@ export class PreviewFontCache {
     if (this.entries.size >= this.maxEntries || used + bytes > this.maxBytes) return null;
     await fs.mkdir(root, { recursive: true });
     const directory = await fs.mkdtemp(path.join(root, 'preview-fonts-'));
+    const staged = [];
     try {
-      for (const file of files) await fs.writeFile(path.join(directory, file.name), file.data);
+      for (const { name, data } of files) {
+        const target = path.join(directory, name);
+        await fs.writeFile(target, data);
+        const { size, mtimeMs } = await fs.stat(target);
+        staged.push({ name, size, mtimeMs, sha256: createHash('sha256').update(data).digest('hex') });
+      }
     } catch (error) {
       await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
       throw error;
     }
-    entry = { directory, bytes, users: 0, touched: Date.now(), files: files.map((file) => ({ name: file.name, size: file.data.length })) };
+    entry = { directory, bytes, users: 0, touched: Date.now(), evidence: { directory, signature, files: staged } };
     this.entries.set(key, entry);
     return this.lease(entry);
   }
@@ -76,6 +90,7 @@ export class PreviewFontCache {
     let released = false;
     return {
       directory: entry.directory,
+      fontEvidence: entry.evidence,
       release() {
         if (released) return;
         released = true; entry.users -= 1; entry.touched = Date.now();

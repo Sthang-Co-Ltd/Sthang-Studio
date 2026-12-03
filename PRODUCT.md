@@ -181,8 +181,11 @@ cannot leak between overlapping captions. Short fades remain bounded by the
 caption duration. Native word layout/shaping is never rebuilt as separate words
 to create these effects. Review focus stays separate and ignores visual fade.
 Replay is explicit, prepares only a bounded opening and then plays once. Missing
-or retained frames are labeled preparing/updating; only a decoded native frame
-for the current appearance and paint state is presented as exact.
+or retained frames are labeled preparing/updating (allowing up to a 300 ms
+continuous-miss grace before showing the preparing indicator, suspended across
+short genuine gaps of at most 300 ms, while errors remain immediate and stale
+captions are never substituted); only a decoded native frame for the current
+appearance and paint state is presented as exact.
 
 Replay works with static Looks as well as Motion, identifies its selected caption,
 and exposes Cancel preparation / Stop replay. A manual seek releases playback
