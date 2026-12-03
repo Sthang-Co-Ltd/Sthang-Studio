@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { deriveProductReleaseIdentity } from './product-release-identity.mjs';
 
 const root = process.cwd();
@@ -198,6 +198,35 @@ for (const file of currentFiles) {
   scan(file, buffer.toString('utf8'));
 }
 
+async function streamGitStdout(args, onChunk) {
+  await new Promise((resolve, reject) => {
+    const child = spawn('git', args, {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      try {
+        onChunk(chunk);
+      } catch (error) {
+        child.kill();
+        reject(error);
+      }
+    });
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 4096) stderr += chunk;
+    });
+    child.once('error', reject);
+    child.once('close', (code, signal) => {
+      if (code === 0 && !signal) resolve();
+      else reject(new Error(stderr.trim() || `git exited with ${signal || code}`));
+    });
+  });
+}
+
 try {
   const gitOptions = {
     cwd: root,
@@ -213,12 +242,36 @@ try {
       'log', '--all', '--root', '-m', '--no-renames', '--format=',
       '--no-ext-diff', '--no-textconv', '--no-color', '--no-show-signature',
     ];
-    const historicalPaths = execFileSync('git', [...historyArgs, '--name-only', '-z', '--'], gitOptions);
-    for (const file of new Set(historicalPaths.split('\0').filter(Boolean))) {
-      if (forbiddenPublicPath(file)) errors.push(`forbidden public path in Git history: ${JSON.stringify(file)}`);
+    let pathRemainder = '';
+    const seenHistoricalPaths = new Set();
+    await streamGitStdout([...historyArgs, '--name-only', '-z', '--'], (chunk) => {
+      const parts = (pathRemainder + chunk).split('\0');
+      pathRemainder = parts.pop() ?? '';
+      for (const file of parts) {
+        if (!file || seenHistoricalPaths.has(file)) continue;
+        seenHistoricalPaths.add(file);
+        if (forbiddenPublicPath(file)) errors.push(`forbidden public path in Git history: ${JSON.stringify(file)}`);
+      }
+    });
+    if (pathRemainder && !seenHistoricalPaths.has(pathRemainder) && forbiddenPublicPath(pathRemainder)) {
+      errors.push(`forbidden public path in Git history: ${JSON.stringify(pathRemainder)}`);
     }
-    const history = execFileSync('git', [...historyArgs, '--patch', '--'], gitOptions);
-    scan('Git history', history);
+
+    // Stream full patch history with a sliding overlap larger than the longest
+    // multiline private-key envelope (16 KiB body + PEM headers) so growing
+    // local histories never hit execFileSync maxBuffer while preserving exact
+    // cross-chunk detection.
+    const HISTORY_OVERLAP_CHARS = 24 * 1024;
+    const HISTORY_FLUSH_CHARS = 256 * 1024;
+    let historyWindow = '';
+    await streamGitStdout([...historyArgs, '--patch', '--'], (chunk) => {
+      historyWindow += chunk;
+      if (historyWindow.length >= HISTORY_FLUSH_CHARS) {
+        scan('Git history', historyWindow);
+        historyWindow = historyWindow.slice(-HISTORY_OVERLAP_CHARS);
+      }
+    });
+    if (historyWindow) scan('Git history', historyWindow);
   }
 } catch {
   errors.push('unable to scan Git history: Git failed or the history exceeded the scan buffer; no successful scan is claimed');
