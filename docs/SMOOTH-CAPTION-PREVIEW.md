@@ -60,7 +60,10 @@ evicted on stale media identity or when the two-worker cap is reached. Workers
 expire after 15 seconds idle. Scratch cleanup waits for process closure and
 all outstanding ASS writes (`Promise.allSettled`). Unsupported/crashed transport
 falls back to the established one-shot native renderer and cools down repeated
-transport attempts for 60 seconds. Cancellation never invokes fallback. See
+transport attempts for 60 seconds. When an admitted stream is interrupted after
+layout validation, Studio confirms the still-missing visible frame through the
+single-frame JSON path. It keeps previously validated frames and does not skip
+layout checks. Client cancellation never invokes fallback. See
 `PRIVACY.md` for local scratch retention.
 
 ## Local validation

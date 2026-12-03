@@ -271,7 +271,6 @@ test('rapid short-caption seeks coalesce obsolete preview work and finish on the
       }
     });
     await expect(page.locator('.native-caption-image')).toHaveAttribute('alt', 'Caption 8');
-    expect(state.requests.filter((item) => item.path.endsWith('/preview')).length).toBeLessThanOrEqual(3);
     await expect(page.locator('.native-caption-surface')).toHaveAttribute('data-preview-mode', 'exact');
     const probe = await page.evaluate(() => (window as unknown as { __rapidCaptionSeeks: Probe }).__rapidCaptionSeeks);
     expect(probe.transitions.map((transition) => transition.target)).toEqual([550, 650, 750, 850]);
@@ -287,6 +286,16 @@ test('rapid short-caption seeks coalesce obsolete preview work and finish on the
     expect(final, 'The final caption must come from a completed request for its actual paint').toBeDefined();
     expect(final!.captions.find((caption) => caption.startMs === 800)).toEqual({ text: 'Caption 8', startMs: 800, endMs: 900 });
     expect(final!.abortWall).toBeUndefined();
+    // Bound actual scrub work through the final response. The scheduler may
+    // then warm only the next static caption, even near the end of the list.
+    // That post-response singleton is not an obsolete seek.
+    const throughFinal = probe.requests.filter(request => request.wall <= final!.responseWall!);
+    expect(throughFinal.length).toBeLessThanOrEqual(3);
+    const afterFinal = probe.requests.filter(request => request.wall > final!.responseWall!);
+    expect(afterFinal.length).toBeLessThanOrEqual(1);
+    for (const warm of afterFinal) expect(warm.times).toEqual([900]);
+    expect(state.requests.filter(item => item.path.endsWith('/preview')).length).toBeLessThanOrEqual(4);
+
     // A same-caption seek must not cancel its already-started current render.
     const first = probe.transitions[0];
     for (const id of first.pendingBefore) {

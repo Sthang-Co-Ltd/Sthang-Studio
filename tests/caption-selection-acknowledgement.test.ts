@@ -95,6 +95,6 @@ test('App limits selection preservation to guarded caption saves and unfinished-
   assert.equal(preservationCount(recovery), 1, 'only the guarded unfinished-draft publication preserves recovery selection');
   assert.equal(preservationCount(app), 2, 'navigation, History and other project actions keep their default selection behavior');
   assert.equal(reuseCount(app), 1, 'recovery, navigation and History must adopt their canonical draft instead of opting into reuse');
-  assert.match(app, /const current = \{ anchor: selectionAnchor, end: selectionEnd \};\s*const valid = reconcileCaptionSelection\(draft, current, time \* 1000\)/);
+  assert.match(app, /const current = \{ anchor: selectionAnchor, end: selectionEnd \};\s*const valid = reconcileCaptionSelection\(draft, current, playheadMs\)/);
   assert.match(app, /const publishSameMediaMutation[\s\S]*?applyProject\(next\);/);
 });

@@ -480,6 +480,49 @@ function assertNativeCorrespondence(samples: Sample[], paints: CaptionRenderStat
   }
 }
 
+test('an interrupted negotiated preview confirms the visible frame once in JSON and later cues still paint', async ({ page }) => {
+  const state = await installFixture(page);
+  const { project, paints } = configure(state, [cue('first', ['alpha'], 0, 1000), cue('later', ['beta'], 3000, 900)]);
+  const references = await nativeReferences(project, paints);
+  const advertised = { 'X-Studio-Preview-Stream': '16' };
+  const reply = (route: Route) => {
+    const { timesMs } = route.request().postDataJSON() as { timesMs: number[] };
+    return route.fulfill({ headers: advertised, json: { width: 640, height: 360,
+      frames: timesMs.map(atMs => ({ ...references.get(RED + ':' + atMs)!, atMs })) } });
+  };
+  await page.route('**/api/video-export/second/preview', route => route.fulfill({ headers: advertised,
+    json: { width: 640, height: 360, frames: route.request().postDataJSON().timesMs.map((atMs: number) => ({
+      ...references.get(RED + ':0')!, atMs,
+    })) } }));
+  const requests: { streaming: boolean; times: number[] }[] = [];
+  let interrupted = false;
+  await page.route('**/api/video-export/landscape/preview', async route => {
+    const request = route.request();
+    const times = request.postDataJSON().timesMs as number[];
+    const streaming = request.headers().accept.includes('application/x-ndjson');
+    requests.push({ streaming, times });
+    if (streaming && times.includes(0) && !interrupted) {
+      interrupted = true;
+      const events = [{ type: 'meta', width: 640, height: 360 }, { type: 'error',
+        code: 'CAPTION_PREVIEW_STREAM_INTERRUPTED', error: 'Caption preview timed out.' }];
+      return route.fulfill({ headers: advertised, contentType: 'application/x-ndjson',
+        body: events.map(event => JSON.stringify(event)).join('\n') + '\n' });
+    }
+    return reply(route);
+  });
+  await openProject(page, 'second');
+  await expect(page.locator('.native-caption-surface')).toHaveAttribute('data-preview-mode', 'exact');
+  await page.getByRole('button', { name: 'Back to Home', exact: true }).click();
+  await page.getByRole('button', { name: /Audit landscape/ }).click();
+  const surface = page.locator('.native-caption-surface');
+  await expect(surface.locator('img')).toHaveAttribute('src', 'data:image/png;base64,' + references.get(RED + ':0')!.png);
+  expect(interrupted).toBe(true);
+  expect(requests.filter(request => !request.streaming && request.times.includes(0))).toEqual([{ streaming: false, times: [0] }]);
+  await seek(page, 3200);
+  await expect(surface.locator('img')).toHaveAttribute('src', 'data:image/png;base64,' + references.get(RED + ':3000')!.png);
+  await expect(surface).toHaveAttribute('data-preview-mode', 'exact');
+});
+
 test('negotiated streaming presents the opening word before the tail and covers 30 Khmer words across 20 ms gaps', async ({ page }) => {
   const state = await installFixture(page);
   const words = 'ថ្ងៃ យប់ ផ្កា ទឹក ដី ភ្លើង ផ្ទះ ផ្លូវ ភ្នំ ស្រែ ស្រូវ ត្រី បាយ ម្ហូប សៀវភៅ ប៊ិច ដៃ ជើង មុខ ភ្នែក មាត់ សក់ លេខ ពណ៌ ខៀវ ក្រហម ស ខ្មៅ មាស ប្រាក់'.split(' ');

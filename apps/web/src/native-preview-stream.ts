@@ -52,7 +52,8 @@ export async function readNativePreviewStream(
         if (typeof event.error !== 'string' || !event.error.trim()) throw invalid();
         const code = typeof event.code === 'string' ? event.code : '';
         const busy = /preview is busy/i.test(event.error);
-        throw new CaptionPreviewResponseError(event.error, busy ? 429 : response.status, busy, code, undefined, true);
+        const interrupted = code === 'CAPTION_PREVIEW_STREAM_INTERRUPTED';
+        throw new CaptionPreviewResponseError(event.error, busy ? 429 : response.status, busy || interrupted, code, undefined, true);
       }
       case 'meta':
         if (hasMeta || !positiveInteger(event.width) || !positiveInteger(event.height)) throw invalid();

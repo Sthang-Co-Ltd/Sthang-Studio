@@ -73,6 +73,15 @@ test('split UTF-8 server errors preserve their text, code and retryability after
     noop, noop, signal()), { retryable: true, status: 429, serverText: true });
 });
 
+test('a typed interruption after a frame preserves that frame and is retryable despite HTTP 200', async () => {
+  const response = new Response(ndjson(meta, frame(0), { type: 'error', error: 'Caption preview timed out.',
+    code: 'CAPTION_PREVIEW_STREAM_INTERRUPTED' }));
+  const frames: number[] = [];
+  await assert.rejects(readNativePreviewStream(response, noop, (item) => { frames.push(item.atMs); }, signal()),
+    { code: 'CAPTION_PREVIEW_STREAM_INTERRUPTED', status: 200, retryable: true });
+  assert.deepEqual(frames, [0]);
+});
+
 test('abort cancels a stalled reader, rejects the read and releases its lock', async () => {
   let cancellations = 0;
   const controller = new AbortController();

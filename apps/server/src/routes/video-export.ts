@@ -132,7 +132,11 @@ router.post('/:projectId/preview', async (req, res) => {
       : error instanceof Error && 'syscall' in error ? 'Studio could not access the local caption preview files. Run System check.'
       : error instanceof Error ? error.message : 'Caption preview failed.';
     const detail = { error: message, ...(error instanceof CaptionOverflowError || error instanceof CaptionFontUnavailableError ? { code: error.code } : {}) };
-    if (res.headersSent) res.end(JSON.stringify({ type: 'error', ...detail }) + '\n');
+    if (res.headersSent) {
+      // Streaming metadata is published only after layout validation. If
+      // painting is interrupted afterwards, the HTTP status is already 200.
+      res.end(JSON.stringify({ type: 'error', code: 'CAPTION_PREVIEW_STREAM_INTERRUPTED', ...detail }) + '\n');
+    }
     else res.status(tracked.signal.aborted ? 409 : message.includes('preview is busy') ? 429 : 400).json(detail);
   } finally {
     tracked.release();

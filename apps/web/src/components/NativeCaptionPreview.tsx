@@ -467,7 +467,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     const demand = catchupDemand.current;
     catchupDemand.current = null;
     const catchupTimeMs = playback ? normalizeMediaTimeMs(playback.currentTime) : liveTimeMs;
-    const catchup = streamMaxFrames < 2 && demand && demand.epoch === playbackEpoch.current && demand.rate === playback?.playbackRate
+    const catchup = !current.confirmCurrentKey && streamMaxFrames < 2 && demand && demand.epoch === playbackEpoch.current && demand.rate === playback?.playbackRate
       ? planNativePreviewCatchup(states, captionPreviewStateIndex(states, catchupTimeMs), cachedKeys,
         catchupTimeMs, demand.durationMs, demand.rate, keyOf) : null;
     const ordinary = planNativePreviewBatch(states, index, cachedKeys, temporalPaint, paused, keyOf, streamMaxFrames, highResolution);
@@ -606,8 +606,11 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
               }
               // A JSON preflight rejection applies to the entire batch. Check
               // the visible caption alone before attributing a future cue's
-              // overflow or batch-size rejection to the playhead.
-              if (error.status === 400 && missing.length > 1 && pendingKeys.size === missing.length) {
+              // overflow or batch-size rejection to the playhead. If native
+              // painting is interrupted after headers, confirm the missing
+              // visible paint with the independent single-frame JSON path.
+              if (error.code === 'CAPTION_PREVIEW_STREAM_INTERRUPTED'
+                || (error.status === 400 && missing.length > 1 && pendingKeys.size === missing.length)) {
                 current.confirmCurrentKey = failedKey;
                 return;
               }
@@ -622,7 +625,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
               return;
             }
             current.error = error;
-            current.blockedCueKey = error.retryable || error.code === 'CAPTION_OVERFLOW'
+            current.blockedCueKey = current.confirmCurrentKey === failedKey || error.retryable || error.code === 'CAPTION_OVERFLOW'
               || error.messageMetadata?.key === 'media.caption.frameLimit' ? failedKey : null;
             if (error.retryable) {
               current.retryAfter = performance.now() + 500;
