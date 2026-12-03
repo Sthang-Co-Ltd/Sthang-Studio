@@ -3,7 +3,7 @@ import { createCaptionData, serializeCaptionFile, type CaptionFileFormat } from 
 import { isVideoProject, normalizeCaptionAppearance } from './caption-settings.js';
 import { compileHighlightPlan, hasWordTimingEvidence, hydrateCaptionWordTimings, resolveCaptionWordTiming } from './word-timing.js';
 
-export type ExportEvidenceFormat = CaptionFileFormat | 'video';
+export type ExportEvidenceFormat = CaptionFileFormat | 'video' | 'caption-layer';
 export interface ExportEvidence {
   version: 1;
   format: ExportEvidenceFormat;

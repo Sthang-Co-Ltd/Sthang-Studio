@@ -85,7 +85,7 @@ import { captureProjectCollectionBasis, reconcileProjectCollection } from './pro
 import { HomeToolsDisclosure } from './components/HomeToolsDisclosure';
 import { WorkspaceToolsMenu } from './components/WorkspaceToolsMenu';
 import { UpdatePanel } from './components/UpdatePanel';
-import { isVideoProject, normalizeCaptionAppearance, summarizeProject, hydrateCaptionWordTimings, reconcileCaptionWordTiming, createCaptionData, exportContentBasis } from '@kcs/shared';
+import { isVideoProject, isExportJobType, normalizeCaptionAppearance, summarizeProject, hydrateCaptionWordTimings, reconcileCaptionWordTiming, createCaptionData, exportContentBasis } from '@kcs/shared';
 import { NativeCaptionPreview, type NativeCaptionPreviewHandle } from './components/NativeCaptionPreview';
 import { captionNavigationTimeMs, normalizeMediaTimeMs } from './caption-navigation';
 import { useStudioConfirm } from './components/ConfirmationDialog';
@@ -1588,11 +1588,13 @@ export default function App() {
   const pendingCorrections = profile?.correctionEvents.filter((event) => event.status === 'pending').length || 0;
   const activeJobs = jobs.filter((job) => ['queued', 'running'].includes(job.status));
   const currentProjectAnyActiveJob = project ? activeJobs.find((job) => job.projectId === project.id) : undefined;
-  const currentProjectActiveJob = project ? activeJobs.find((job) => job.projectId === project.id && job.type !== 'export-video') : undefined;
-  const activeExportJob = project ? activeJobs.find((job) => job.projectId === project.id && job.type === 'export-video') : undefined;
+  const currentProjectActiveJob = project ? activeJobs.find((job) => job.projectId === project.id && !isExportJobType(job.type)) : undefined;
+  const activeExportJob = project ? activeJobs.find((job) => job.projectId === project.id && isExportJobType(job.type)) : undefined;
+  const completedCaptionLayer = project ? jobs.find((job) => job.projectId === project.id
+    && job.type === 'export-caption-layer' && job.status === 'completed' && job.resultCaptionLayer) : undefined;
   const currentProjectToastJob = currentProjectActiveJob || activeExportJob;
   const refinementJob = project ? activeJobs.find((job) => job.projectId === project.id && job.type === 'refine-proposal') : undefined;
-  const latestCaptionJob = project ? jobs.find((job) => job.projectId === project.id && job.type !== 'export-video') : undefined;
+  const latestCaptionJob = project ? jobs.find((job) => job.projectId === project.id && !isExportJobType(job.type)) : undefined;
   const generationOptions = project ? <GenerationOptions key={mediaKey} value={project.generationModel}
     disabled={!!busy || !!currentProjectActiveJob || !!mediaMutationStatus || generationPreparing} saving={generationModelSaving}
     expandAfterError={latestCaptionJob?.status === 'failed' && /google|gemini|model|safety/i.test(latestCaptionJob.error || '')}
@@ -2312,7 +2314,8 @@ export default function App() {
           isCurrent: () => pendingJobResult.current === pending && operationRevision.current === navigationRevision,
         }) || !projectScope.current.isCurrent(ticket)
           || pendingJobResult.current !== pending || operationRevision.current !== navigationRevision) return;
-      } else setNotice(compatibilityTranscriptionNotice(target, interfaceLanguage) || (job.resultExport ? t('notices.activity.exportProjectOpened') : t('notices.activity.captionJobOpened')));
+      } else setNotice(isExportJobType(job.type) ? t('notices.activity.exportProjectOpened')
+        : compatibilityTranscriptionNotice(target, interfaceLanguage) || t('notices.activity.captionJobOpened'));
       if ((job.proposalId || target.id !== project?.id) && (document.activeElement === trigger || document.activeElement === document.body)) {
         activityResultFocus.current = { ticket, comparison: Boolean(job.proposalId) };
       }
@@ -2396,6 +2399,8 @@ export default function App() {
             }).catch(reportResultReadFailure);
           } else if (job.resultExport) {
             setNotice(t('notices.activity.videoReady', { filename: job.resultExport.filename }));
+          } else if (job.resultCaptionLayer) {
+            setNotice(t('activity.captionLayerReady'));
           }
         }
       } else if (job.status === 'failed') {
@@ -3849,8 +3854,8 @@ export default function App() {
       reason instanceof CaptionHandoffError && !metadata);
   }
 
-  const prepareCaptionHandoff = async (target: CaptionProject, ticket: ProjectTicket, editRevision: number, signal: AbortSignal, needsAppearance = false) => {
-    const active = () => !signal.aborted && projectScope.current.isCurrent(ticket) && currentWorkspaceTool.current === 'export';
+  const prepareCaptionHandoff = async (target: CaptionProject, ticket: ProjectTicket, editRevision: number, signal?: AbortSignal, needsAppearance = false, reviewedAppearance = previewAppearance) => {
+    const active = () => !signal?.aborted && projectScope.current.isCurrent(ticket) && currentWorkspaceTool.current === 'export';
     const hadEdits = dirtyRef.current;
     const saved = await saveDraft(true, 'manual-save', true);
     await saveQueue.current;
@@ -3865,7 +3870,7 @@ export default function App() {
     if (dirtyRef.current || draftEditRevision.current !== editRevision || JSON.stringify(draftRef.current) !== captionSnapshot) {
       throw new Error(t('notices.transfer.changedDuringPreparation'));
     }
-    const expected = createCaptionData({ captions: draftRef.current, appearance: needsAppearance ? previewAppearance : undefined });
+    const expected = createCaptionData({ captions: draftRef.current, appearance: needsAppearance ? reviewedAppearance : undefined });
     if (needsAppearance && JSON.stringify(normalizeCaptionAppearance(summary.snapshot.appearance)) !== JSON.stringify(normalizeCaptionAppearance(expected.appearance))) {
       throw new Error(t('notices.transfer.savedAppearanceChanged'));
     }
@@ -4001,6 +4006,31 @@ export default function App() {
       false,
       false,
     );
+  };
+
+  const startCaptionLayerExport = async (appearance: CaptionAppearance, exportStillCurrent: () => boolean) => {
+    if (!project || !isVideoProject(project) || activeExportJob || !exportStillCurrent()) return;
+    const target = project;
+    const intent = captureOperationIntent();
+    const ticket = projectScope.current.capture();
+    const editRevision = draftEditRevision.current;
+    const current = () => currentWorkspaceTool.current === 'export' && exportStillCurrent()
+      && isCurrentOperation(intent) && draftEditRevision.current === editRevision;
+    try {
+      if (flushAppearanceSave.current && !await flushAppearanceSave.current()) throw new Error(t('notices.transfer.appearanceSaveFailed'));
+      if (!current()) return;
+      const prepared = await prepareCaptionHandoff(target, ticket, editRevision, undefined, true, appearance);
+      if (!prepared || !current() || dirtyRef.current) return;
+      if (jobItems.current.some((job) => job.projectId === target.id && isExportJobType(job.type)
+        && (job.status === 'queued' || job.status === 'running'))) {
+        setNotice(t('export.workspace.alreadyRunning'));
+        return;
+      }
+      await startJob(intent, () => api.startCaptionLayerJob(target.id, prepared.basis.expectedMedia, prepared.basis.expectedRevision),
+        t('activity.captionLayerQueued'), false, false);
+    } catch (reason) {
+      if (current()) reportCaptionHandoffError(reason, 'export.handoff.layerStartError');
+    }
   };
 
   const handleCorrectionAction = async (event: CorrectionEvent, action: 'remember-global' | 'add-project' | 'ignore') => {
@@ -5009,6 +5039,12 @@ export default function App() {
             fontRevision={captionFontRevision}
             busy={Boolean(busy) || captionHandoffWorking}
             activeExportJob={activeExportJob}
+            completedCaptionLayer={completedCaptionLayer}
+            layerCancelPending={Boolean(activeExportJob && pendingJobActions[activeExportJob.id])}
+            onCancelCaptionLayer={async (id) => {
+              if (await actOnJob(id, 'cancel') === false) setError(t('activity.stopUnconfirmed'));
+            }}
+            onStartCaptionLayer={startCaptionLayerExport}
             onExportCaptions={exportCaptionFile}
             onImportCaptionData={previewCaptionImport}
             importBlockedReason={currentProjectActiveJob ? t('notices.transfer.waitBeforeImport') : ''}

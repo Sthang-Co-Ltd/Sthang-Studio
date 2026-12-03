@@ -12,6 +12,7 @@ import jobs from './routes/jobs.js';
 import updates from './routes/updates.js';
 import contribution from './routes/contribution.js';
 import videoExport from './routes/video-export.js';
+import captionLayer from './routes/caption-layer.js';
 import captionHandoff from './routes/caption-handoff.js';
 import mediaPreviewRouter from './routes/media-preview.js';
 import { ACTIVATION_HEADER, WEB_IDENTITY_PATH } from '../../../scripts/web-runtime-identity.mjs';
@@ -110,6 +111,7 @@ app.use('/api/jobs', jobs);
 app.use('/api/updates', updates);
 app.use('/api/contribution', contribution);
 app.use('/api/video-export', videoExport);
+app.use('/api/caption-layer', captionLayer);
 app.use('/api/caption-handoff', captionHandoff);
 app.use('/api/media-preview', mediaPreviewRouter);
 // Per-launch identity binds activation probes to this process. The frontend

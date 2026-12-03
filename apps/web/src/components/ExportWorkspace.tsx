@@ -20,6 +20,7 @@ import { api } from '../api';
 import { ExportHistory, useExportHistory } from './ExportHistory';
 import type { AppearanceReconciliation } from '../caption-appearance-reconciliation';
 import { CaptionHandoffPanel } from './CaptionHandoffPanel';
+import { CaptionLayerCard } from './CaptionLayerCard';
 import { CaptionRestoreReview, type CaptionRestoreReviewState } from './CaptionRestoreReview';
 import type { CaptionFileFormat } from '../caption-handoff-client';
 import type { ReviewIssue } from '../review';
@@ -38,6 +39,10 @@ interface Props {
   appearanceReconciliation: AppearanceReconciliation;
   busy: boolean;
   activeExportJob?: ProcessingJob;
+  completedCaptionLayer?: ProcessingJob;
+  layerCancelPending: boolean;
+  onCancelCaptionLayer(id: string): void;
+  onStartCaptionLayer(appearance: CaptionAppearance, isCurrent: () => boolean): Promise<void>;
   onViewExportJob(id: string): void;
   onExportCaptions(format: CaptionFileFormat): Promise<boolean>;
   onImportCaptionData(file: File): Promise<void>;
@@ -102,7 +107,8 @@ function elapsedLabel(job: ProcessingJob, t: Translate) {
   return t('export.workspace.elapsedSeconds', { seconds });
 }
 
-export function ExportWorkspace({ project, appearanceReconciliation, busy, activeExportJob, onViewExportJob, onExportCaptions, onImportCaptionData, captionImportPreview, importBlockedReason,
+export function ExportWorkspace({ project, appearanceReconciliation, busy, activeExportJob, completedCaptionLayer, layerCancelPending, onCancelCaptionLayer, onStartCaptionLayer,
+  onViewExportJob, onExportCaptions, onImportCaptionData, captionImportPreview, importBlockedReason,
   onApplyCaptionImport, onCancelCaptionImport, onEditAppearance, onEditWordTiming, onStartVideoExport, onPreviewResolution,
   onConfirm, session, onSessionChange, sessionStorageError = '', onRepair, reviewIssues, unsaved, saveBlocked, fontRevision, profileImportRevision = 0 }: Props) {
   const { t, tn, tr } = useI18n();
@@ -202,7 +208,8 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
   const appearance = lastAppearance.current;
   const appearanceError = appearanceState.status === 'error' ? appearanceState.error : null;
   const appearanceSaveBlocked = appearanceError !== null;
-  const [startingExport, setStartingExport] = useState(false);
+  const [startingOutput, setStartingOutput] = useState<'video' | 'caption-layer' | null>(null);
+  const startingExport = startingOutput !== null;
   const loadingAppearance = appearanceState.status === 'pending';
   // Diagnostics belong to this in-memory export visit, including repair trips.
   // The session storage writer deliberately picks output preferences only.
@@ -335,7 +342,8 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
   [project.id, project.media.filename, project.media.size, project.captions, appearance, layoutResolution, fontRevision, capabilityRevision]);
   const currentLayoutKey = useRef(layoutKey);
   currentLayoutKey.current = layoutKey;
-  const startContext = useMemo(() => JSON.stringify([layoutKey, outputMode, settings]), [layoutKey, outputMode, settings]);
+  const startContext = useMemo(() => JSON.stringify([layoutKey, outputMode, outputMode === 'video' ? settings : showingCaptionImport]),
+    [layoutKey, outputMode, settings, showingCaptionImport]);
   const currentStartContext = useRef(startContext);
   currentStartContext.current = startContext;
   useEffect(() => {
@@ -383,9 +391,20 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
   }, [checksAppearance, layoutCheck, layoutKey, project.captions, appearanceFontUnavailable, appearance, captionIssues, t]);
   const nativeLayoutBlocked = checksAppearance && currentLayout?.result?.status === 'blocked';
   const waitingForVideoSettings = loadingProfile && !session.settingsHydrated;
+  const hasCaptionText = project.captions.some((caption) => caption.text.trim());
   const exportBlocked = Boolean(!videoProject || !capabilities?.supported || !codecAvailable || loadingCapabilities || loadingAppearance
     || waitingForVideoSettings || appearanceSaveBlocked || appearanceFontUnavailable || nativeLayoutBlocked || saveBlocked
-    || activeExportJob || busy || startingExport || checkingLayoutKey || !project.captions.some((caption) => caption.text.trim()));
+    || activeExportJob || busy || startingExport || checkingLayoutKey || !hasCaptionText);
+  const layerBlockedReason = activeExportJob ? t('export.workspace.alreadyRunning')
+    : !hasCaptionText ? t('export.handoff.layerNoCaptions')
+    : saveBlocked ? t('export.checks.savedConflict')
+    : appearanceError === 'save' ? t('export.workspace.appearanceSaveError')
+    : appearanceError ? t('export.handoff.layerAppearanceUnavailable')
+    : loadingCapabilities || loadingAppearance ? t('export.handoff.layerChecking')
+    : !capabilities?.subtitlesFilter ? t('export.handoff.layerSupportUnavailable')
+    : appearanceFontUnavailable ? t('export.workspace.fontRemedy')
+    : currentLayout?.result?.status === 'blocked' ? t('export.workspace.layoutRemedy')
+    : busy || startingExport ? t('export.handoff.layerBusy') : '';
 
   const checkLayout = async () => {
     if (layoutRequest.current || !videoProject || loadingAppearance || startingExport || !capabilities?.subtitlesFilter || appearanceSaveBlocked || appearanceFontUnavailable
@@ -434,7 +453,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
     const requestedSettings = normalizeVideoExportSettings(settings);
     const submittedImportRevision = importRevision.current;
     onSessionChange((current) => current.settingsHydrated ? current : { ...current, settingsHydrated: true });
-    setStartingExport(true);
+    setStartingOutput('video');
     setActionError('');
     try {
       const latestAppearance = await appearanceReconciliation.refresh();
@@ -457,7 +476,20 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
       }
     } catch (error) {
       if (active()) setActionError(error instanceof Error ? error.message : t('export.workspace.startError'));
-    } finally { if (startRequest.current === request) setStartingExport(false); }
+    } finally { if (startRequest.current === request) setStartingOutput(null); }
+  };
+
+  const startCaptionLayer = async () => {
+    if (layerBlockedReason || !videoProject || appearanceState.status !== 'ready') return;
+    const request = ++startRequest.current;
+    const context = startContext;
+    const active = () => startRequest.current === request && currentStartContext.current === context;
+    setStartingOutput('caption-layer');
+    try {
+      // Admission compares this visible style with the saved handoff summary
+      // after the caption save settles, even if that save refreshes appearance.
+      await onStartCaptionLayer(appearanceState.appearance, active);
+    } finally { if (startRequest.current === request) setStartingOutput(null); }
   };
 
   const setCodec = (codec: VideoCodec) => setSettings((current) => ({ ...current, codec, encoder: 'auto' }));
@@ -633,13 +665,17 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
           saveBlocked={saveBlocked} invalidCaptions={invalidCaptionFiles}
           selectedFormatBlocked={captionIssues.some((issue) => issue.severity === 'blocker')}
           styledLayoutBlocked={Boolean(loadingAppearance || appearanceFontUnavailable || nativeLayoutBlocked || appearanceSaveBlocked)}
+          captionLayer={videoProject ? <CaptionLayerCard project={project} appearance={appearanceState}
+            activeJob={activeExportJob?.type === 'export-caption-layer' ? activeExportJob : undefined}
+            completedJob={completedCaptionLayer} blockedReason={layerBlockedReason} preparing={startingOutput === 'caption-layer'}
+            cancelling={layerCancelPending} onCreate={() => void startCaptionLayer()} onCancel={onCancelCaptionLayer}/> : undefined}
           onEditWordTiming={onEditWordTiming} onRenderedVideo={videoProject ? () => {
             videoOutput.current?.focus();
             setOutputMode('video');
           } : undefined}/>)}
 
     {outputMode === 'video' && <>
-      {activeExportJob && <div className="export-active" role="status"><LoaderCircle className="spin" size={15}/><div><strong data-server-text>{activeExportJob.message}</strong><span>{activeElapsed ? t('export.workspace.progressWithElapsed', { progress: activeExportJob.progress, elapsed: activeElapsed }) : `${activeExportJob.progress}%`}</span><small>{t('export.workspace.backgroundRender')}</small><div className="export-active-progress" aria-label={t('export.workspace.progressComplete', { progress: activeExportJob.progress })}><i style={{ width: `${activeExportJob.progress}%` }}/></div></div></div>}
+      {activeExportJob && <div className="export-active" role="status"><LoaderCircle className="spin" size={15}/><div><strong data-server-text={activeExportJob.type === 'export-caption-layer' ? undefined : true}>{activeExportJob.type === 'export-caption-layer' ? t('activity.captionLayer') : activeExportJob.message}</strong><span>{activeElapsed ? t('export.workspace.progressWithElapsed', { progress: activeExportJob.progress, elapsed: activeElapsed }) : `${activeExportJob.progress}%`}</span><small>{t('export.workspace.backgroundRender')}</small><div className="export-active-progress" aria-label={t('export.workspace.progressComplete', { progress: activeExportJob.progress })}><i style={{ width: `${activeExportJob.progress}%` }}/></div></div></div>}
       {loadingCapabilities && <div className="export-status" role="status"><LoaderCircle className="spin" size={16}/>{t('export.workspace.checkingSupport')}</div>}
       {capabilityError && <div className="export-block" role="alert"><TriangleAlert size={17}/><div><strong>{t('export.workspace.checkFailed')}</strong><span>{capabilityError}</span></div></div>}
       {actionError && <div className="export-block" role="alert"><TriangleAlert size={17}/><div><strong>{t('export.workspace.attention')}</strong><span>{actionError}</span></div></div>}
@@ -774,7 +810,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
             <span><Film size={14}/>{tr('export.workspace.videoSummary', { resolution: resolution ? `${resolution.width}×${resolution.height}` : t('export.workspace.source'), settings: videoSummary }, {})}</span>
             <span><HardDrive size={14}/>{tr('export.workspace.diskSummary', { estimate: bytes(estimatedBytes, t), free: bytes(capabilities.availableDiskBytes, t) }, {})}</span>
           </div>}
-          <button className="primary" disabled={exportBlocked} onClick={() => void startExport()}>{startingExport ? <LoaderCircle className="spin" size={16}/> : <Film size={16}/>} {activeExportJob ? t('export.workspace.alreadyRunning') : startingExport ? t('export.workspace.starting') : t('export.workspace.render')}</button>
+          <button className="primary" disabled={exportBlocked} onClick={() => void startExport()}>{startingOutput === 'video' ? <LoaderCircle className="spin" size={16}/> : <Film size={16}/>} {activeExportJob || startingOutput === 'caption-layer' ? t('export.workspace.alreadyRunning') : startingOutput === 'video' ? t('export.workspace.starting') : t('export.workspace.render')}</button>
         </div>
       </>}
     </>}

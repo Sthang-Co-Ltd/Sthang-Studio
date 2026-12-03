@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { normalizeCaptionAppearance, type CaptionAppearance, type CaptionSegment } from '@kcs/shared';
 import { config } from '../config.js';
 import type { FontEvidence } from './preview-font-cache.js';
-import { VerifiedCaptionLayouts } from './verified-caption-layouts.js';
+import { VerifiedCaptionLayouts, type CaptionBounds } from './verified-caption-layouts.js';
 import { buildAssCaptionFilter, buildAssDocument } from './caption-renderer.js';
 import { CaptionOverflowBatchBudgetError, MAX_CAPTION_OVERFLOW_BATCH_CHARACTERS, MAX_CAPTION_OVERFLOW_TOTAL_CHARACTERS,
   planCaptionOverflowBatches } from './caption-overflow-batches.js';
@@ -30,8 +30,111 @@ export function invalidateCaptionOverflowCache(cacheScope?: string) {
   verifiedStates.invalidate(cacheScope);
 }
 const MAX_STATES = 8192;
+const MAX_RAW_RISE_STATES = MAX_STATES * 16;
 const MAX_FRAME_PIXELS = 32_000_000;
+const DISQUALIFYING_RISE_OVERRIDE = /\\(?:pos|move|org|clip|iclip)\s*\(|\\an|\\a(?![a-zA-Z])/i;
 const unverifiable = () => new CaptionOverflowError('Caption bounds could not be safely checked. Reduce Size or the number of overlapping captions, then try again.', [], 'unverifiable');
+
+interface RiseDerivation {
+  repIndex: number;
+  deltaY: number;
+}
+
+interface PaddedStyle {
+  alignment: number;
+  paddedMarginV: number;
+  primaryColour?: string;
+}
+
+function parsePaddedStyles(paddedHeader: string) {
+  const styles = new Map<string, PaddedStyle>();
+  for (const line of paddedHeader.split('\n')) {
+    if (!line.startsWith('Style: ')) continue;
+    const parts = line.slice(7).split(',');
+    const name = parts[0];
+    const alignment = Number(parts[18]);
+    const paddedMarginV = Number(parts[21]);
+    if (name && Number.isFinite(alignment) && Number.isFinite(paddedMarginV)) {
+      const primaryColour = /^&H[0-9A-F]{2}([0-9A-F]{6})$/i.exec(parts[3])?.[1].toUpperCase();
+      styles.set(name, { alignment, paddedMarginV, primaryColour });
+    }
+  }
+  return styles;
+}
+
+function hasDisqualifyingRiseTag(text: string) {
+  for (const block of text.matchAll(/\{[^}]*\}/g)) {
+    if (DISQUALIFYING_RISE_OVERRIDE.test(block[0])) return true;
+  }
+  return false;
+}
+
+function hasIntraWordFillOverride(text: string) {
+  let previousIsNonWhitespace = false;
+  let fillOverride = false;
+  for (const [token] of text.matchAll(/\\[Nnh{}]|\{[^}]*\}|[^\s\\{}]+|\s+|[\\{}]/gu)) {
+    if (token.startsWith('{') && token.endsWith('}')) {
+      fillOverride ||= /\\1c(?![a-z])/i.test(token);
+      continue;
+    }
+    const nonWhitespace = !/^(?:\s|\\[Nnh]$)/u.test(token);
+    if (fillOverride && previousIsNonWhitespace && nonWhitespace) return true;
+    previousIsNonWhitespace = nonWhitespace;
+    fillOverride = false;
+  }
+  return false;
+}
+
+function normalizeFillColorsForKey(text: string, primaryColour: string | undefined) {
+  if (!/\\1c&H[0-9A-F]{6}&/i.test(text)) return text;
+  const fillColor = /\\1c&H([0-9A-F]{6})&/gi;
+  if (!hasIntraWordFillOverride(text)) return text.replace(fillColor, '\\1c&H??????&');
+  if (primaryColour === undefined) return text;
+  // Equal fill colors can share a shaped run. Preserve equality with both the
+  // style and other overrides where a color boundary can split adjacent glyphs.
+  const classes = new Map([[primaryColour, 0]]);
+  return text.replace(fillColor, (_, bbggrr: string) => {
+    const color = bbggrr.toUpperCase();
+    let id = classes.get(color);
+    if (id === undefined) {
+      id = classes.size;
+      classes.set(color, id);
+    }
+    return '\\1c&HC' + id + '&';
+  });
+}
+
+function analyzeRiseState(
+  state: string,
+  styles: ReadonlyMap<string, PaddedStyle>,
+): { familyKey: string; effectiveMarginV: number } | undefined {
+  const lines = state.split('\n');
+  const seenLayers = new Set<string>();
+  const normalizedLines: string[] = [];
+  let effectiveMarginV: number | undefined;
+  for (const line of lines) {
+    const parts = line.split(',');
+    if (parts.length < 10) return undefined;
+    const layer = parts[0];
+    if (seenLayers.has(layer)) return undefined;
+    seenLayers.add(layer);
+    const style = styles.get(parts[3]);
+    if (!style || ![1, 2, 3].includes(style.alignment)) return undefined;
+    const text = parts.slice(9).join(',');
+    if (hasDisqualifyingRiseTag(text)) return undefined;
+    const rawMv = Number(parts[7]);
+    if (!Number.isFinite(rawMv) || rawMv < 0 || !Number.isInteger(rawMv)) return undefined;
+    const mv = rawMv > 0 ? rawMv : style.paddedMarginV;
+    if (!Number.isInteger(mv) || mv <= 0) return undefined;
+    if (effectiveMarginV === undefined) effectiveMarginV = mv;
+    else if (effectiveMarginV !== mv) return undefined;
+    const normalized = [...parts.slice(0, 7), 'MV', parts[8], normalizeFillColorsForKey(text, style.primaryColour)].join(',')
+      .replace(/\\([134]a)&H([0-9A-F]{2})&/g, '\\$1&H??&');
+    normalizedLines.push(normalized);
+  }
+  if (effectiveMarginV === undefined) return undefined;
+  return { familyKey: normalizedLines.join('\n'), effectiveMarginV };
+}
 
 function timestamp(seconds: number) {
   return `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}.00`;
@@ -82,22 +185,33 @@ export function buildCaptionOverflowProbe(document: string, width: number, heigh
   // text and inline paint boundaries match and EVERY corresponding opacity is at
   // least as high. Keep the observed Pareto frontier, never invent a combination
   // of independent cue/layer opacity maxima that did not actually occur.
-  const geometry = new Map<string, Array<{ state: string; alphas: number[]; groups: number[][] }>>();
+  const paddedHeader = header.join('\n');
+  const styles = parsePaddedStyles(paddedHeader);
+  const geometry = new Map<string, Array<{ state: string; alphas: number[]; groups: number[][]; groupKey: string }>>();
   for (const [state, sources] of paintedStates) {
     const alphas: number[] = [];
-    const paintKey = state.replace(/\\([134]a)&H([0-9A-F]{2})&/g, (_, tag: string, alpha: string) => {
+    const normalized = state.split('\n').map((line) => {
+      if (!/\\1c&H[0-9A-F]{6}&/i.test(line)) return line;
+      const parts = line.split(',');
+      const text = parts.splice(9).join(',');
+      return [...parts, normalizeFillColorsForKey(text, styles.get(parts[3])?.primaryColour)].join(',');
+    }).join('\n');
+    const paintKey = normalized.replace(/\\([134]a)&H([0-9A-F]{2})&/g, (_, tag: string, alpha: string) => {
       alphas.push(parseInt(alpha, 16));
       return `\\${tag}&H??&`;
-    }).replace(/\\1c&H[0-9A-F]{6}&/gi, '\\1c&H??????&'); // The subtraction matte removes fill RGB.
+    });
     // In diagnostic mode, dominance only covers the same source groups. A more
     // opaque DIFFERENT caption can prove fit, but cannot prove that a dimmer one
     // also overflows. Exact duplicate paint retains every actual occurrence.
-    const key = paintKey + (stateCaptionIndices ? `\0${[...sources.keys()].sort().join(';')}` : '');
+    const groupKey = stateCaptionIndices ? [...sources.keys()].sort().join(';') : '';
+    const key = paintKey + (stateCaptionIndices ? `\0${groupKey}` : '');
     const candidates = geometry.get(key) || [];
-    candidates.push({ state, alphas, groups: [...sources.values()] });
+    candidates.push({ state, alphas, groups: [...sources.values()], groupKey });
     geometry.set(key, candidates);
   }
   const states: string[] = [];
+  const stateAlphas: number[][] = [];
+  const stateGroupKeys: string[] = [];
   const captionGroups: number[][][] = [];
   for (const candidates of geometry.values()) {
     candidates.sort((a, b) => a.alphas.reduce((sum, value) => sum + value, 0) - b.alphas.reduce((sum, value) => sum + value, 0));
@@ -106,13 +220,47 @@ export function buildCaptionOverflowProbe(document: string, width: number, heigh
       if (!frontier.some((other) => other.alphas.every((value, index) => value <= candidate.alphas[index]))) {
         frontier.push(candidate);
         states.push(candidate.state);
+        stateAlphas.push(candidate.alphas);
+        stateGroupKeys.push(candidate.groupKey);
         captionGroups.push(candidate.groups);
       }
     }
   }
-  if (states.length > MAX_STATES) throw unverifiable();
-  const paddedHeader = header.join('\n');
-  return { paddedHeader, states, count: states.length, captionGroups,
+  if (states.length > MAX_RAW_RISE_STATES) throw unverifiable();
+  const riseFamilies = new Map<string, Array<{ index: number; effectiveMarginV: number; alphas: number[] }>>();
+  for (let index = 0; index < states.length; index += 1) {
+    const analyzed = analyzeRiseState(states[index], styles);
+    if (!analyzed) continue;
+    const key = analyzed.familyKey + (stateCaptionIndices ? `\0${stateGroupKeys[index]}` : '');
+    const members = riseFamilies.get(key) || [];
+    members.push({ index, effectiveMarginV: analyzed.effectiveMarginV, alphas: stateAlphas[index] });
+    riseFamilies.set(key, members);
+  }
+  const derivedFrom = new Map<number, RiseDerivation>();
+  for (const members of riseFamilies.values()) {
+    if (members.length < 2) continue;
+    let rep = members[0];
+    let repAlphaSum = rep.alphas.reduce((sum, value) => sum + value, 0);
+    for (let i = 1; i < members.length; i += 1) {
+      const candidate = members[i];
+      const alphaSum = candidate.alphas.reduce((sum, value) => sum + value, 0);
+      if (candidate.effectiveMarginV > rep.effectiveMarginV
+        || (candidate.effectiveMarginV === rep.effectiveMarginV && alphaSum < repAlphaSum)) {
+        rep = candidate;
+        repAlphaSum = alphaSum;
+      }
+    }
+    const dominatesAll = members.every((member) => member.alphas.length === rep.alphas.length
+      && rep.alphas.every((value, idx) => value <= member.alphas[idx]));
+    if (!dominatesAll) continue;
+    for (const member of members) {
+      if (member.index === rep.index) continue;
+      derivedFrom.set(member.index, { repIndex: rep.index, deltaY: rep.effectiveMarginV - member.effectiveMarginV });
+    }
+  }
+  const nativeCount = states.length - derivedFrom.size;
+  if (nativeCount > MAX_STATES) throw unverifiable();
+  return { paddedHeader, states, count: states.length, nativeCount, derivedFrom, captionGroups,
     get document() { return probeDocument(paddedHeader, states); } };
 }
 
@@ -316,13 +464,80 @@ export function parseCaptionOverflowBounds(output: string, count: number): numbe
   });
 }
 
-async function measure(file: string, fontDirectory: string, width: number, height: number, count: number, signal?: AbortSignal, shouldCancel?: () => boolean) {
+/** Keep ASS color equality (and therefore native runs) while making either
+ * extreme of the original red channel visible against one black background. */
+export function toSinglePassOverflowDocument(doc: string): string | undefined {
+  const colors = new Map<string, string>();
+  const hexByte = (value: number) => value.toString(16).padStart(2, '0').toUpperCase();
+  const mapColor = (bbggrr: string) => {
+    const key = bbggrr.toUpperCase();
+    const existing = colors.get(key);
+    if (existing !== undefined) return existing;
+    const index = colors.size;
+    if (index > 0xffff) return undefined;
+    const red = parseInt(key.slice(4, 6), 16);
+    const mapped = hexByte(index >> 8) + hexByte(index & 0xff) + hexByte(Math.max(red, 255 - red));
+    colors.set(key, mapped);
+    return mapped;
+  };
+
+  const colorArgument = /(?:&H([0-9A-Fa-f]{6})&|[\\}])/y;
+  const lines = doc.split('\n');
+  for (const [index, line] of lines.entries()) {
+    if (line.startsWith('Style: ')) {
+      const fields = line.slice(7).split(',');
+      if (fields.length !== 23) return undefined;
+      for (let field = 3; field <= 6; field += 1) {
+        const color = /^&H([0-9A-F]{2})([0-9A-F]{6})$/i.exec(fields[field]);
+        if (!color) return undefined;
+        const mapped = mapColor(color[2]);
+        if (mapped === undefined) return undefined;
+        fields[field] = '&H' + color[1].toUpperCase() + mapped;
+      }
+      lines[index] = 'Style: ' + fields.join(',');
+    } else if (line.startsWith('Dialogue: ')) {
+      if (/\\t\s*\(/.test(line)) return undefined;
+      const textOffset = /^Dialogue: (?:[^,]*,){9}/.exec(line)?.[0].length ?? 10;
+      const text = line.slice(textOffset);
+      let cursor = 0;
+      const parts = [line.slice(0, textOffset)];
+      for (const tag of text.matchAll(/\\([1-4]?)c(?![a-z])/gi)) {
+        if (tag[0].endsWith('C')) return undefined;
+        const valueOffset = tag.index + tag[0].length;
+        colorArgument.lastIndex = valueOffset;
+        const value = colorArgument.exec(text);
+        if (!value) return undefined;
+        if (value[1] === undefined) continue;
+        const mapped = mapColor(value[1]);
+        if (mapped === undefined) return undefined;
+        parts.push(text.slice(cursor, valueOffset), '&H' + mapped + '&');
+        cursor = valueOffset + value[0].length;
+      }
+      parts.push(text.slice(cursor));
+      lines[index] = parts.join('');
+    }
+  }
+  return lines.join('\n');
+}
+
+async function measure(file: string, probeDoc: string, fontDirectory: string, width: number, height: number, count: number,
+  signal?: AbortSignal, shouldCancel?: () => boolean) {
   signal?.throwIfAborted();
+  const singlePassDoc = toSinglePassOverflowDocument(probeDoc);
+  await fs.writeFile(file, singlePassDoc ?? probeDoc);
+  signal?.throwIfAborted();
+  const source = captionOverflowSourceFilter(count);
+  const ass = buildAssCaptionFilter(file, fontDirectory);
+  const bounds = 'metadata=mode=add:key=preflight:value=1,bbox=min_val=0,metadata=mode=print:file=-[bounds]';
+  const graph = singlePassDoc !== undefined
+    ? '[0:v]' + source + ',' + ass + ',extractplanes=r,' + bounds
+    : '[0:v]' + source + ',split[black][whitebase];[black]' + ass + '[ink];[whitebase]lutrgb=r=255:g=255:b=255,'
+      + ass + '[white];[white][ink]blend=all_mode=subtract,format=gbrp,extractplanes=r,lut=y=255-val,' + bounds;
   return new Promise<string>((resolve, reject) => {
     const child = spawn(config.ffmpegPath, [
       '-hide_banner', '-nostdin', '-loglevel', 'error',
       '-f', 'lavfi', '-i', `color=c=black:s=${width}x${height}:r=1,format=rgba`,
-      '-filter_complex', `[0:v]${captionOverflowSourceFilter(count)},split[black][whitebase];[black]${buildAssCaptionFilter(file, fontDirectory)}[ink];[whitebase]lutrgb=r=255:g=255:b=255,${buildAssCaptionFilter(file, fontDirectory)}[white];[white][ink]blend=all_mode=subtract,format=gbrp,extractplanes=r,lut=y=255-val,metadata=mode=add:key=preflight:value=1,bbox=min_val=0,metadata=mode=print:file=-[bounds]`,
+      '-filter_complex', graph,
       '-map', '[bounds]',
       '-frames:v', String(count), '-f', 'null', '-',
     ], { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -375,6 +590,7 @@ interface CaptionOverflowInput {
   cacheScope?: string;
   collectIssues?: boolean;
   allowBatches?: boolean;
+  compiledDocument?: string;
 }
 
 /** Also bound speculative preview work before compiling ASS or allocating a native canvas. */
@@ -401,7 +617,9 @@ async function validateCaptionOverflowDocument(input: CaptionOverflowInput): Pro
   if (!captions.some((caption) => caption.text.trim())) return;
   const appearance = normalizeCaptionAppearance(input.appearance);
   const stateCaptionIndices = input.collectIssues ? new Map<string, number[]>() : undefined;
-  const document = buildAssDocument(captions, appearance, width, height, undefined, undefined, stateCaptionIndices);
+  const document = !input.collectIssues && input.compiledDocument !== undefined
+    ? input.compiledDocument
+    : buildAssDocument(captions, appearance, width, height, undefined, undefined, stateCaptionIndices);
   const generation = cacheGeneration;
   let fonts: Awaited<ReturnType<typeof fontSignature>>;
   try {
@@ -434,58 +652,125 @@ async function validateCaptionOverflowDocument(input: CaptionOverflowInput): Pro
   const padY = Math.ceil(Math.max(512, em * (blankAdvanceY + fonts.glyphHeight), em * fonts.line) + decoration * 2);
   const canvasWidth = width + padX * 2;
   const canvasHeight = height + padY * 2;
-  const probe = buildCaptionOverflowProbe(document, width, height, padX, padY, stateCaptionIndices);
-  if (!(probe.count > 0 && probe.count <= MAX_STATES && canvasWidth * canvasHeight <= MAX_FRAME_PIXELS)) throw unverifiable();
+  if (canvasWidth * canvasHeight > MAX_FRAME_PIXELS) throw unverifiable();
   checkCancelled();
   const scope = cacheScope ?? '';
   const suffix = `\0${width}x${height}+${padX}x${padY}\0${fonts.signature}\0${config.ffmpegPath}\0${scope}`;
   const signature = scope && createHash('sha256').update(document).update(suffix).digest('hex');
   if (scope && verified.has(signature, scope)) return;
+  const probe = buildCaptionOverflowProbe(document, width, height, padX, padY, stateCaptionIndices);
+  if (!(probe.count > 0 && probe.nativeCount <= MAX_STATES)) throw unverifiable();
+  checkCancelled();
   const prefix = scope && createHash('sha256').update(probe.paddedHeader).update('\0');
-  const pending = probe.states.map((state, index) => ({ state, index,
-    key: prefix && prefix.copy().update(state).update(suffix).digest('hex'),
-  })).filter(({ key }) => !key || !verifiedStates.has(key, scope));
-  if (!pending.length) {
+  const keys = probe.states.map((state) => (prefix ? prefix.copy().update(state).update(suffix).digest('hex') : ''));
+  const cachedFit = keys.map((key) => Boolean(key && verifiedStates.has(key, scope)));
+  if (cachedFit.every(Boolean)) {
     if (scope && generation === cacheGeneration) verified.remember(signature, scope);
     return;
   }
-  let directory: string;
-  try {
-    await fs.mkdir(workDir, { recursive: true });
-    directory = await fs.mkdtemp(path.join(workDir, 'caption-bounds-'));
-  } catch { throw unverifiable(); }
-  try {
-    const file = path.join(directory, 'bounds.ass');
-    await fs.writeFile(file, probeDocument(probe.paddedHeader, pending.map(({ state }) => state)));
-    const output = await measure(file, fontDirectory, canvasWidth, canvasHeight, pending.length, signal, shouldCancel);
-    const overflowGroups = new Map<string, string[]>();
-    const measuredBounds = parseCaptionOverflowBounds(output, pending.length);
-    for (const [index, bounds] of measuredBounds.entries()) {
+
+  const repsNeededForDerived = new Set<number>();
+  for (const [stateIndex, derivation] of probe.derivedFrom) {
+    if (!cachedFit[stateIndex]) repsNeededForDerived.add(derivation.repIndex);
+  }
+  const pass1: Array<{ state: string; index: number; key: string }> = [];
+  for (let index = 0; index < probe.states.length; index += 1) {
+    if (probe.derivedFrom.has(index)) continue;
+    const key = keys[index];
+    const hasUsableCache = repsNeededForDerived.has(index)
+      ? Boolean(key && verifiedStates.getBounds(key, scope) !== undefined)
+      : cachedFit[index];
+    if (!hasUsableCache) pass1.push({ state: probe.states[index], index, key });
+  }
+  if (pass1.length > MAX_STATES) throw unverifiable();
+
+  let directory: string | undefined;
+  const ensureDirectory = async () => {
+    if (directory) return directory;
+    try {
+      await fs.mkdir(workDir, { recursive: true });
+      directory = await fs.mkdtemp(path.join(workDir, 'caption-bounds-'));
+      return directory;
+    } catch { throw unverifiable(); }
+  };
+
+  const overflowGroups = new Map<string, string[]>();
+  const overflowedStates = new Set<number>();
+  const measuredNative = new Map<number, CaptionBounds>();
+  const derivedFits: number[] = [];
+
+  const checkMeasuredBatch = (batch: Array<{ state: string; index: number; key: string }>, boundsList: number[][]) => {
+    for (const [pos, bounds] of boundsList.entries()) {
+      const stateIndex = batch[pos].index;
       // A blank or incomplete measurement never establishes fit.
       const [left, right, top, bottom] = bounds;
       if (left === 0 || top === 0 || right >= canvasWidth - 1 || bottom >= canvasHeight - 1) throw unverifiable();
       if (left < padX || right >= padX + width || top < padY || bottom >= padY + height) {
+        overflowedStates.add(stateIndex);
         if (!input.collectIssues) throw new CaptionOverflowError();
-        const groups = probe.captionGroups[pending[index].index];
+        const groups = probe.captionGroups[stateIndex];
         if (!groups?.length) overflowGroups.set('', []);
         for (const group of groups || []) {
           const ids = group.map((captionIndex) => captions[captionIndex]?.id).filter((id): id is string => typeof id === 'string');
           overflowGroups.set(JSON.stringify(ids), ids);
         }
+      } else {
+        measuredNative.set(stateIndex, [left, right, top, bottom]);
       }
     }
-    checkCancelled();
+  };
+
+  try {
+    if (pass1.length) {
+      const dir = await ensureDirectory();
+      const file = path.join(dir, 'bounds.ass');
+      const probeDoc = probeDocument(probe.paddedHeader, pass1.map(({ state }) => state));
+      const output = await measure(file, probeDoc, fontDirectory, canvasWidth, canvasHeight, pass1.length, signal, shouldCancel);
+      checkMeasuredBatch(pass1, parseCaptionOverflowBounds(output, pass1.length));
+      checkCancelled();
+    }
+
+    const pass2: Array<{ state: string; index: number; key: string }> = [];
+    for (const [stateIndex, derivation] of probe.derivedFrom) {
+      if (cachedFit[stateIndex]) continue;
+      const repBounds = measuredNative.get(derivation.repIndex)
+        ?? (scope ? verifiedStates.getBounds(keys[derivation.repIndex], scope) : undefined);
+      if (repBounds && !overflowedStates.has(derivation.repIndex)) {
+        const [left, right, top, bottom] = repBounds;
+        const shiftedTop = top + derivation.deltaY;
+        const shiftedBottom = bottom + derivation.deltaY;
+        const guardSafe = left > 0 && shiftedTop > 0 && right < canvasWidth - 1 && shiftedBottom < canvasHeight - 1;
+        const frameSafe = left >= padX && right < padX + width && shiftedTop >= padY && shiftedBottom < padY + height;
+        if (guardSafe && frameSafe) {
+          derivedFits.push(stateIndex);
+          continue;
+        }
+      }
+      pass2.push({ state: probe.states[stateIndex], index: stateIndex, key: keys[stateIndex] });
+    }
+
+    if (pass2.length) {
+      if (pass1.length + pass2.length > MAX_STATES) throw unverifiable();
+      const dir = await ensureDirectory();
+      const file = path.join(dir, 'bounds-pass2.ass');
+      const probeDoc = probeDocument(probe.paddedHeader, pass2.map(({ state }) => state));
+      const output = await measure(file, probeDoc, fontDirectory, canvasWidth, canvasHeight, pass2.length, signal, shouldCancel);
+      checkMeasuredBatch(pass2, parseCaptionOverflowBounds(output, pass2.length));
+      checkCancelled();
+    }
+
     if (overflowGroups.size) throw new CaptionOverflowError(undefined, [...overflowGroups.values()]);
   } catch (error) {
     checkCancelled();
     if (error instanceof CaptionOverflowError) throw error;
     throw unverifiable();
   } finally {
-    await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
+    if (directory) await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
   }
   checkCancelled();
   if (scope && cacheGeneration === generation) {
-    for (const { key } of pending) verifiedStates.remember(key, scope);
+    for (const [stateIndex, bounds] of measuredNative) verifiedStates.remember(keys[stateIndex], scope, bounds);
+    for (const stateIndex of derivedFits) verifiedStates.remember(keys[stateIndex], scope);
     verified.remember(signature, scope);
   }
 }
@@ -534,7 +819,7 @@ export async function validateCaptionOverflow(
       check();
       const indices = input.collectIssues ? new Map<string, number[]>() : undefined;
       const document = buildAssDocument(batch.captions, appearance, input.width, input.height, undefined, undefined, indices);
-      measuredStates += buildCaptionOverflowProbe(document, input.width, input.height, 0, 0, indices).count;
+      measuredStates += buildCaptionOverflowProbe(document, input.width, input.height, 0, 0, indices).nativeCount;
       if (measuredStates > MAX_STATES) throw unverifiable();
       check();
     }
@@ -543,7 +828,7 @@ export async function validateCaptionOverflow(
     for (const batch of batches) {
       check();
       try {
-        await validateCaptionOverflowDocument({ ...input, captions: batch.captions, signal });
+        await validateCaptionOverflowDocument({ ...input, captions: batch.captions, compiledDocument: undefined, signal });
       } catch (error) {
         check();
         if (!(error instanceof CaptionOverflowError) || error.kind !== 'overflow') throw error;

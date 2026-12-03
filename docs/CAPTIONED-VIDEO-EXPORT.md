@@ -20,6 +20,9 @@ Studio without relying on an editing application to recreate font, size, color,
 outline, background, or position. It is not intended to turn Studio into a
 multi-track general-purpose video editor.
 
+For a transparent overlay on a separate editing track, see the source-branch
+[caption layer workflow](CAPTION-LAYER-EXPORT.md).
+
 ## Appearance workflow
 
 Caption appearance is edited **before export** as project state. A video project
@@ -112,9 +115,12 @@ is variable-frame-rate.
 
 H.264 is the compatibility default. HEVC is shown only when the local runtime can
 actually initialize an HEVC encoder. Hardware choices are likewise exposed only
-after a real one-frame encode probe; detecting a GPU name is not sufficient.
+after a real two-frame 256×256 encode probe using the same encoder flags as the
+render; detecting a GPU name is not sufficient.
 Software encoding uses constant-quality presets unless an advanced bitrate is
-supplied. Hardware encoders use quality-aware target bitrate bounds.
+supplied. Hardware encoders use quality-aware target bitrate bounds. When **Auto**
+selects a GPU encoder and either the render or post-render verification fails,
+Studio retries automatically with software encoding.
 
 ### Reusable output settings (source-only)
 
@@ -148,10 +154,32 @@ ordinary profile state and included in the existing explicit profile export/
 import path. There is no new external request or separate database. These source
 changes alone do not establish public-download availability.
 
-Audio tracks are mapped from the source. AAC is stream-copied when all mapped
-audio is already MP4-compatible AAC; otherwise Studio transcodes the mapped audio
-to AAC rather than silently dropping it. Output verification fails if a source
-with audio produces no output audio stream.
+Audio tracks are mapped from the source. Each mapped audio track is handled
+individually: MP4-compatible AAC tracks are stream-copied unchanged while
+non-AAC tracks are transcoded to AAC rather than re-encoding compatible tracks
+or silently dropping audio. Output verification fails if a source with audio
+produces missing or non-AAC output audio tracks.
+
+### Decode and smart re-export (source-only)
+
+With the Phase 2 render integration, NVIDIA NVENC exports of H.264 or HEVC
+sources may use CUDA decoding (`-hwaccel cuda`). Decoded frames return to system
+memory for CPU scaling and native libass caption compositing. For planar 10-bit
+sources such as HEVC Main10, Studio restores the CPU decoder's planar pixel
+format before scaling so both paths use the same 10-bit to 8-bit conversion.
+If the hardware-decode attempt fails, Studio silently retries CPU decoding with
+the same NVENC encoder. A successful retry disables CUDA decoding for the rest
+of the server session or until capability refresh.
+
+On Windows, eligible `libx264`, `h264_nvenc`, and `hevc_nvenc` exports from
+12 seconds to 3 hours use a 4-second closed-GOP keyframe grid. Studio keeps a
+small manifest in the local project cache and prunes it to the three newest
+manifests without touching user exports. A repeat export can reuse an intact
+file in the exports directory when the source, settings, fonts, and encoder
+match. Studio re-renders only the segments that overlap changed captions and
+stream-copies unchanged video segments and audio. It verifies packet, timestamp
+(PTS), and seam integrity and silently falls back to a full render if any check
+fails.
 
 ## Color and HDR
 
@@ -238,15 +266,27 @@ export discards its large caption snapshot from job persistence.
 
 A render performs these steps:
 
-1. re-probe the current local capability/source state, including complex ASS shaping;
+1. reuse cached local machine capability checks (encoder availability, complex ASS
+   shaping, and font inventory, with targeted rediscovery on a miss) alongside a
+   fresh source media probe and free-disk check;
 2. check estimated output size against free disk space with safety reserve;
-3. write a temporary ASS document inside `exports/.working/`;
+3. compile the ASS document once, validate caption bounds (reusing verified
+   layouts and deriving eligible bottom-anchored Rise entrance states from their
+   final position before falling back to native measurement), and write the
+   temporary ASS document inside `exports/.working/`;
 4. render to a `.partial.mp4` file with explicit complex shaping;
 5. report machine-readable FFmpeg progress;
 6. honor cancellation by terminating the local encoder and removing partial work;
-7. verify dimensions, duration, video codec and required audio with `ffprobe`;
-8. decode-check frames near the beginning, middle and end;
-9. atomically rename the verified partial file into the export directory.
+7. verify dimensions, duration, video codec and required AAC audio with `ffprobe`
+   and decode-check frames near the beginning, middle and end while hashing the
+   verified partial file (retrying with software encoding if Auto selected a GPU
+   encoder whose render or verification fails);
+8. atomically rename the verified partial file into the export directory after
+   recording its publication receipt.
+
+Native caption-bounds validation uses a single-pass render with injective color
+parity for eligible ASS documents. ASS constructs that the single-pass render
+cannot measure safely trigger the dual-pass subtraction matte automatically.
 
 The source file is never overwritten. The backend `/exports` route exposes only
 completed files; working files remain under a dot directory and are denied by the
