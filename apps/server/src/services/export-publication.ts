@@ -53,25 +53,47 @@ export function isExportPublication(value: unknown, owner: ExportPublicationOwne
 }
 
 /** Stream a stable, regular file; never load a creator's whole video into memory. */
-export async function hashExportFile(file: string, shouldCancel?: () => boolean): Promise<{ sha256: string; sizeBytes: number }> {
+export async function hashExportFile(
+  file: string,
+  shouldCancel?: () => boolean,
+  signal?: AbortSignal,
+): Promise<{ sha256: string; sizeBytes: number }> {
+  signal?.throwIfAborted();
   const named = await fs.lstat(file);
   if (!named.isFile() || named.isSymbolicLink()) throw new Error('The export file could not be verified.');
   const handle = await fs.open(file, 'r');
   try {
+    signal?.throwIfAborted();
     const before = await handle.stat();
     if (!before.isFile() || before.ino !== named.ino || before.size !== named.size) throw new Error('The export file changed.');
     const hash = createHash('sha256');
-    for await (const chunk of handle.createReadStream({ autoClose: false })) {
-      if (shouldCancel?.()) throw new Error('Video export cancelled.');
-      hash.update(chunk);
+    const stream = handle.createReadStream({ autoClose: false, highWaterMark: 4 * 1024 * 1024 });
+    let completed = false;
+    const onAbort = () => {
+      const reason = signal?.reason instanceof Error ? signal.reason : new Error('Video export hash aborted.');
+      stream.destroy(reason);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      if (signal?.aborted) onAbort();
+      for await (const chunk of stream) {
+        signal?.throwIfAborted();
+        if (shouldCancel?.()) throw new Error('Video export cancelled.');
+        hash.update(chunk);
+      }
+      completed = true;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      if (!completed && !stream.destroyed) stream.destroy();
     }
+    signal?.throwIfAborted();
     const after = await handle.stat();
     const current = await fs.lstat(file);
     if (!current.isFile() || current.isSymbolicLink() || before.ino !== current.ino
       || before.size !== after.size || before.size !== current.size
       || before.mtimeMs !== after.mtimeMs || before.mtimeMs !== current.mtimeMs) throw new Error('The export file changed.');
     return { sha256: hash.digest('hex'), sizeBytes: before.size };
-  } finally { await handle.close(); }
+  } finally { await handle.close().catch(() => {}); }
 }
 
 export type ExportPublicationCheck = { status: 'published'; publication: ExportPublication }

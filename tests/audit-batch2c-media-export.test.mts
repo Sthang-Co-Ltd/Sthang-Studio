@@ -202,7 +202,7 @@ test('HEVC-only capability and encoder selection remain available, and Match sou
   const spawn = childProcess.spawn;
   const stub = t.mock.method(childProcess, 'spawn', (exe: string, args: string[], options: childProcess.SpawnOptions) => {
     // Emulate a host with no usable H.264 encoder. Run every other native probe.
-    if (args.includes('color=c=black:s=64x64:r=1') && args.some((v) => v === 'libx264' || v.startsWith('h264_'))) {
+    if (args.includes('color=c=black:s=256x256:r=30') && args.some((v) => v === 'libx264' || v.startsWith('h264_'))) {
       return spawn(process.execPath, ['-e', 'process.exit(1)'], options);
     }
     return spawn(exe, args, options);

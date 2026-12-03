@@ -370,14 +370,22 @@ function patch(id: string, value: Partial<StoredJob>, progressOnly = false, expe
   return serializeMutation(() => patchNow(id, value, progressOnly, expectedStatuses, !admission), true, admission);
 }
 
+/** Record fine-grained stage timing without changing the user-facing job.stage label. */
+export function markJobPerformanceStage(id: string, nextStage: string) {
+  advancePerformance(id, nextStage);
+}
+
 /** Internal progress observer shared by caption and render workers. */
-export async function reportJobProgress(id: string, stage: string, progress: number, message: string) {
+export async function reportJobProgress(id: string, stage: string, progress: number, message: string, advancePerformanceStage = true) {
   return serializeMutation(async () => {
   const job = jobs.find((item) => item.id === id);
   if (!job) return;
   if (job.cancelRequested || job.status === 'cancelled') throw new Error('Job cancelled by user.');
   if (job.status !== 'running') return;
-  const performance = advancePerformance(id, stage);
+  const state = performanceStates.get(id);
+  const performance = advancePerformanceStage
+    ? advancePerformance(id, stage)
+    : (state ? performanceSnapshot(state) : undefined);
   await patchNow(id, {
     stage,
     progress: Math.max(0, Math.min(100, Math.round(progress))),
@@ -473,7 +481,8 @@ async function executeJobOperation(job: StoredJob) {
       job.payload.exportAppearance,
       job.payload.exportSettings,
       {
-        onProgress: (progress, message) => reportJobProgress(job.id, 'video-export', progress, message),
+        onProgress: (progress, message) => reportJobProgress(job.id, 'video-export', progress, message, false),
+        onStage: (stage) => markJobPerformanceStage(job.id, stage),
         shouldCancel: () => Boolean(publishedJobs.find((item) => item.id === job.id)?.cancelRequested),
         beforePublish: async (result, sha256) => {
           const publication: ExportPublication = { version: 1, jobId: job.id, projectId: job.projectId,

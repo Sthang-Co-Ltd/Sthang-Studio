@@ -147,9 +147,9 @@ test('preview caches only source geometry and ASS support while each request res
     await probeCaptionPreviewCapabilities(project, second);
     await probeCaptionPreviewCapabilities(project, second, true);
     await probeCaptionPreviewCapabilities({ ...project, media: { ...project.media, size: 13 } }, second);
-    assert.equal(calls.filter((args) => args.includes('filter=ass')).length, 4);
+    assert.equal(calls.filter((args) => args.includes('filter=ass')).length, 3);
     assert.equal(calls.filter((args) => args.includes('-select_streams')).length, 4);
-    assert.equal(calls.length, 8);
+    assert.equal(calls.length, 7);
     assert.equal(disk, 0);
     const removed = (await fontLibrary.discoverCaptionFonts()).find((face) => face.name === second.fontFamily)!;
     await fs.unlink(removed.regularPath);

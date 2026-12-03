@@ -28,6 +28,22 @@ import { supportsComplexAssFilterHelp } from './caption-preview.js';
 import { hydrateProjectWordTimings } from './caption-word-timing.js';
 import { hashExportFile } from './export-publication.js';
 import { createPrerequisiteCache } from './prerequisite-cache.js';
+import {
+  hwDecodeInputArgs,
+  nvdecCpuFilterPrefix,
+  resetNvdecSessionState,
+  runWithNvdecFallback,
+  shouldUseNvdecDecode,
+} from './video-export-hw.js';
+import {
+  buildSmartRenderGridArgs,
+  computeSmartRenderIdentity,
+  hashSmartRenderFontDirectory,
+  readSmartRenderFfmpegVersion,
+  recordSmartRenderManifest,
+  shouldEmitSmartRenderGrid,
+  trySmartReExport,
+} from './smart-render.js';
 export { supportsComplexAssFilterHelp };
 
 interface ProbeStream {
@@ -55,14 +71,49 @@ interface ProbePayload {
   format?: { duration?: string };
 }
 
+export type VideoExportPerformanceStage =
+  | 'export.capabilities'
+  | 'export.fonts'
+  | 'export.overflow'
+  | 'export.ass'
+  | 'export.render'
+  | 'export.render-retry'
+  | 'export.verify'
+  | 'export.publish';
+
 interface RenderCallbacks {
   onProgress?: (progress: number, message: string) => Promise<void> | void;
+  onStage?: (stage: VideoExportPerformanceStage) => void;
   shouldCancel?: () => boolean;
   /** Must durably record the exact verified result before the atomic rename. */
   beforePublish?: (result: VideoExportResult, sha256: string) => Promise<void>;
 }
 
-const encoderProbeCache = new Map<string, Promise<boolean>>();
+export const ENCODER_PROBE_SIZE = 256;
+export const ENCODER_PROBE_FPS = 30;
+export const GPU_UNAVAILABLE_RETRY_MS = 10 * 60 * 1000;
+
+interface EncoderProbeEntry {
+  available: boolean;
+  probedAt: number;
+}
+
+const encoderDefinitions: ReadonlyArray<Omit<VideoExportEncoderCapability, 'available'>> = [
+  { id: 'software', label: 'Software', encoder: 'libx264', codec: 'h264', hardware: false },
+  { id: 'nvidia', label: 'NVIDIA GPU', encoder: 'h264_nvenc', codec: 'h264', hardware: true },
+  { id: 'intel', label: 'Intel GPU', encoder: 'h264_qsv', codec: 'h264', hardware: true },
+  { id: 'amd', label: 'AMD GPU', encoder: 'h264_amf', codec: 'h264', hardware: true },
+  { id: 'software', label: 'Software', encoder: 'libx265', codec: 'hevc', hardware: false },
+  { id: 'nvidia', label: 'NVIDIA GPU', encoder: 'hevc_nvenc', codec: 'hevc', hardware: true },
+  { id: 'intel', label: 'Intel GPU', encoder: 'hevc_qsv', codec: 'hevc', hardware: true },
+  { id: 'amd', label: 'AMD GPU', encoder: 'hevc_amf', codec: 'hevc', hardware: true },
+];
+
+const encoderProbeResults = new Map<string, EncoderProbeEntry>();
+const encoderProbeInFlight = new Map<string, Promise<boolean>>();
+const vendorProbeQueues = new Map<string, Promise<unknown>>();
+const complexAssFilterCache = new Map<string, Promise<boolean>>();
+const ffmpegVersionCache = new Map<string, Promise<string>>();
 const capabilityCache = createPrerequisiteCache<string, VideoExportCapabilities>({ maxEntries: 32, ttlMs: 30_000 });
 export interface CaptionPreviewCapabilities extends Pick<VideoExportCapabilities, 'subtitlesFilter' | 'fonts'> {
   source: Pick<VideoExportSourceInfo, 'displayWidth' | 'displayHeight' | 'rotation'> & { sampleAspectRatio?: number };
@@ -78,9 +129,39 @@ export function createVideoExportCaptionSnapshot(project: CaptionProject): Capti
   return structuredClone(hydrateProjectWordTimings(project).captions);
 }
 
+export function invalidateEncoderProbeCache(encoder?: string) {
+  if (!encoder) {
+    encoderProbeResults.clear();
+    encoderProbeInFlight.clear();
+    return;
+  }
+  const suffix = `\0${encoder}`;
+  for (const key of encoderProbeResults.keys()) {
+    if (key.endsWith(suffix)) encoderProbeResults.delete(key);
+  }
+  for (const key of encoderProbeInFlight.keys()) {
+    if (key.endsWith(suffix)) encoderProbeInFlight.delete(key);
+  }
+}
+
 export function invalidateVideoExportCapabilityCache() {
   capabilityCache.invalidate();
   previewCache.invalidate();
+  complexAssFilterCache.clear();
+  ffmpegVersionCache.clear();
+}
+
+function cachedFfmpegVersion() {
+  const key = config.ffmpegPath;
+  let pending = ffmpegVersionCache.get(key);
+  if (!pending) {
+    pending = readSmartRenderFfmpegVersion().catch((error) => {
+      if (ffmpegVersionCache.get(key) === pending) ffmpegVersionCache.delete(key);
+      throw error;
+    });
+    ffmpegVersionCache.set(key, pending);
+  }
+  return pending;
 }
 
 const resolutionLabels: Record<VideoResolutionPreset, string> = {
@@ -234,48 +315,96 @@ async function probeMedia(inputPath: string): Promise<VideoExportSourceInfo> {
 }
 
 async function hasComplexAssFilter() {
-  try {
-    const { stdout, stderr } = await runCommand(config.ffmpegPath, ['-hide_banner', '-h', 'filter=ass'], 'FFmpeg ASS shaping probe', 12_000);
-    return supportsComplexAssFilterHelp(`${stdout}\n${stderr}`);
-  } catch {
-    return false;
-  }
-}
-
-async function probeEncoderUsable(encoder: string) {
-  let pending = encoderProbeCache.get(encoder);
+  const key = config.ffmpegPath;
+  let pending = complexAssFilterCache.get(key);
   if (pending) return pending;
   pending = (async () => {
     try {
-      await runCommand(config.ffmpegPath, [
-        '-hide_banner', '-loglevel', 'error', '-nostdin',
-        '-f', 'lavfi', '-i', 'color=c=black:s=64x64:r=1',
-        '-frames:v', '1', '-an', '-pix_fmt', 'yuv420p',
-        '-c:v', encoder,
-        '-f', 'null', '-',
-      ], `${encoder} encoder probe`, 12_000);
-      return true;
+      const { stdout, stderr } = await runCommand(config.ffmpegPath, ['-hide_banner', '-h', 'filter=ass'], 'FFmpeg ASS shaping probe', 12_000);
+      return supportsComplexAssFilterHelp(`${stdout}\n${stderr}`);
     } catch {
       return false;
     }
   })();
-  encoderProbeCache.set(encoder, pending);
+  complexAssFilterCache.set(key, pending);
   return pending;
 }
 
-async function encoderCapabilities(): Promise<VideoExportEncoderCapability[]> {
-  const definitions: Array<Omit<VideoExportEncoderCapability, 'available'>> = [
-    { id: 'software', label: 'Software', encoder: 'libx264', codec: 'h264', hardware: false },
-    { id: 'nvidia', label: 'NVIDIA GPU', encoder: 'h264_nvenc', codec: 'h264', hardware: true },
-    { id: 'intel', label: 'Intel GPU', encoder: 'h264_qsv', codec: 'h264', hardware: true },
-    { id: 'amd', label: 'AMD GPU', encoder: 'h264_amf', codec: 'h264', hardware: true },
-    { id: 'software', label: 'Software', encoder: 'libx265', codec: 'hevc', hardware: false },
-    { id: 'nvidia', label: 'NVIDIA GPU', encoder: 'hevc_nvenc', codec: 'hevc', hardware: true },
-    { id: 'intel', label: 'Intel GPU', encoder: 'hevc_qsv', codec: 'hevc', hardware: true },
-    { id: 'amd', label: 'AMD GPU', encoder: 'hevc_amf', codec: 'hevc', hardware: true },
+export function encoderProbeArgs(capability: Omit<VideoExportEncoderCapability, 'available'>) {
+  const settings = normalizeVideoExportSettings({ codec: capability.codec });
+  return [
+    '-hide_banner', '-loglevel', 'error', '-nostdin',
+    '-f', 'lavfi', '-i', `color=c=black:s=${ENCODER_PROBE_SIZE}x${ENCODER_PROBE_SIZE}:r=${ENCODER_PROBE_FPS}`,
+    '-frames:v', '2', '-an',
+    ...encoderArgs(
+      { ...capability, available: true },
+      settings,
+      ENCODER_PROBE_SIZE,
+      ENCODER_PROBE_SIZE,
+      ENCODER_PROBE_FPS,
+      8,
+    ),
+    '-f', 'null', '-',
   ];
-  const available = await Promise.all(definitions.map((item) => probeEncoderUsable(item.encoder)));
-  return definitions.map((item, index) => ({ ...item, available: available[index] }));
+}
+
+function serializeVendorProbe<T>(vendorKey: string, task: () => Promise<T>): Promise<T> {
+  const prior = vendorProbeQueues.get(vendorKey) ?? Promise.resolve();
+  const next = prior.then(task, task);
+  const cleanup = next.then(() => undefined, () => undefined);
+  vendorProbeQueues.set(vendorKey, cleanup);
+  void cleanup.finally(() => {
+    if (vendorProbeQueues.get(vendorKey) === cleanup) vendorProbeQueues.delete(vendorKey);
+  });
+  return next;
+}
+
+async function probeEncoderUsable(definition: Omit<VideoExportEncoderCapability, 'available'>, force = false, now = () => Date.now()) {
+  const cacheKey = `${config.ffmpegPath}\0${definition.encoder}`;
+  if (!force) {
+    const cached = encoderProbeResults.get(cacheKey);
+    if (cached) {
+      if (cached.available) return true;
+      if (!definition.hardware || now() - cached.probedAt < GPU_UNAVAILABLE_RETRY_MS) return false;
+    }
+    const pending = encoderProbeInFlight.get(cacheKey);
+    if (pending) return pending;
+  }
+  const vendorKey = `${config.ffmpegPath}\0${definition.id}`;
+  const run = serializeVendorProbe(vendorKey, async () => {
+    try {
+      await runCommand(config.ffmpegPath, encoderProbeArgs(definition), `${definition.encoder} encoder probe`, 12_000);
+      encoderProbeResults.set(cacheKey, { available: true, probedAt: now() });
+      return true;
+    } catch {
+      encoderProbeResults.set(cacheKey, { available: false, probedAt: now() });
+      return false;
+    }
+  });
+  encoderProbeInFlight.set(cacheKey, run);
+  try {
+    return await run;
+  } finally {
+    if (encoderProbeInFlight.get(cacheKey) === run) encoderProbeInFlight.delete(cacheKey);
+  }
+}
+
+async function encoderCapabilities(): Promise<VideoExportEncoderCapability[]> {
+  // Probe vendors in parallel, but serialize H.264 and HEVC within each vendor
+  // so only one hardware encoder session per vendor opens at a time.
+  const byVendor = new Map<string, Array<Omit<VideoExportEncoderCapability, 'available'>>>();
+  for (const definition of encoderDefinitions) {
+    const group = byVendor.get(definition.id) || [];
+    group.push(definition);
+    byVendor.set(definition.id, group);
+  }
+  const results = new Map<string, boolean>();
+  await Promise.all([...byVendor.values()].map(async (group) => {
+    for (const definition of group) {
+      results.set(definition.encoder, await probeEncoderUsable(definition));
+    }
+  }));
+  return encoderDefinitions.map((item) => ({ ...item, available: results.get(item.encoder) === true }));
 }
 
 async function diskFreeBytes(dir: string) {
@@ -315,24 +444,24 @@ export async function probeVideoExportCapabilities(project: CaptionProject, forc
     // A deliberate machine recheck also retires work already in flight. Font
     // changes affect every project's capability snapshot, not only this source.
     invalidateVideoExportCapabilityCache();
-    encoderProbeCache.clear();
+    invalidateEncoderProbeCache();
+    resetNvdecSessionState();
     invalidateCaptionFontCache({ system: true });
   }
   return capabilityCache.read(cacheKey, () => inspectVideoExportCapabilities(project));
 }
 
-async function inspectVideoExportCapabilities(project: CaptionProject): Promise<VideoExportCapabilities> {
-  const [source, complexAssFilter, encoders, fonts, availableDiskBytes] = await Promise.all([
-    probeMedia(projectMediaPath(project)),
-    hasComplexAssFilter(),
-    encoderCapabilities(),
-    fontCapabilities(),
-    diskFreeBytes(config.exportDir),
-  ]);
+function assembleCapabilities(
+  source: VideoExportSourceInfo,
+  complexAssFilter: boolean,
+  encoders: VideoExportEncoderCapability[],
+  fonts: Awaited<ReturnType<typeof fontCapabilities>>,
+  availableDiskBytes: number,
+): VideoExportCapabilities {
   const warnings: string[] = [];
   if (source.variableFrameRate) warnings.push('Variable-frame-rate source detected. Match source preserves source timestamps; a fixed frame rate converts to CFR.');
   if (source.bitDepth > 8 && source.hdr === 'sdr') warnings.push(`${source.bitDepth}-bit SDR source detected. H.264 compatibility output is 8-bit; HEVC software export can preserve 10-bit when available.`);
-  if (source.audioStreams > 1) warnings.push(`${source.audioStreams} audio tracks detected. Studio preserves all tracks, transcoding to AAC only when MP4 compatibility requires it.`);
+  if (source.audioStreams > 1) warnings.push(`${source.audioStreams} audio tracks detected. Studio preserves all tracks, copying AAC streams and transcoding other codecs to AAC.`);
   if (source.hdr !== 'sdr') warnings.push('HDR source detected. Captioned-video export is blocked until Studio can preserve HDR appearance without color damage.');
   if (!complexAssFilter) warnings.push('This FFmpeg build does not expose the native ASS/libass complex shaping required for correct Khmer captions.');
   if (!fonts.some((font) => font.available)) warnings.push('No compatible Khmer caption font was found on this system.');
@@ -346,7 +475,7 @@ async function inspectVideoExportCapabilities(project: CaptionProject): Promise<
         : !encoders.some((item) => item.available)
           ? 'No usable H.264 or HEVC video encoder was detected in this FFmpeg installation.'
           : undefined;
-  const value: VideoExportCapabilities = {
+  return {
     supported: !blockingReason,
     blockingReason,
     source,
@@ -359,7 +488,52 @@ async function inspectVideoExportCapabilities(project: CaptionProject): Promise<
     availableDiskBytes,
     warnings,
   };
-  return value;
+}
+
+async function inspectVideoExportCapabilities(project: CaptionProject): Promise<VideoExportCapabilities> {
+  const [source, complexAssFilter, encoders, fonts, availableDiskBytes] = await Promise.all([
+    probeMedia(projectMediaPath(project)),
+    hasComplexAssFilter(),
+    encoderCapabilities(),
+    fontCapabilities(),
+    diskFreeBytes(config.exportDir),
+  ]);
+  return assembleCapabilities(source, complexAssFilter, encoders, fonts, availableDiskBytes);
+}
+
+async function resolveRenderCapabilities(
+  project: CaptionProject,
+  appearance: CaptionAppearance,
+  settings: VideoExportSettings,
+): Promise<VideoExportCapabilities> {
+  const [source, complexAssFilter, initialEncoders, initialFonts, availableDiskBytes] = await Promise.all([
+    probeMedia(projectMediaPath(project)),
+    hasComplexAssFilter(),
+    encoderCapabilities(),
+    fontCapabilities(),
+    diskFreeBytes(config.exportDir),
+  ]);
+  let fonts = initialFonts;
+  const fontReady = (() => {
+    try { requireCaptionFont(fonts, appearance); return true; }
+    catch { return false; }
+  })();
+  if (!fonts.some((font) => font.available) || !fontReady) {
+    invalidateCaptionFontCache({ system: true });
+    fonts = await fontCapabilities();
+  }
+  let encoders = initialEncoders;
+  if (settings.encoder !== 'auto') {
+    const requested = encoderDefinitions.find((item) => item.id === settings.encoder && item.codec === settings.codec);
+    const current = requested ? encoders.find((item) => item.encoder === requested.encoder) : undefined;
+    if (requested && current && !current.available) {
+      const rechecked = await probeEncoderUsable(requested, true);
+      if (rechecked) {
+        encoders = encoders.map((item) => item.encoder === requested.encoder ? { ...item, available: true } : item);
+      }
+    }
+  }
+  return assembleCapabilities(source, complexAssFilter, encoders, fonts, availableDiskBytes);
 }
 
 function qualityCrf(codec: VideoCodec, quality: VideoQualityPreset) {
@@ -382,7 +556,7 @@ function softwareEncoder(capabilities: VideoExportCapabilities, codec: VideoCode
   return capabilities.encoders.find((item) => item.codec === codec && item.id === 'software' && item.available);
 }
 
-function encoderArgs(capability: VideoExportEncoderCapability, settings: VideoExportSettings, width: number, height: number, fps: number, sourceBitDepth: number) {
+export function encoderArgs(capability: VideoExportEncoderCapability, settings: VideoExportSettings, width: number, height: number, fps: number, sourceBitDepth: number) {
   const args = ['-c:v', capability.encoder];
   if (!capability.hardware) {
     args.push('-preset', settings.quality === 'high' ? 'slow' : settings.quality === 'smaller' ? 'fast' : 'medium');
@@ -501,6 +675,9 @@ export function validateVideoExportProbe(
   if (result.audioStreams !== source.audioStreams) {
     throw new Error(`Export verification failed: expected ${source.audioStreams} audio track${source.audioStreams === 1 ? '' : 's'}, received ${result.audioStreams}.`);
   }
+  if (source.audioStreams > 0 && !result.audioCodecs.every((codec) => codec.toLowerCase() === 'aac')) {
+    throw new Error(`Export verification failed: expected AAC audio output, received ${result.audioCodecs.join(', ') || 'none'}.`);
+  }
   if (settings.frameRate !== 'source') {
     const expectedFrameRate = Number(settings.frameRate);
     const tolerance = Math.max(0.05, expectedFrameRate * 0.002);
@@ -543,7 +720,7 @@ export async function decodeSpotCheck(outputPath: string, durationMs: number) {
   }
 }
 
-function buildRenderArgs(
+function buildRenderPlan(
   project: CaptionProject,
   assPath: string,
   partialPath: string,
@@ -554,39 +731,63 @@ function buildRenderArgs(
   width: number,
   height: number,
   outputFps: number,
+  useNvdec: boolean,
 ) {
-  const filters = [
+  const baseFilters = [
+    ...nvdecCpuFilterPrefix(useNvdec, source),
     `scale=${width}:${height}:flags=lanczos`,
     'setsar=1',
     ...(settings.frameRate === 'source' ? [] : [`fps=fps=${settings.frameRate}`]),
-    buildAssCaptionFilter(assPath, fontDirectory),
   ];
+  const videoFilters = [...baseFilters, buildAssCaptionFilter(assPath, fontDirectory)];
+  const stableVideoFilters = [...baseFilters, 'ass=filename=<ass>:fontsdir=<fonts>:shaping=complex:alpha=1'];
+  const encArgs = encoderArgs(encoder, settings, width, height, outputFps, source.bitDepth);
+  const gridEligible = settings.frameRate === 'source'
+    && shouldEmitSmartRenderGrid(process.platform, encoder.encoder, source.durationMs);
+  const gridArgs = gridEligible ? buildSmartRenderGridArgs(source.durationMs) : [];
+  const audioArgs: string[] = [];
+  if (source.audioStreams > 0) {
+    for (let index = 0; index < source.audioStreams; index += 1) {
+      const codec = String(source.audioCodecs[index] || '').toLowerCase();
+      if (codec === 'aac') audioArgs.push(`-c:a:${index}`, 'copy');
+      else audioArgs.push(`-c:a:${index}`, 'aac', `-b:a:${index}`, '192k');
+    }
+  }
+  const colorArgs: string[] = [];
+  if (source.colorPrimaries) colorArgs.push('-color_primaries', source.colorPrimaries);
+  if (source.colorTransfer) colorArgs.push('-color_trc', source.colorTransfer);
+  if (source.colorSpace) colorArgs.push('-colorspace', source.colorSpace);
+  if (source.colorRange) colorArgs.push('-color_range', source.colorRange);
+  const metadataArgs = ['-map_metadata', '0', '-metadata:s:v:0', 'rotate=0'];
   const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
     '-progress', 'pipe:1', '-stats_period', '0.5',
+    ...hwDecodeInputArgs(useNvdec),
     '-copyts', '-i', projectMediaPath(project),
     '-map', '0:v:0', '-map', '0:a?',
-    '-vf', filters.join(','),
-    ...encoderArgs(encoder, settings, width, height, outputFps, source.bitDepth),
-  ];
-  if (source.audioStreams > 0) {
-    const canCopyAudio = source.audioCodecs.every((codec) => codec.toLowerCase() === 'aac');
-    args.push(...(canCopyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k']));
-  }
-  if (source.colorPrimaries) args.push('-color_primaries', source.colorPrimaries);
-  if (source.colorTransfer) args.push('-color_trc', source.colorTransfer);
-  if (source.colorSpace) args.push('-colorspace', source.colorSpace);
-  if (source.colorRange) args.push('-color_range', source.colorRange);
-  args.push(
-    '-map_metadata', '0',
-    '-metadata:s:v:0', 'rotate=0',
+    '-vf', videoFilters.join(','),
+    ...encArgs,
+    ...gridArgs,
+    ...audioArgs,
+    ...colorArgs,
+    ...metadataArgs,
     '-movflags', '+faststart',
     // The fps filter already sets CFR when requested. A second CFR conversion
     // at the muxer can pad a positive source start with duplicate frames.
     '-fps_mode', 'vfr',
     partialPath,
-  );
-  return args;
+  ];
+  return {
+    args,
+    videoFilters,
+    stableVideoFilters,
+    encoderArgs: encArgs,
+    gridEligible,
+    audioArgs,
+    colorArgs,
+    metadataArgs,
+    fpsMode: 'vfr',
+  };
 }
 
 export function validateStyledCaptionTiming(captions: readonly Pick<CaptionSegment, 'text' | 'startMs' | 'endMs'>[]) {
@@ -605,14 +806,15 @@ export async function renderCaptionedVideo(
   validateStyledCaptionTiming(captions);
   const settings = normalizeVideoExportSettings(settingsInput);
   const appearance = normalizeCaptionAppearance(appearanceInput);
-  const capabilities = await probeVideoExportCapabilities(project, true);
+  callbacks.onStage?.('export.capabilities');
+  const capabilities = await resolveRenderCapabilities(project, appearance, settings);
   if (!capabilities.supported) throw new Error(capabilities.blockingReason || 'Captioned-video export is not available on this PC.');
   requireCaptionFont(capabilities.fonts, appearance);
   const dimensions = resolveVideoDimensions(capabilities.source.displayWidth, capabilities.source.displayHeight, settings.resolution);
   const outputFps = settings.frameRate === 'source' ? capabilities.source.frameRate : settings.frameRate;
   let encoder = chooseEncoder(capabilities, settings);
   const estimatedBytes = estimateVideoExportBytes(capabilities.source, settings);
-  const freeBytes = await diskFreeBytes(config.exportDir);
+  const freeBytes = capabilities.availableDiskBytes;
   const reserveBytes = Math.max(256 * 1024 * 1024, Math.ceil(estimatedBytes * 1.25));
   if (freeBytes > 0 && freeBytes < reserveBytes) {
     throw new Error(`Not enough free disk space for this export. Studio estimates about ${Math.ceil(estimatedBytes / 1024 / 1024)} MB and keeps extra safety space while rendering.`);
@@ -627,67 +829,231 @@ export async function renderCaptionedVideo(
   const partialPath = path.join(workDir, `${filename}.partial.mp4`);
   try {
     await emitProgress(callbacks, 2, 'Preparing caption appearance and output settings…');
+    callbacks.onStage?.('export.fonts');
     const fontDirectory = await prepareCaptionFonts(workDir, appearance);
     await emitProgress(callbacks, 2, 'Checking caption bounds before rendering…');
+    callbacks.onStage?.('export.overflow');
+    const assDocument = buildAssDocument(captions, appearance, dimensions.width, dimensions.height);
     try {
-      await validateCaptionOverflow({ captions, appearance, width: dimensions.width, height: dimensions.height, fontDirectory, workDir, shouldCancel: callbacks.shouldCancel, cacheScope: project.id });
+      await validateCaptionOverflow({
+        captions,
+        appearance,
+        width: dimensions.width,
+        height: dimensions.height,
+        fontDirectory,
+        workDir,
+        shouldCancel: callbacks.shouldCancel,
+        cacheScope: project.id,
+        compiledDocument: assDocument,
+      });
     } catch (error) {
       throwIfCancelled(callbacks);
       throw error;
     }
-    await fs.writeFile(assPath, buildAssDocument(captions, appearance, dimensions.width, dimensions.height), 'utf8');
+    callbacks.onStage?.('export.ass');
+    await fs.writeFile(assPath, assDocument, 'utf8');
     throwIfCancelled(callbacks);
 
-    const render = async () => {
-      await fs.rm(partialPath, { force: true }).catch(() => {});
-      await runFfmpegRender(
-        buildRenderArgs(project, assPath, partialPath, fontDirectory, settings, capabilities.source, encoder, dimensions.width, dimensions.height, outputFps),
-        capabilities.source.durationMs,
-        callbacks,
-      );
+    const isCancelled = () => Boolean(callbacks.shouldCancel?.());
+    const sourcePath = projectMediaPath(project);
+    let smartContext: { ffmpegVersion: string; fontDirectorySha256: string } | null = null;
+    const ensureSmartContext = async () => {
+      if (smartContext) return smartContext;
+      try {
+        const [ffmpegVersion, fontDirectorySha256] = await Promise.all([
+          cachedFfmpegVersion(),
+          hashSmartRenderFontDirectory(fontDirectory),
+        ]);
+        smartContext = { ffmpegVersion, fontDirectorySha256 };
+        return smartContext;
+      } catch {
+        return null;
+      }
     };
+    const computeIdentity = async (
+      plan: ReturnType<typeof buildRenderPlan>,
+      useNvdec: boolean,
+    ) => {
+      if (!plan.gridEligible) return null;
+      const ctx = await ensureSmartContext();
+      if (!ctx) return null;
+      return computeSmartRenderIdentity({
+        ffmpegPath: config.ffmpegPath,
+        ffmpegVersion: ctx.ffmpegVersion,
+        sourceMedia: {
+          filename: project.media.filename,
+          size: project.media.size,
+          originalName: project.media.originalName,
+        },
+        renderArgs: {
+          width: dimensions.width,
+          height: dimensions.height,
+          videoFilters: plan.stableVideoFilters,
+          fontDirectorySha256: ctx.fontDirectorySha256,
+          encoderArgs: plan.encoderArgs,
+          colorArgs: plan.colorArgs,
+          audioArgs: plan.audioArgs,
+          fpsMode: plan.fpsMode,
+          metadataArgs: plan.metadataArgs,
+        },
+        decodeMode: useNvdec ? 'nvdec' : 'cpu',
+      });
+    };
+
+    const verifyPartialAndHash = async () => {
+      throwIfCancelled(callbacks);
+      callbacks.onStage?.('export.verify');
+      const hashAbort = new AbortController();
+      const hashTask = callbacks.beforePublish
+        ? hashExportFile(partialPath, callbacks.shouldCancel, hashAbort.signal)
+        : undefined;
+      hashTask?.catch(() => {});
+      let verified: Awaited<ReturnType<typeof validateRenderedVideo>>;
+      try {
+        await emitProgress(callbacks, 97, 'Verifying video, audio, dimensions, and duration…');
+        verified = await validateRenderedVideo(partialPath, dimensions.width, dimensions.height, capabilities.source, settings);
+        throwIfCancelled(callbacks);
+        await decodeSpotCheck(partialPath, verified.result.durationMs);
+        throwIfCancelled(callbacks);
+      } catch (error) {
+        hashAbort.abort();
+        if (hashTask) await hashTask.catch(() => {});
+        throw error;
+      }
+      return { verified, hashTask, hashAbort };
+    };
+
+    const coldRenderAndVerify = async (activeEncoder: VideoExportEncoderCapability) => {
+      const initialUseNvdec = shouldUseNvdecDecode(activeEncoder, capabilities.source);
+      return runWithNvdecFallback({
+        useNvdec: initialUseNvdec,
+        isCancelled,
+        attempt: async (useNvdec) => {
+          const plan = buildRenderPlan(
+            project, assPath, partialPath, fontDirectory, settings, capabilities.source,
+            activeEncoder, dimensions.width, dimensions.height, outputFps, useNvdec,
+          );
+          await fs.rm(partialPath, { force: true }).catch(() => {});
+          await runFfmpegRender(plan.args, capabilities.source.durationMs, callbacks);
+          const output = await verifyPartialAndHash();
+          return { ...output, plan, useNvdec };
+        },
+      });
+    };
+
+    callbacks.onStage?.('export.render');
+    let verified: Awaited<ReturnType<typeof validateRenderedVideo>>;
+    let hashTask: Promise<{ sha256: string; sizeBytes: number }> | undefined;
+    let hashAbort: AbortController | undefined;
+    let finalPlan: ReturnType<typeof buildRenderPlan> | undefined;
+    let finalUseNvdec = false;
+
+    const initialUseNvdec = shouldUseNvdecDecode(encoder, capabilities.source);
+    const initialPlan = buildRenderPlan(
+      project, assPath, partialPath, fontDirectory, settings, capabilities.source,
+      encoder, dimensions.width, dimensions.height, outputFps, initialUseNvdec,
+    );
+    let smartUsed = false;
+    const initialIdentity = await computeIdentity(initialPlan, initialUseNvdec);
+    if (initialIdentity) {
+      const smart = await trySmartReExport({
+        projectId: project.id,
+        identityHash: initialIdentity,
+        sourcePath,
+        assDocument,
+        workDir,
+        partialPath,
+        coldVfChain: initialPlan.videoFilters.join(','),
+        encoder: encoder.encoder,
+        encoderArgs: initialPlan.encoderArgs,
+        colorArgs: initialPlan.colorArgs,
+        durationMs: capabilities.source.durationMs,
+        settings,
+        decodeMode: initialUseNvdec ? 'nvdec' : 'cpu',
+        shouldCancel: callbacks.shouldCancel,
+      });
+      if (smart.used) {
+        try {
+          ({ verified, hashTask, hashAbort } = await verifyPartialAndHash());
+          finalPlan = initialPlan;
+          finalUseNvdec = initialUseNvdec;
+          smartUsed = true;
+        } catch (error) {
+          throwIfCancelled(callbacks);
+          await fs.rm(partialPath, { force: true }).catch(() => {});
+          callbacks.onStage?.('export.render');
+        }
+      }
+    }
+
+    if (!smartUsed) {
+      try {
+        ({ verified, hashTask, hashAbort, plan: finalPlan, useNvdec: finalUseNvdec } = await coldRenderAndVerify(encoder));
+      } catch (error) {
+        throwIfCancelled(callbacks);
+        if (settings.encoder !== 'auto' && encoder.hardware) {
+          invalidateEncoderProbeCache(encoder.encoder);
+          throw error;
+        }
+        const fallback = settings.encoder === 'auto' && encoder.hardware ? softwareEncoder(capabilities, settings.codec) : undefined;
+        if (!fallback || (error instanceof Error && error.message === 'Video export cancelled.')) throw error;
+        encoder = fallback;
+        callbacks.onStage?.('export.render-retry');
+        await emitProgress(callbacks, 3, `The preferred GPU encoder could not finish this render. Retrying safely with ${fallback.label.toLowerCase()} encoding…`);
+        ({ verified, hashTask, hashAbort, plan: finalPlan, useNvdec: finalUseNvdec } = await coldRenderAndVerify(encoder));
+      }
+    }
 
     try {
-      await render();
+      throwIfCancelled(callbacks);
+      await emitProgress(callbacks, 99, 'Finalizing export…');
+      throwIfCancelled(callbacks);
+      const result: VideoExportResult = {
+        filename,
+        url: `/exports/${encodeURIComponent(filename)}`,
+        sizeBytes: verified!.sizeBytes,
+        width: verified!.result.displayWidth,
+        height: verified!.result.displayHeight,
+        frameRate: verified!.result.frameRate,
+        videoCodec: settings.codec,
+        encoder: encoder.encoder,
+        audioCodec: verified!.result.audioCodecs[0] || null,
+        durationMs: verified!.result.durationMs,
+        createdAt: new Date().toISOString(),
+      };
+      let publishedSha256: string | undefined;
+      if (callbacks.beforePublish) {
+        const hashed = await hashTask!;
+        if (hashed.sizeBytes !== result.sizeBytes) throw new Error('The verified video changed before publication.');
+        publishedSha256 = hashed.sha256;
+        throwIfCancelled(callbacks);
+        callbacks.onStage?.('export.publish');
+        await callbacks.beforePublish(result, hashed.sha256);
+      } else {
+        callbacks.onStage?.('export.publish');
+      }
+      throwIfCancelled(callbacks);
+      await fs.rename(partialPath, finalPath);
+      if (finalPlan?.gridEligible) {
+        const manifestIdentity = await computeIdentity(finalPlan, finalUseNvdec);
+        if (manifestIdentity) {
+          await recordSmartRenderManifest({
+            projectId: project.id,
+            identityHash: manifestIdentity,
+            sourcePath,
+            exportFilename: filename,
+            assDocument,
+            sha256: publishedSha256,
+            shouldCancel: callbacks.shouldCancel,
+          });
+        }
+      }
+      return result;
     } catch (error) {
-      throwIfCancelled(callbacks);
-      const fallback = settings.encoder === 'auto' && encoder.hardware ? softwareEncoder(capabilities, settings.codec) : undefined;
-      if (!fallback || error instanceof Error && error.message === 'Video export cancelled.') throw error;
-      encoder = fallback;
-      await emitProgress(callbacks, 3, `The preferred GPU encoder could not finish this render. Retrying safely with ${fallback.label.toLowerCase()} encoding…`);
-      await render();
+      hashAbort?.abort();
+      if (hashTask) await hashTask.catch(() => {});
+      throw error;
     }
-
-    throwIfCancelled(callbacks);
-    await emitProgress(callbacks, 97, 'Verifying video, audio, dimensions, and duration…');
-    const verified = await validateRenderedVideo(partialPath, dimensions.width, dimensions.height, capabilities.source, settings);
-    throwIfCancelled(callbacks);
-    await decodeSpotCheck(partialPath, verified.result.durationMs);
-    throwIfCancelled(callbacks);
-    await emitProgress(callbacks, 99, 'Finalizing export…');
-    throwIfCancelled(callbacks);
-    const result: VideoExportResult = {
-      filename,
-      url: `/exports/${encodeURIComponent(filename)}`,
-      sizeBytes: verified.sizeBytes,
-      width: verified.result.displayWidth,
-      height: verified.result.displayHeight,
-      frameRate: verified.result.frameRate,
-      videoCodec: settings.codec,
-      encoder: encoder.encoder,
-      audioCodec: verified.result.audioCodecs[0] || null,
-      durationMs: verified.result.durationMs,
-      createdAt: new Date().toISOString(),
-    };
-    if (callbacks.beforePublish) {
-      const hashed = await hashExportFile(partialPath, callbacks.shouldCancel);
-      if (hashed.sizeBytes !== result.sizeBytes) throw new Error('The verified video changed before publication.');
-      throwIfCancelled(callbacks);
-      await callbacks.beforePublish(result, hashed.sha256);
-    }
-    throwIfCancelled(callbacks);
-    await fs.rename(partialPath, finalPath);
-    return result;
   } finally {
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
