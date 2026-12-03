@@ -233,3 +233,19 @@ test('fails closed without printing raw Git errors when history cannot be read',
   assert.ok(!result.output.includes('Public-readiness check passed'), result.output);
   assert.ok(!result.output.includes(syntheticSecret), 'Git stderr must not disclose matched values');
 });
+
+test('streams large Git patch histories without missing secrets across chunk boundaries', (t) => {
+  const { root } = createFixture(t);
+  const padding = `${'p'.repeat(1023)}\n`.repeat(255);
+  const syntheticBody = 'C'.repeat(64);
+  commitFile(
+    root,
+    'large-fixture.txt',
+    `${padding}-----BEGIN PRIVATE KEY-----\n${syntheticBody}\n-----END PRIVATE KEY-----\n${padding}`,
+  );
+  removeFile(root, 'large-fixture.txt');
+  const result = scan(root);
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /private key block pattern found in Git history/);
+  assert.ok(!result.output.includes(syntheticBody), 'Streaming history scan must not disclose private-key material');
+});

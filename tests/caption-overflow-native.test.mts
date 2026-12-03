@@ -3,10 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { createHash } from 'node:crypto';
 import { buildCaptionWordTiming, DEFAULT_CAPTION_APPEARANCE, type CaptionSegment, type TimedToken } from '@kcs/shared';
-const LEGACY_NOTO_SANS_KHMER_REGULAR_SHA256 = 'b122766dedf4af57abc999c04c43eeaef48571c013ef1f388d9d7e6cffc6690a';
+// Both inspected regular faces omit U+00A0 from their Unicode cmap.
+const NOTO_FACES_WITH_UNMAPPED_NBSP = new Set([
+  'b122766dedf4af57abc999c04c43eeaef48571c013ef1f388d9d7e6cffc6690a',
+  '32a8e02db082dc5e34e776a608ea49106cebcd03f5c983297c79c7f6aae8edb3',
+]);
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'caption-overflow-native-'));
 process.env.STHANG_STUDIO_STATE_ROOT = root;
 process.env.STHANG_STUDIO_ENV_FILE = path.join(root, 'missing.env');
@@ -15,23 +20,143 @@ const { validateCaptionOverflow, CaptionOverflowError, invalidateCaptionOverflow
 const { planCaptionOverflowBatches } = await import('../apps/server/src/services/caption-overflow-batches.js');
 after(async () => { invalidateCaptionOverflowCache(); await fs.rm(root, { recursive: true, force: true }); });
 const fonts = await fontCapabilities();
-const font = fonts.find((item) => item.available && item.boldAvailable);
+const geometryFamily = process.platform === 'win32' ? 'Leelawadee UI' : process.platform === 'linux' ? 'Noto Sans Khmer' : undefined;
+const font = fonts.find((item) => item.available && item.boldAvailable && (!geometryFamily || item.name === geometryFamily));
 assert.ok(font, 'A reviewed regular and bold Khmer font is required.');
 const appearance = { ...DEFAULT_CAPTION_APPEARANCE, fontFamily: font.name, fontSize1080: 64, outlineWidth1080: 0, shadowWidth1080: 0, bold: false };
 const fontDirectory = await prepareCaptionFonts(root, appearance);
 const base = { width: 360, height: 640, fontDirectory, workDir: root, appearance };
 const cue = (text: string) => ({ id: 'test', text, startMs: 100, endMs: 1800 });
 
+test('pure word-fill RGB changes share one real probe state and preserve native fit and overflow', async () => {
+  for (const [word, overflow] of [['Hi', false], ['WIDESTWINDOW', true]] as const) {
+    const caption = cue(word + ' OK');
+    const wordTiming = buildCaptionWordTiming(caption, [
+      { id: 'a', text: word, startMs: 100, endMs: 460, spaceBefore: false, timingSource: 'stt' },
+      { id: 'b', text: 'OK', startMs: 550, endMs: 1100, spaceBefore: true, timingSource: 'stt' },
+    ]);
+    assert.ok(wordTiming);
+    const captions = [{ ...caption, wordTiming }];
+    for (const highlightColor of ['#000000', '#FFFFFF', '#D7FF4F']) {
+      const style = { ...appearance, textColor: '#804080', highlightMode: 'word' as const, fontSize1080: 120, highlightColor };
+      const states = new Map<string, number[]>();
+      const document = buildAssDocument(captions, style, base.width, base.height, undefined, undefined, states);
+      const lines = document.split('\n').filter((line) => line.startsWith('Dialogue:'));
+      assert.ok(new Set(lines.map((line) => line.split(',').slice(9).join(','))).size >= 3);
+      const probe = buildCaptionOverflowProbe(document, base.width, base.height, 512, 512, states);
+      assert.equal(probe.count, 1);
+      assert.deepEqual(probe.captionGroups, [[[0]]]);
+      assert.ok(probe.document.includes(lines[0].split(',').slice(9).join(',')), 'measure the actual first paint');
+      const result = validateCaptionOverflow({ ...base, captions, appearance: style, collectIssues: true });
+      if (overflow) await assert.rejects(result, (error) => error instanceof CaptionOverflowError && error.kind === 'overflow'
+        && error.captionGroups[0]?.[0] === caption.id);
+      else await result;
+    }
+  }
+});
+
+test('fit cache reuses individual padded states, measures only misses and preserves request budgets and diagnostic indices', async (t) => {
+  const spawn = childProcess.spawn;
+  const counts: number[] = [];
+  const hook = t.mock.method(childProcess, 'spawn', (exe, args, options) => {
+    counts.push(Number(args[args.indexOf('-frames:v') + 1]));
+    return spawn(exe, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+  const request = { ...base, cacheScope: 'state-fit', allowBatches: false, collectIssues: true };
+  const captions = ['one', 'two', 'three', 'four'].map((text, i) => ({
+    id: text, text, startMs: i * 1000, endMs: (i + 1) * 1000,
+  }));
+  await validateCaptionOverflow({ ...request, captions: captions.slice(0, 3) });
+  await validateCaptionOverflow({ ...request, captions: captions.slice(1, 3) });
+  assert.deepEqual(counts, [3]);
+  await validateCaptionOverflow({ ...request, captions: captions.slice(2) });
+  assert.deepEqual(counts, [3, 1]);
+  const spaces = { ...cue('\u00a0'.repeat(2000)), startMs: 5000, endMs: 5100 };
+  await assert.rejects(validateCaptionOverflow({ ...request, captions: [captions[0], spaces] }),
+    (error) => error instanceof CaptionOverflowError && error.kind === 'unverifiable');
+  assert.deepEqual(counts, [3, 1]);
+  // A safe but larger pad changes the physical measurement even for identical paint.
+  await validateCaptionOverflow({ ...request, captions: [captions[0], { ...spaces, text: '\u00a0'.repeat(60) }] });
+  assert.deepEqual(counts, [3, 1, 1]);
+  const fresh = { ...captions[1], text: 'new' };
+  const large = { ...captions[2], text: 'W'.repeat(20) }; // Outside the video, inside the inspection guard.
+  await assert.rejects(validateCaptionOverflow({ ...request, captions: [captions[0], fresh, large] }),
+    (error) => error instanceof CaptionOverflowError && error.kind === 'overflow' && error.captionGroups[0]?.[0] === large.id);
+  await validateCaptionOverflow({ ...request, captions: [fresh] });
+  assert.deepEqual(counts.slice(-2), [2, 1], 'a failed run cannot seed even its fitting state');
+  invalidateCaptionOverflowCache(request.cacheScope);
+  await validateCaptionOverflow({ ...request, captions: captions.slice(0, 2) });
+  assert.equal(counts.at(-1), 2);
+});
+
+test('a cached native document cannot bypass the guard for a nonpainting NBSP-only cue', async () => {
+  const clean = [cue('hello')];
+  const padded = [...clean, { ...cue('\u00a0'.repeat(2000)), startMs: 2000, endMs: 2200 }];
+  assert.equal(buildAssDocument(clean, appearance, base.width, base.height), buildAssDocument(padded, appearance, base.width, base.height));
+  await validateCaptionOverflow({ ...base, captions: clean, cacheScope: 'nbsp-budget' });
+  await assert.rejects(validateCaptionOverflow({ ...base, captions: padded, cacheScope: 'nbsp-budget' }),
+    (error) => error instanceof CaptionOverflowError && error.kind === 'unverifiable');
+  const overBudget = Array.from({ length: 101 }, (_, i) => ({
+    ...cue('\u00a0'.repeat(2000)), startMs: 2000 + 10 * i, endMs: 2010 + 10 * i,
+  }));
+  await assert.rejects(validateCaptionOverflow({ ...base, captions: [...clean, ...overBudget], cacheScope: 'nbsp-budget', allowBatches: false }),
+    (error) => error instanceof CaptionOverflowError && error.kind === 'unverifiable');
+});
+
+test('verified evidence avoids staged reads, resolves new whitespace metrics and rehashes on a stat mismatch', async (t) => {
+  const { preparePreviewFonts } = await import('../apps/server/src/services/caption-renderer.js');
+  const lease = await preparePreviewFonts(path.join(root, 'evidence'), appearance);
+  try {
+    assert.ok(lease.fontEvidence);
+    const request = { ...base, fontDirectory: lease.directory, fontEvidence: lease.fontEvidence, cacheScope: 'font-evidence' };
+    const target = path.join(lease.directory, lease.fontEvidence.files[0].name);
+    const data = await fs.readFile(target);
+    assert.equal(lease.fontEvidence.files[0].sha256, createHash('sha256').update(data).digest('hex'));
+    assert.equal(lease.fontEvidence.signature, createHash('sha256').update(lease.fontEvidence.files[0].name).update('\0').update(data).update('\0').digest('hex'));
+    await validateCaptionOverflow({ ...request, captions: [cue('hello')] });
+    let reads = 0;
+    const read = fs.readFile.bind(fs);
+    t.mock.method(fs, 'readFile', (file, options) => {
+      if (file === target) reads++;
+      return read(file, options);
+    });
+    await validateCaptionOverflow({ ...request, captions: [cue('hello\u00a0world')] });
+    assert.equal(reads, 0);
+    await fs.utimes(target, new Date(0), new Date(0));
+    await validateCaptionOverflow({ ...request, captions: [cue('hello\u00a0world')] });
+    assert.equal(reads, 1);
+    await fs.writeFile(target, Buffer.alloc(data.length));
+    await assert.rejects(validateCaptionOverflow({ ...request, captions: [cue('hello')] }), CaptionOverflowError);
+    assert.equal(reads, 2);
+  } finally { lease.release(); }
+});
+
+test('verified layouts refresh on hit and evict only the oldest of 4096 project-scoped entries', async () => {
+  const { VerifiedCaptionLayouts } = await import('../apps/server/src/services/verified-caption-layouts.js');
+  const cache = new VerifiedCaptionLayouts();
+  for (let i = 0; i < 4096; i++) cache.remember(String(i), 'a');
+  assert.ok(cache.has('0', 'a'));
+  cache.remember('another', 'b');
+  assert.equal(cache.has('1', 'a'), false);
+  assert.equal(cache.has('0', 'b'), false);
+  assert.ok(cache.has('0', 'a'));
+  cache.invalidate('a');
+  assert.equal(cache.has('0', 'a'), false);
+  assert.ok(cache.has('another', 'b'));
+});
+
 test('native fit preserves words and permits legitimate internal-margin overhang', async () => {
   await validateCaptionOverflow({ ...base, captions: [cue('hello world')], appearance: { ...appearance, maxWidthPct: 30 } });
   await validateCaptionOverflow({ ...base, captions: [cue('ខ្ញុំចូលចិត្តប្រទេសកម្ពុជាខ្លាំងណាស់')] });
 });
 test('native horizontal overflow rejects instead of shrinking or splitting', async () => {
-  await assert.rejects(validateCaptionOverflow({ ...base, captions: [cue('SUBSCRIPTION')], appearance: { ...appearance, fontSize1080: 120 } }), CaptionOverflowError);
+  await assert.rejects(validateCaptionOverflow({ ...base, captions: [cue('WIDESTWINDOW')], appearance: { ...appearance, fontSize1080: 120 } }), CaptionOverflowError);
 });
 test('native vertical overflow and painted decorations reject', async () => {
   await assert.rejects(validateCaptionOverflow({ ...base, captions: [cue(Array(20).fill('hello').join('\n'))] }), CaptionOverflowError);
-  await assert.rejects(validateCaptionOverflow({ ...base, captions: [cue('SUBSCRIPTION')], appearance: { ...appearance, fontSize1080: 112, maxWidthPct: 100, backgroundEnabled: true, backgroundOpacity: 0.5, backgroundPadding1080: 28 } }), CaptionOverflowError);
+  await assert.rejects(validateCaptionOverflow({ ...base, captions: [cue('WIDESTWINDOW')], appearance: { ...appearance, fontSize1080: 112, maxWidthPct: 100, backgroundEnabled: true, backgroundOpacity: 0.5, backgroundPadding1080: 28 } }), CaptionOverflowError);
 });
 test('black paint, faded motion and odd frame dimensions are measured', async () => {
   for (const motionPreset of ['fade', 'soft-pop', 'rise'] as const) {
@@ -119,7 +244,7 @@ test('ordinary 4K portrait captions fit with axis-specific native guards', async
         const [regular] = regularFaces;
         assert.ok(regular && regularFaces.length === 1, `Expected exactly one staged regular face for ${name}`);
         const sha256 = createHash('sha256').update(await fs.readFile(path.join(staged, regular.name))).digest('hex');
-        if (sha256 === LEGACY_NOTO_SANS_KHMER_REGULAR_SHA256) {
+        if (NOTO_FACES_WITH_UNMAPPED_NBSP.has(sha256)) {
           // The missing NBSP mapping makes the conservative allocation exceed the pixel cap.
           // Ink fits in a separate padded render; see docs/RELIABILITY-FOLLOWUP-20261118.md (item 2).
           await assert.rejects(validateCaptionOverflow(input), (error) => error instanceof CaptionOverflowError && error.kind === 'unverifiable');
@@ -177,7 +302,7 @@ test('finite native source measures every distinct state in a batch', async () =
   const captions = [cue('hello'), { ...cue('world'), id: 'second', startMs: 2000, endMs: 3000 }];
   await validateCaptionOverflow({ ...base, captions });
   await assert.rejects(validateCaptionOverflow({ ...base, captions: [...captions, {
-    ...cue('SUBSCRIPTION'), id: 'overflow-last', startMs: 4000, endMs: 5000,
+    ...cue('WIDESTWINDOW'), id: 'overflow-last', startMs: 4000, endMs: 5000,
   }], appearance: { ...appearance, fontSize1080: 120 } }), CaptionOverflowError);
 });
 
@@ -193,8 +318,8 @@ test('upstream finite source reaches EOF before an oversized output request', as
 test('layout diagnostics attribute duplicate native paint to each actual caption', async () => {
   const captions = [
     { ...cue('hello'), id: 'fits' },
-    { ...cue('SUBSCRIPTION'), id: 'late-one', startMs: 2000, endMs: 3000 },
-    { ...cue('SUBSCRIPTION'), id: 'late-two', startMs: 4000, endMs: 5000 },
+    { ...cue('WIDESTWINDOW'), id: 'late-one', startMs: 2000, endMs: 3000 },
+    { ...cue('WIDESTWINDOW'), id: 'late-two', startMs: 4000, endMs: 5000 },
   ];
   const a = { ...appearance, fontSize1080: 120 };
   const states = new Map<string, number[]>();
@@ -242,7 +367,7 @@ test('whole-overlap native batches preserve original IDs and identify a late ove
   const captions = [
     { ...cue('a'), id: 'fits-first', startMs: 100, endMs: 700 },
     { ...cue('b'), id: 'fits-second', startMs: 800, endMs: 1400 },
-    { ...cue('SUBSCRIPTION'), id: 'late-overflow', startMs: 1500, endMs: 2200 },
+    { ...cue('WIDESTWINDOW'), id: 'late-overflow', startMs: 1500, endMs: 2200 },
   ];
   const batches = planCaptionOverflowBatches(captions, 12);
   assert.deepEqual(batches.map((batch) => batch.captions.map((caption) => caption.id)),

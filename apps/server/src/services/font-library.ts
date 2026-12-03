@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { CaptionFontImportResult, VideoExportFontCapability } from '@kcs/shared';
 import { config } from '../config.js';
+import { createPrerequisiteCache } from './prerequisite-cache.js';
 
 export interface LocalCaptionFont extends VideoExportFontCapability {
   regularPath: string;
@@ -46,7 +47,7 @@ const KHMER_COVERAGE_SAMPLE = [
   0x17b6, 0x17bb, 0x17c1, 0x17d2, 0x17e0,
 ];
 
-let systemCache: { at: number; pending: Promise<LocalCaptionFont[]> } | null = null;
+const systemCache = createPrerequisiteCache<string, LocalCaptionFont[]>({ maxEntries: 1, ttlMs: SYSTEM_FONT_CACHE_MS });
 let importedCache: Promise<LocalCaptionFont[]> | null = null;
 
 async function unlinkFile(filePath: string) {
@@ -425,10 +426,8 @@ function systemFontRoots(): FontRoot[] {
   ];
 }
 
-async function scanSystemFonts() {
-  const now = Date.now();
-  if (systemCache && now - systemCache.at < SYSTEM_FONT_CACHE_MS) return systemCache.pending;
-  const pending = (async () => {
+function scanSystemFonts(staleWhileRevalidate = false) {
+  return systemCache.read('system', async () => {
     const roots = systemFontRoots();
     const faces = (await Promise.all(roots.map(scanRoot))).flat();
     const sources: VideoExportFontCapability['source'][] = ['user-installed', 'windows-system', 'macos-system', 'linux-system'];
@@ -440,14 +439,7 @@ async function scanSystemFonts() {
       seen.add(key);
       return true;
     });
-  })();
-  systemCache = { at: now, pending };
-  try {
-    return await pending;
-  } catch (error) {
-    systemCache = null;
-    throw error;
-  }
+  }, { staleWhileRevalidate });
 }
 
 async function scanImportedFaces() {
@@ -462,11 +454,11 @@ async function scanImportedFonts() {
 
 export function invalidateCaptionFontCache(options: { system?: boolean } = {}) {
   importedCache = null;
-  if (options.system) systemCache = null;
+  if (options.system) systemCache.invalidate();
 }
 
-export async function discoverCaptionFonts() {
-  const [imported, system] = await Promise.all([scanImportedFonts(), scanSystemFonts()]);
+export async function discoverCaptionFonts({ staleWhileRevalidate = false } = {}) {
+  const [imported, system] = await Promise.all([scanImportedFonts(), scanSystemFonts(staleWhileRevalidate)]);
   const seen = new Set<string>();
   return [...imported, ...system].filter((font) => {
     const key = familyKey(font.name);
@@ -515,6 +507,7 @@ export async function importCaptionFonts(files: Array<{ originalName: string; bu
     candidates.push({ face, kind: importKind(face), extension: extension as '.ttf' | '.otf', buffer: file.buffer, originalName: file.originalName });
   }
 
+  invalidateCaptionFontCache({ system: true });
   const [existingFaces, systemFonts] = await Promise.all([scanImportedFaces(), scanSystemFonts()]);
   const existingImportedFamilies = new Set(existingFaces.map((face) => familyKey(face.family)));
   const systemFamilies = new Set(systemFonts.map((font) => familyKey(font.name)));
@@ -595,6 +588,7 @@ export async function removeImportedCaptionFont(id: string) {
   const matching = faces.filter((face) => importedFontId(face.family) === id);
   if (!matching.length) throw new Error('That added font is no longer in Studio. Refresh the font list and try again.');
   const family = matching[0].family;
+  invalidateCaptionFontCache({ system: true });
   const systemMatch = (await scanSystemFonts()).some((font) => familyKey(font.name) === familyKey(family));
   if (systemMatch) {
     throw new Error(`“${family}” is also installed on this computer. Studio is keeping the added copy so saved projects cannot silently switch to a different local file with the same family name.`);

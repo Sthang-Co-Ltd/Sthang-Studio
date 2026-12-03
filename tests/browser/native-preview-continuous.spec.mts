@@ -1,7 +1,8 @@
 import { test, expect, type Page, type Route, type Request, type Browser, type BrowserContext } from '@playwright/test';
 import { buildCaptionWordTiming, planCaptionRenderStates, type CaptionProject, type CaptionSegment, type CaptionRenderState, type TimedToken } from '../../packages/shared/src/index.js';
-import { capabilities, cleanFixtures, installFixture, openProject, prepareFixtures, seek, type FixtureState } from './fixtures.mjs';
+import { capabilities, cleanFixtures, installFixture, openProject, prepareFixtures, seek, source, type FixtureState } from './fixtures.mjs';
 import { nativePreviewCatchupTimeoutMs } from '../../apps/web/src/native-preview-scheduler.js';
+import { normalizeMediaTimeMs } from '../../apps/web/src/caption-navigation.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +14,7 @@ test.beforeAll(prepareFixtures);
 test.afterAll(cleanFixtures);
 test.setTimeout(120_000);
 
-type Sample = { ms: number; wall: number; presentedMs: number | null; key: string | null; mode: string | null; src: string | null; preparing: boolean; paused: boolean; seeking: boolean; rate: number };
+type Sample = { ms: number; wall: number; presentedMs: number | null; key: string | null; mode: string | null; src: string | null; preparing: boolean; statusRole: string | null; paused: boolean; seeking: boolean; rate: number };
 type Playback = Pick<Sample, 'ms' | 'paused' | 'seeking' | 'rate'>;
 type Decode = Playback & { wall: number; src: string };
 type MediaReset = Playback & { type: string; wall: number; createdWall: number; trusted: boolean };
@@ -38,24 +39,26 @@ function cue(id: string, words: string[], start: number, duration: number): Capt
   return caption;
 }
 
-function configure(state: FixtureState, captions: CaptionSegment[]) {
+function configure(state: FixtureState, captions: CaptionSegment[], highlightMode: 'word' | 'off' = 'word') {
   const project = state.projects[0] as CaptionProject;
   project.captions = captions;
-  project.captionAppearance = { ...project.captionAppearance!, highlightMode: 'word', highlightColor: RED };
+  project.captionAppearance = { ...project.captionAppearance!, highlightMode, highlightColor: RED };
   project.transcript!.segments = structuredClone(captions);
   project.transcript!.fullText = captions.map((caption) => caption.text).join(' ');
-  return { project, paints: planCaptionRenderStates(captions, true).filter((paint) => paint.key) };
+  return { project, paints: planCaptionRenderStates(captions, highlightMode === 'word').filter((paint) => paint.key) };
 }
 
 // Delay the REAL decode, rather than replace it with a resolved fake. Sampling
 // runs independently of the test driver's expectations and media keeps playing.
 async function installProbe(page: Page, decodeDelay: number, decodeGate?: { src: string; releaseAtMs: number }) {
   await page.addInitScript(({ decodeDelay, decodeGate }) => {
+    // Init scripts execute in an isolated realm without module imports.
+    const milliseconds = (seconds: number) => Math.round(seconds * 1e6) / 1e3;
     const probe: Probe = { samples: [], decoded: [], dispatches: [], collecting: false, mediaResets: [] };
     (window as unknown as { __continuousPreview: Probe }).__continuousPreview = probe;
     const playback = (): Playback => {
       const video = document.querySelector('video');
-      return { ms: (video?.currentTime ?? 0) * 1000, paused: video?.paused ?? true,
+      return { ms: milliseconds(video?.currentTime ?? 0), paused: video?.paused ?? true,
         seeking: video?.seeking ?? false, rate: video?.playbackRate ?? 1 };
     };
     // Keep actual media-reset evidence from the initial decode through the
@@ -71,7 +74,7 @@ async function installProbe(page: Page, decodeDelay: number, decodeGate?: { src:
         const body = JSON.parse(init.body) as { timesMs: number[]; appearance: { highlightColor: string } };
         const video = document.querySelector('video');
         dispatch = { times: body.timesMs, color: body.appearance.highlightColor,
-          ms: (video?.currentTime ?? 0) * 1000, wall: performance.now(),
+          ms: milliseconds(video?.currentTime ?? 0), wall: performance.now(),
           paused: video?.paused ?? true, seeking: video?.seeking ?? false, rate: video?.playbackRate ?? 1, claimed: false,
           signalAbortedAtDispatch: init.signal?.aborted };
         probe.dispatches.push(dispatch);
@@ -83,7 +86,7 @@ async function installProbe(page: Page, decodeDelay: number, decodeGate?: { src:
       const response = await originalFetch.call(this, input, init);
       if (dispatch) {
         dispatch.responseWall = performance.now();
-        dispatch.responseMs = (document.querySelector('video')?.currentTime ?? 0) * 1000;
+        dispatch.responseMs = milliseconds(document.querySelector('video')?.currentTime ?? 0);
         dispatch.status = response.status;
       }
       return response;
@@ -103,7 +106,7 @@ async function installProbe(page: Page, decodeDelay: number, decodeGate?: { src:
             reject(new Error('The playing media did not reach the controlled decode boundary.'));
           }, 5000);
           const release = () => {
-            if ((document.querySelector('video')?.currentTime ?? 0) * 1000 >= decodeGate.releaseAtMs) {
+            if (milliseconds(document.querySelector('video')?.currentTime ?? 0) >= decodeGate.releaseAtMs) {
               clearTimeout(timeout);
               resolve();
             } else frame = requestAnimationFrame(release);
@@ -122,18 +125,19 @@ async function installProbe(page: Page, decodeDelay: number, decodeGate?: { src:
         presentedMs = null;
         const captureFrame: VideoFrameRequestCallback = (_now, metadata) => {
           if (observedVideo !== video) return;
-          presentedMs = metadata.mediaTime * 1000;
+          presentedMs = milliseconds(metadata.mediaTime);
           video.requestVideoFrameCallback(captureFrame);
         };
         video.requestVideoFrameCallback(captureFrame);
       }
       if (probe.collecting && video) {
         const surface = document.querySelector('.native-caption-surface');
-        probe.samples.push({ ms: video.currentTime * 1000, wall: performance.now(), presentedMs,
+        probe.samples.push({ ms: milliseconds(video.currentTime), wall: performance.now(), presentedMs,
           key: surface?.getAttribute('data-paint-key') ?? null,
           mode: surface?.getAttribute('data-preview-mode') ?? null,
           src: surface?.querySelector('img')?.getAttribute('src') ?? null,
           preparing: Boolean(document.querySelector('.native-preview-status')),
+          statusRole: document.querySelector('.native-preview-status')?.getAttribute('role') ?? null,
           paused: video.paused, seeking: video.seeking, rate: video.playbackRate });
       }
       requestAnimationFrame(sample);
@@ -169,9 +173,11 @@ test.afterEach(async ({ page, browser }, testInfo) => {
   if (diagnostics) await testInfo.attach('native-preview-clock-diagnostics', {
     body: JSON.stringify(diagnostics, null, 2), contentType: 'application/json',
   });
-  // Keep the page and its dispatch journal alive until held route callbacks
-  // finish. The context's owned-network guard remains installed throughout.
-  await page.unrouteAll({ behavior: 'wait' });
+  // Ignore remaining delayed route callbacks during teardown so Playwright does
+  // not deadlock waiting on an invalidated in-flight route when another
+  // concurrent callback finishes first. The context's owned-network guard
+  // remains installed throughout.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 // Generate authentic PNGs BEFORE the latency experiment. This models a known
@@ -381,7 +387,7 @@ async function nativeReferences(project: CaptionProject, paints: CaptionRenderSt
 }
 
 async function serveNativeReferences(page: Page, references: Awaited<ReturnType<typeof nativeReferences>>, delay: number,
-  beforeReply?: (request: RecordedRequest, route: Route) => Promise<number | void>) {
+  beforeReply?: (request: RecordedRequest, route: Route) => Promise<number | void>, highlightMode = 'word') {
   const requests: RecordedRequest[] = [];
   await page.route('**/api/video-export/landscape/preview', async (route) => {
     const admittedAt = performance.now();
@@ -390,7 +396,7 @@ async function serveNativeReferences(page: Page, references: Awaited<ReturnType<
     const times = body.timesMs as number[];
     const color = body.appearance.highlightColor as string;
     expect(body.resolution).toBe('source');
-    expect(body.appearance.highlightMode).toBe('word');
+    expect(body.appearance.highlightMode).toBe(highlightMode);
     // The browser records this synchronously when fetch starts. Reading the
     // live clock through Playwright here can cross a 100 ms word boundary.
     // Only lifecycle tests need an immediate held-request decision. Ordinary
@@ -413,8 +419,11 @@ async function serveNativeReferences(page: Page, references: Awaited<ReturnType<
     // Awaiting the lifecycle callback above still preserves its explicit gate.
     if (overrideDelay === undefined || overrideDelay === delay) await responseDelay;
     else await sleep(Math.max(0, overrideDelay - (performance.now() - admittedAt)));
-    // An intentionally superseded request may already have been aborted.
-    await route.fulfill({ json: { width: 640, height: 360, frames } }).catch(() => {});
+    // Let teardown/already-handled rejections propagate to Playwright's route
+    // wrapper instead of swallowing them: swallowing leaves the internal
+    // handledPromise unsettled. `unrouteAll({ behavior: 'ignoreErrors' })`
+    // absorbs teardown-time rejections cleanly.
+    await route.fulfill({ json: { width: 640, height: 360, frames } });
   });
   return requests;
 }
@@ -470,6 +479,396 @@ function assertNativeCorrespondence(samples: Sample[], paints: CaptionRenderStat
     expect(sample.ms, `Stale word at media time ${sample.ms}`).toBeLessThanOrEqual(paint!.endMs + 40);
   }
 }
+
+test('an interrupted negotiated preview confirms the visible frame once in JSON and later cues still paint', async ({ page }) => {
+  const state = await installFixture(page);
+  const { project, paints } = configure(state, [cue('first', ['alpha'], 0, 1000), cue('later', ['beta'], 3000, 900)]);
+  const references = await nativeReferences(project, paints);
+  const advertised = { 'X-Studio-Preview-Stream': '16' };
+  const reply = (route: Route) => {
+    const { timesMs } = route.request().postDataJSON() as { timesMs: number[] };
+    return route.fulfill({ headers: advertised, json: { width: 640, height: 360,
+      frames: timesMs.map(atMs => ({ ...references.get(RED + ':' + atMs)!, atMs })) } });
+  };
+  await page.route('**/api/video-export/second/preview', route => route.fulfill({ headers: advertised,
+    json: { width: 640, height: 360, frames: route.request().postDataJSON().timesMs.map((atMs: number) => ({
+      ...references.get(RED + ':0')!, atMs,
+    })) } }));
+  const requests: { streaming: boolean; times: number[] }[] = [];
+  let interrupted = false;
+  await page.route('**/api/video-export/landscape/preview', async route => {
+    const request = route.request();
+    const times = request.postDataJSON().timesMs as number[];
+    const streaming = request.headers().accept.includes('application/x-ndjson');
+    requests.push({ streaming, times });
+    if (streaming && times.includes(0) && !interrupted) {
+      interrupted = true;
+      const events = [{ type: 'meta', width: 640, height: 360 }, { type: 'error',
+        code: 'CAPTION_PREVIEW_STREAM_INTERRUPTED', error: 'Caption preview timed out.' }];
+      return route.fulfill({ headers: advertised, contentType: 'application/x-ndjson',
+        body: events.map(event => JSON.stringify(event)).join('\n') + '\n' });
+    }
+    return reply(route);
+  });
+  await openProject(page, 'second');
+  await expect(page.locator('.native-caption-surface')).toHaveAttribute('data-preview-mode', 'exact');
+  await page.getByRole('button', { name: 'Back to Home', exact: true }).click();
+  await page.getByRole('button', { name: /Audit landscape/ }).click();
+  const surface = page.locator('.native-caption-surface');
+  await expect(surface.locator('img')).toHaveAttribute('src', 'data:image/png;base64,' + references.get(RED + ':0')!.png);
+  expect(interrupted).toBe(true);
+  expect(requests.filter(request => !request.streaming && request.times.includes(0))).toEqual([{ streaming: false, times: [0] }]);
+  await seek(page, 3200);
+  await expect(surface.locator('img')).toHaveAttribute('src', 'data:image/png;base64,' + references.get(RED + ':3000')!.png);
+  await expect(surface).toHaveAttribute('data-preview-mode', 'exact');
+});
+
+test('negotiated streaming presents the opening word before the tail and covers 30 Khmer words across 20 ms gaps', async ({ page }) => {
+  const state = await installFixture(page);
+  const words = 'ថ្ងៃ យប់ ផ្កា ទឹក ដី ភ្លើង ផ្ទះ ផ្លូវ ភ្នំ ស្រែ ស្រូវ ត្រី បាយ ម្ហូប សៀវភៅ ប៊ិច ដៃ ជើង មុខ ភ្នែក មាត់ សក់ លេខ ពណ៌ ខៀវ ក្រហម ស ខ្មៅ មាស ប្រាក់'.split(' ');
+  const captions = Array.from({ length: words.length / 2 }, (_, i) => cue('km-' + i, words.slice(2 * i, 2 * i + 2), i * 240, 110));
+  const { project, paints } = configure(state, captions);
+  expect(paints).toHaveLength(30);
+  expect(paints.every((p) => p.activeWordOffsets?.length === 1)).toBe(true);
+  const references = await nativeReferences(project, paints);
+  await installProbe(page, 0);
+
+  // route.fulfill buffers the entire fixture payload. Re-deliver those same
+  // bytes on the browser's ReadableStream clock, keeping the owned network
+  // guard, real fetch negotiation, image decoder and video clock in the test.
+  type Wire = { frames: number; done: boolean; cancelled: boolean; busyReplies: number };
+  await page.addInitScript(() => {
+    const wires: Wire[] = [];
+    (window as unknown as { previewWires: Wire[] }).previewWires = wires;
+    const fetch = window.fetch;
+    window.fetch = async function (input, init) {
+      const response = await fetch.call(this, input, init);
+      if (!response.ok || !response.headers.get('content-type')?.includes('application/x-ndjson')) return response;
+      const active = wires.find((w) => !w.done && !w.cancelled);
+      if (active) {
+        active.busyReplies++;
+        return Response.json({ error: 'Caption preview is busy.' }, { status: 429 });
+      }
+      const lines = (await response.text()).trimEnd().split('\n');
+      const wire: Wire = { frames: 0, done: false, cancelled: false, busyReplies: 0 };
+      wires.push(wire);
+      const encoder = new TextEncoder();
+      let timer = 0;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const send = (line: string) => controller.enqueue(encoder.encode(line + '\n'));
+          send(lines[0]);
+          const next = () => {
+            send(lines[++wire.frames]);
+            if (wire.frames === lines.length - 2) {
+              send(lines.at(-1)!);
+              wire.done = true;
+              controller.close();
+            } else timer = window.setTimeout(next, 45);
+          };
+          timer = window.setTimeout(next, 250);
+        },
+        cancel() { wire.cancelled = true; clearTimeout(timer); },
+      });
+      return new Response(body, { headers: response.headers });
+    };
+  });
+  // Learn the capability from an ordinary JSON response before a different
+  // project's genuinely cold opening. No pre-seeding the scheduler or cache.
+  const advertised = { 'X-Studio-Preview-Stream': '16' };
+  await page.route('**/api/video-export/second/preview', (route) => {
+    const sample = references.get(RED + ':0')!;
+    const frames = route.request().postDataJSON().timesMs.map((atMs: number) => ({ ...sample, atMs }));
+    return route.fulfill({ headers: advertised, json: { width: 640, height: 360, frames } });
+  });
+  const batches: number[][] = [];
+  await page.route('**/api/video-export/landscape/preview', (route) => {
+    const request = route.request();
+    expect(request.method()).toBe('POST');
+    expect(request.headers().accept).toBe('application/x-ndjson, application/json');
+    expect(request.headers()['content-type']).toBe('application/json');
+    const times = request.postDataJSON().timesMs as number[];
+    batches.push(times);
+    const frames = times.map((atMs) => ({ type: 'frame', ...references.get(RED + ':' + atMs)! }));
+    const events = [{ type: 'meta', width: 640, height: 360 }, ...frames, { type: 'done' }];
+    return route.fulfill({ headers: advertised, contentType: 'application/x-ndjson', body: events.map((event) => JSON.stringify(event)).join('\n') + '\n' });
+  });
+  await openProject(page, 'second');
+  await expect(page.locator('.native-caption-surface')).toHaveAttribute('data-preview-mode', 'exact');
+  await page.getByRole('button', { name: 'Back to Home', exact: true }).click();
+  await page.getByRole('button', { name: /Audit landscape/ }).click();
+  await page.waitForFunction(() => document.querySelector('.native-caption-surface')?.getAttribute('data-preview-mode') === 'exact'
+    && (document.querySelector('video')?.readyState ?? 0) >= 2);
+
+  const pass = await page.evaluate(async (expected) => {
+    const wires = (window as unknown as { previewWires: Wire[] }).previewWires;
+    const probe = (window as unknown as { __continuousPreview: Probe }).__continuousPreview;
+    const opening = { ...wires[0] };
+    const video = document.querySelector('video')!;
+    const observed = new Set<number>();
+    const mismatches: number[] = [];
+    let preparing = 0;
+    const banner = () => { if (document.querySelector('.native-preview-status')?.textContent?.includes('Preparing caption preview')) preparing++; };
+    const notices = new MutationObserver(banner);
+    notices.observe(document.body, { childList: true, subtree: true, characterData: true });
+    probe.collecting = true;
+    try {
+      video.muted = true;
+      await video.play();
+      // Registered after the player's play handler. Inspect the DOM on the
+      // first paint opportunity inside each word (and every subsequent one).
+      await new Promise<void>((resolve) => {
+        const sample = () => {
+          const ms = Math.round(video.currentTime * 1e6) / 1e3;
+          const word = expected.find((p) => p.atMs <= ms && ms < p.endMs);
+          if (word) {
+            observed.add(word.atMs);
+            const surface = document.querySelector('.native-caption-surface');
+            if (surface?.getAttribute('data-preview-mode') !== 'exact' || surface.getAttribute('data-paint-key') !== word.key
+              || surface.querySelector('img')?.getAttribute('src') !== word.src) mismatches.push(ms);
+          }
+          if (ms >= expected.at(-1)!.endMs) resolve();
+          else requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      });
+    } finally {
+      notices.disconnect();
+      probe.collecting = false;
+      video.pause();
+    }
+    return { opening, wires, observed: [...observed], mismatches, preparing,
+      failures: probe.dispatches.filter((d) => d.abortWall !== undefined || d.status !== 200).map((d) => d.times) };
+  }, paints.map((p) => ({ atMs: p.atMs, endMs: p.endMs, key: p.paintKey!, src: 'data:image/png;base64,' + references.get(RED + ':' + p.atMs)!.png })));
+  expect(batches[0]).toEqual(paints.slice(0, 16).map((p) => p.atMs));
+  expect(pass.opening.frames).toBeGreaterThan(0);
+  expect(pass.opening.frames).toBeLessThan(16);
+  expect(pass.opening.done).toBe(false);
+  expect(pass.observed).toEqual(paints.map((p) => p.atMs));
+  expect(pass.mismatches).toEqual([]);
+  expect(pass.preparing).toBe(0);
+  expect(pass.failures).toEqual([]);
+  expect(pass.wires.every((w) => w.done && !w.cancelled && w.busyReplies === 0)).toBe(true);
+});
+
+test('paused browser probe timestamps match the client media clock at decimal boundaries', async ({ page }) => {
+  await installFixture(page);
+  await installProbe(page, 0);
+  await openProject(page);
+  for (const seconds of [0.29, 0.57, 1.14]) {
+    const sample = await page.locator('video').evaluate(async (video: HTMLVideoElement, seconds) => {
+      const probe = (window as unknown as { __continuousPreview: Probe }).__continuousPreview;
+      probe.collecting = true;
+      video.currentTime = seconds;
+      await new Promise((resolve) => video.addEventListener('seeked', resolve, { once: true }));
+      await new Promise(requestAnimationFrame);
+      probe.collecting = false;
+      return probe.samples.at(-1)!.ms;
+    }, seconds);
+    expect(sample).toBe(normalizeMediaTimeMs(seconds));
+  }
+});
+
+test('static singleton stays in flight through short gaps and presents its own decoded pixels', async ({ page }) => {
+  const fixture = await installFixture(page);
+  const { project, paints } = configure(fixture, [
+    { id: 'a', text: 'First', startMs: 200, endMs: 1000 },
+    { id: 'b', text: 'Second', startMs: 1040, endMs: 1600 },
+    { id: 'c', text: 'Third', startMs: 1620, endMs: 2300 },
+    { id: 'd', text: 'Fourth', startMs: 2330, endMs: 3200 },
+  ], 'off');
+  const references = await nativeReferences(project, paints);
+  const second = `data:image/png;base64,${references.get(RED + ':1040')!.png}`;
+  await installProbe(page, 0, { src: second, releaseAtMs: 1090 });
+  await serveNativeReferences(page, references, 40, undefined, 'off');
+  await openProject(page);
+  await expect(page.locator('.native-caption-image')).toHaveAttribute('alt', 'First');
+  await page.waitForFunction(() => (window as unknown as { __continuousPreview: Probe }).__continuousPreview.dispatches
+    .some((d) => d.times[0] === 1040 && d.status === 200 && !d.abortWall));
+  const samples = await playThrough(page, 2900);
+  assertNativeCorrespondence(samples, paints, references);
+  const dispatches = await page.evaluate(() => (window as unknown as { __continuousPreview: Probe }).__continuousPreview.dispatches);
+  const opening = dispatches.filter((d) => d.times.includes(1040) && (d.abortWall === undefined || d.abortWall >= samples[0].wall));
+  expect(opening).toHaveLength(1);
+  expect(opening[0].abortWall).toBeUndefined();
+  const playing = dispatches.filter((d) => !d.paused);
+  expect(playing.length).toBeGreaterThan(0);
+  expect(playing.every((d) => d.times.length === 1 && d.abortWall === undefined && d.status === 200)).toBe(true);
+  expect(dispatches.filter((d) => d.status === 429)).toHaveLength(0);
+  expect(samples.some((s) => s.preparing)).toBe(false);
+  for (const paint of paints.slice(1)) {
+    expect(samples.some((s) => s.key === paint.key && s.mode === 'exact'
+      && s.src === `data:image/png;base64,${references.get(RED + ':' + paint.atMs)!.png}`)).toBe(true);
+  }
+});
+
+test('a late static current survives consecutive short captions and catches up with a future singleton', async ({ page }) => {
+  const fixture = await installFixture(page);
+  const captions = [{ id: 'start', text: 'Opening caption', startMs: 200, endMs: 1000 },
+    ...Array.from({ length: 22 }, (_, i) => ({
+      id: `short-${i}`, text: `Short caption ${i}`, startMs: 1000 + i * 100, endMs: 1100 + i * 100,
+    }))];
+  const { project, paints } = configure(fixture, captions, 'off');
+  const references = await nativeReferences(project, paints);
+  await installProbe(page, 0);
+  await serveNativeReferences(page, references, 230, undefined, 'off');
+  // Leave the opening exact and the next cue cold without interrupting Play.
+  let playing = false;
+  await page.route('**/api/video-export/landscape/preview', (route) => {
+    if (playing || route.request().postDataJSON().timesMs[0] !== 1000) return route.fallback();
+    return route.fulfill({ status: 400, json: { code: 'CAPTION_OVERFLOW', error: 'Test warmup refused' } });
+  });
+  await openProject(page);
+  await page.waitForFunction(() => (window as unknown as { __continuousPreview: Probe }).__continuousPreview.dispatches
+    .some((d) => d.ms === 500 && d.status === 400));
+  playing = true;
+  const samples = await playThrough(page, 2900);
+  assertNativeCorrespondence(samples, paints, references);
+  const { dispatches, decoded } = await page.evaluate(() => {
+    const { dispatches, decoded } = (window as unknown as { __continuousPreview: Probe }).__continuousPreview;
+    return { dispatches, decoded };
+  });
+  const first = dispatches.find((d) => !d.paused && d.times[0] === 1000)!;
+  expect(first).toBeDefined();
+  expect(first.times).toEqual([1000]);
+  expect(first.abortWall).toBeUndefined();
+  const late = decoded.find((d) => d.src === `data:image/png;base64,${references.get(RED + ':1000')!.png}`)!;
+  expect(late.ms).toBeGreaterThanOrEqual(1200);
+  const catchup = dispatches.find((d) => d.wall > late.wall)!;
+  expect(catchup.times).toHaveLength(1);
+  expect(catchup.times[0]).toBeGreaterThanOrEqual(late.ms + (late.wall - first.wall));
+  const target = paints.find((paint) => paint.atMs === catchup.times[0])!;
+  expect(samples.some((s) => s.ms >= target.atMs && s.ms < target.endMs && s.key === target.key && s.mode === 'exact')).toBe(true);
+});
+
+test('row 52 seeks a paused video into the rendered interval and keeps its saved timing', async ({ page }, testInfo) => {
+  const fixture = await installFixture(page);
+  const captions = Array.from({ length: 51 }, (_, i) => ({
+    id: `row-${i + 1}`, text: `Caption ${i + 1}`, startMs: i * 880, endMs: i * 880 + 820,
+  }));
+  captions.push({ id: 'row-52', text: 'Row 52', startMs: 45906, endMs: 46726 });
+  configure(fixture, captions, 'off');
+  fixture.native = true;
+  fixture.capabilities = { ...capabilities, source: { ...source, durationMs: 48_000, frameRate: 5 } };
+  fixture.projects[0].transcript!.timing!.audioDurationMs = 48_000;
+  const file = testInfo.outputPath('row-navigation.mp4');
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi',
+    '-i', 'color=s=640x360:r=5:d=48', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', file], { windowsHide: true });
+  const videoBytes = await fs.readFile(file);
+  await page.route('**/media/landscape.mp4', (route) => {
+    const range = /bytes=(\d+)-(\d*)/.exec(route.request().headers().range || '');
+    if (!range) return route.fulfill({ status: 200, contentType: 'video/mp4', headers: { 'Accept-Ranges': 'bytes' }, body: videoBytes });
+    const start = Number(range[1]);
+    const end = Math.min(range[2] ? Number(range[2]) : videoBytes.length - 1, videoBytes.length - 1);
+    return route.fulfill({
+      status: 206, contentType: 'video/mp4',
+      headers: { 'Content-Range': `bytes ${start}-${end}/${videoBytes.length}`, 'Accept-Ranges': 'bytes' },
+      body: videoBytes.subarray(start, end + 1),
+    });
+  });
+  await openProject(page);
+  await expect.poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => v.readyState >= 2 && v.duration >= 47)).toBe(true);
+  await page.locator('.caption-list').evaluate((list) => { list.scrollTop = list.scrollHeight; });
+  const rendered = page.waitForResponse((r) => r.url().endsWith('/api/video-export/landscape/preview')
+    && r.request().postDataJSON().timesMs[0] === 45910 && r.ok());
+  await page.locator('[data-caption-id="row-52"] .row-index').click();
+  await expect.poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => !v.seeking && v.currentTime > 0)).toBe(true);
+  const clock = await page.locator('video').evaluate((v: HTMLVideoElement) => ({ seconds: v.currentTime, paused: v.paused }));
+  expect(clock.paused).toBe(true);
+  expect(normalizeMediaTimeMs(clock.seconds)).toBe(45911);
+  await expect(page.locator('.native-caption-surface')).toHaveAttribute('data-preview-mode', 'exact');
+  await expect(page.locator('.native-caption-image')).toHaveAttribute('alt', 'Row 52');
+  const native = (await (await rendered).json()).frames[0];
+  expect(native.bounds).toBeTruthy();
+  await expect(page.locator('.native-caption-image')).toHaveAttribute('src', `data:image/png;base64,${native.png}`);
+  expect(fixture.projects[0].captions[51]).toMatchObject({ startMs: 45906, endMs: 46726 });
+});
+
+test('editing one caption preserves exact native pixels for the other cached captions', async ({ page }) => {
+  const fixture = await installFixture(page);
+  fixture.native = true;
+  await openProject(page);
+  const image = page.locator('.native-caption-image');
+  const surface = page.locator('.native-caption-surface');
+  const savedPixels = new Map<number, string>();
+  for (const i of [0, 2, 1]) {
+    const cue = fixture.projects[0].captions[i];
+    await seek(page, cue.startMs + 50);
+    await expect(image).toHaveAttribute('alt', cue.text);
+    await expect(surface).toHaveAttribute('data-preview-mode', 'exact');
+    savedPixels.set(i, (await image.getAttribute('src'))!);
+  }
+  const boundary = fixture.requests.length;
+  const field = page.locator('[data-caption-id="c2"] textarea');
+  await field.fill('Edited middle caption');
+  await field.blur();
+  await expect(image).toHaveAttribute('alt', 'Edited middle caption');
+  await expect(surface).toHaveAttribute('data-preview-mode', 'exact');
+  await expect(image).not.toHaveAttribute('src', savedPixels.get(1)!);
+  for (const i of [0, 2]) {
+    const cue = fixture.projects[0].captions[i];
+    await seek(page, cue.startMs + 50);
+    await expect(surface).toHaveAttribute('data-preview-mode', 'exact');
+    await expect(image).toHaveAttribute('src', savedPixels.get(i)!);
+  }
+  const times = fixture.requests.slice(boundary).filter((r) => r.path.endsWith('/preview')).flatMap((r) => r.body.timesMs);
+  expect(times).toContain(1200);
+  expect(times).not.toContain(200);
+  expect(times).not.toContain(2400);
+});
+
+test('exhausted busy responses allow recovery on Retry and on a different caption', async ({ page }) => {
+  const fixture = await installFixture(page);
+  let rejectAt = 200;
+  await page.route('**/api/video-export/landscape/preview', (route) => route.request().postDataJSON().timesMs.includes(rejectAt)
+    ? route.fulfill({ status: 429, json: { error: 'Preview busy' } }) : route.fallback());
+  await openProject(page);
+  const warning = page.locator('.native-preview-status.error');
+  await expect(warning).toHaveText(/Preview busy/);
+  rejectAt = 1200;
+  await warning.getByRole('button', { name: 'Retry preview' }).click();
+  await expect(page.locator('.native-caption-image')).toHaveAttribute('alt', fixture.projects[0].captions[0].text);
+  await seek(page, 1500);
+  await expect(warning).toHaveText(/Preview busy/);
+  await seek(page, 2600);
+  await expect(page.locator('.native-caption-image')).toHaveAttribute('alt', fixture.projects[0].captions[2].text);
+  await expect(page.locator('.native-caption-surface')).toHaveAttribute('data-preview-mode', 'exact');
+  await expect(warning).toHaveCount(0);
+});
+
+test('preparing banner accumulates 300 ms of misses, suspends in a short gap and resets in a long gap', async ({ page }) => {
+  const fixture = await installFixture(page);
+  configure(fixture, [
+    { id: 'ready', text: 'Ready', startMs: 200, endMs: 1000 },
+    { id: 'first', text: 'First miss', startMs: 1000, endMs: 1170 },
+    { id: 'second', text: 'Second miss', startMs: 1210, endMs: 1500 },
+    { id: 'third', text: 'After long gap', startMs: 1900, endMs: 2900 },
+  ], 'off');
+  await installProbe(page, 0);
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  fixture.previewHold = (body) => body.timesMs[0] === 200 ? Promise.resolve() : hold;
+  try {
+    await openProject(page);
+    await expect(page.locator('.native-caption-surface')).toHaveAttribute('data-preview-mode', 'exact');
+    const samples = await playThrough(page, 2600);
+    for (const [from, to] of [[1000, 1320], [1540, 2180]]) {
+      const quiet = samples.filter((s) => s.ms >= from && s.ms < to);
+      expect(quiet.length).toBeGreaterThanOrEqual(3);
+      expect(quiet.every((s) => !s.preparing)).toBe(true);
+    }
+    for (const [from, to] of [[1360, 1480], [2250, 2550]]) {
+      const stalled = samples.filter((s) => s.ms >= from && s.ms < to && s.preparing);
+      expect(stalled.length).toBeGreaterThan(1);
+      expect(stalled.every((s) => s.statusRole === null && !s.paused)).toBe(true);
+    }
+    await expect(page.locator('.native-preview-status')).toHaveAttribute('role', 'status');
+    release();
+    await expect(page.locator('.native-caption-surface')).toHaveAttribute('data-preview-mode', 'exact');
+    await expect(page.locator('.native-preview-status')).toHaveCount(0);
+  } finally { release(); }
+});
 
 test('continuous native playback after opening preparation decodes the next caption before its first boundary, then reuses it warm', async ({ page }) => {
   await installProbe(page, 60);

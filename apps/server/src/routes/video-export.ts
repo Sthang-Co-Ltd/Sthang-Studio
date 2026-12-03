@@ -4,7 +4,7 @@ import { isVideoProject, normalizeCaptionAppearance, normalizeVideoExportSetting
 import type { ProcessingJob, VideoExportSettings } from '@kcs/shared';
 import { CaptionFontUnavailableError, requireCaptionFont } from '../services/caption-renderer.js';
 import { CaptionOverflowError } from '../services/caption-overflow.js';
-import { parseCaptionPreviewInput, renderCaptionPreview } from '../services/caption-preview.js';
+import { maxStreamPreviewFrames, parseCaptionPreviewInput, renderCaptionPreview, renderCaptionPreviewStream } from '../services/caption-preview.js';
 import { disposePersistentCaptionPreviews, trackCaptionPreviewRequest } from '../services/persistent-caption-preview.js';
 import {
   discoverCaptionFonts,
@@ -18,7 +18,7 @@ import { store } from '../services/store.js';
 import { jobAdmission, JobAdmissionError } from '../services/job-admission.js';
 import { jobStore } from '../services/job-store.js';
 import { profileStore } from '../services/profile-store.js';
-import { chooseEncoder, createVideoExportCaptionSnapshot, invalidateVideoExportCapabilityCache, probeVideoExportCapabilities, validateStyledCaptionTiming } from '../services/video-export.js';
+import { chooseEncoder, createVideoExportCaptionSnapshot, invalidateVideoExportCapabilityCache, probeCaptionPreviewCapabilities, probeVideoExportCapabilities, validateStyledCaptionTiming } from '../services/video-export.js';
 import { createCaptionLayoutCheckHandler } from './export-preflight.js';
 import { exportFingerprint } from '../services/export-evidence.js';
 
@@ -103,25 +103,41 @@ router.post('/:projectId/preview', async (req, res) => {
   const close = () => { if (!res.writableEnded) controller.abort(); };
   res.on('close', close);
   res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('Access-Control-Expose-Headers', 'X-Studio-Preview-Stream');
   try {
-    const input = parseCaptionPreviewInput(req.body);
-    const project = await store.get(req.params.projectId);
+    const streaming = req.headers.accept?.includes('application/x-ndjson') === true;
+    const input = parseCaptionPreviewInput(req.body, streaming);
+    const project = await store.getMedia(req.params.projectId);
     if (!project) return res.status(404).json({ error: 'Project not found' });
     if (!isVideoProject(project)) return res.status(409).json({ error: 'Caption preview requires a video project.' });
-    const capabilities = await probeVideoExportCapabilities(project);
-    const result = await renderCaptionPreview(input, capabilities, AbortSignal.any([controller.signal, tracked.signal]), {
-      projectId: project.id, mediaIdentity: JSON.stringify([project.media.filename, project.media.size]),
-    });
-    if (!controller.signal.aborted) res.json(result);
+    const capabilities = await probeCaptionPreviewCapabilities(project, input.appearance, req.query.refresh === '1');
+    const signals = { clientSignal: controller.signal, invalidationSignal: tracked.signal };
+    const scope = { projectId: project.id, mediaIdentity: JSON.stringify([project.media.filename, project.media.size]) };
+    if (streaming) {
+      await renderCaptionPreviewStream(input, capabilities, signals, scope, (event) => {
+        if (event.type === 'meta') {
+          res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+          res.setHeader('X-Studio-Preview-Stream', maxStreamPreviewFrames);
+        }
+        res.write(JSON.stringify(event) + '\n');
+      });
+      res.end();
+    } else {
+      const result = await renderCaptionPreview(input, capabilities, signals, scope);
+      if (!controller.signal.aborted) res.set('X-Studio-Preview-Stream', String(maxStreamPreviewFrames)).json(result);
+    }
   } catch (error) {
-    if (tracked.signal.aborted && !controller.signal.aborted && !res.headersSent) {
-      res.status(409).json({ error: 'Caption preview changed. Retry preview to use the latest project and fonts.' });
-      return;
+    if (controller.signal.aborted) return;
+    const message = tracked.signal.aborted ? 'Caption preview changed. Retry preview to use the latest project and fonts.'
+      : error instanceof Error && 'syscall' in error ? 'Studio could not access the local caption preview files. Run System check.'
+      : error instanceof Error ? error.message : 'Caption preview failed.';
+    const detail = { error: message, ...(error instanceof CaptionOverflowError || error instanceof CaptionFontUnavailableError ? { code: error.code } : {}) };
+    if (res.headersSent) {
+      // Streaming metadata is published only after layout validation. If
+      // painting is interrupted afterwards, the HTTP status is already 200.
+      res.end(JSON.stringify({ type: 'error', code: 'CAPTION_PREVIEW_STREAM_INTERRUPTED', ...detail }) + '\n');
     }
-    if (!controller.signal.aborted && !res.headersSent) {
-      const message = error instanceof Error ? error.message : 'Caption preview failed.';
-      res.status(message.includes('preview is busy') ? 429 : 400).json({ error: message, ...(error instanceof CaptionOverflowError || error instanceof CaptionFontUnavailableError ? { code: error.code } : {}) });
-    }
+    else res.status(tracked.signal.aborted ? 409 : message.includes('preview is busy') ? 429 : 400).json(detail);
   } finally {
     tracked.release();
     res.off('close', close);

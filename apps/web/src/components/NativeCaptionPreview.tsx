@@ -1,13 +1,15 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useReducer, useRef, useState, type RefObject } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import { normalizeCaptionAppearance, planCaptionRenderStates, type CaptionAppearance, type CaptionPreviewFrame, type CaptionPreviewResult, type CaptionProject, type CaptionSegment, type VideoResolutionPreset } from '@kcs/shared';
+import { normalizeCaptionAppearance, planCaptionRenderStates, resolveVideoDimensions, type CaptionAppearance, type CaptionProject, type CaptionSegment, type VideoResolutionPreset } from '@kcs/shared';
 import { captionPreviewPaintKey, captionPreviewReplayStates, captionPreviewStateIndex, containedVideoFrame } from '../caption-preview-plan';
-import { captionPreviewSelection, captionPreviewTransform } from '../caption-preview-interaction';
-import { planNativePreviewBatch, planNativePreviewCatchup, nativePreviewCatchupTimeoutMs, retainNativePreviewPrefetch, TEMPORAL_PREVIEW_WINDOW } from '../native-preview-scheduler';
+import { normalizeMediaTimeMs } from '../caption-navigation';
+import { admitPreviewBatch, decodePreviewBatch, MAX_CACHED_PREVIEW_BYTES, MAX_DECODE_BYTES, PREFETCH_PRESSURE_BYTES, previewFrameLimit, reservePreviewCache, type ImageFrame } from '../native-preview-cache';
+import { captionPreviewIdentities, captionPreviewSelection, captionPreviewTransform } from '../caption-preview-interaction';
+import { planNativePreviewBatch, planNativePreviewCatchup, nativePreviewCatchupTimeoutMs, retainNativePreviewPrefetch, retainNativePreviewStream, nativePreviewWindow } from '../native-preview-scheduler';
+import { isNativePreviewStream, parseStreamCapabilityHeader, receiveNativePreviewBatch } from '../native-preview-stream';
 import { ApiRequestError } from '../api';
 import { useI18n } from '../i18n';
-import { translate } from '../i18n/translate';
-import type { MessageKey, MessageParams } from '../i18n/types';
+import { captionPreviewError, type CaptionPreviewResponseError, previewRequestError, readCaptionPreviewResponse } from '../native-preview-response';
 import './native-caption-preview.css';
 
 interface Props {
@@ -28,27 +30,36 @@ interface Props {
   onChooseFont?: (trigger: HTMLButtonElement) => void;
 }
 
-type ImageFrame = CaptionPreviewFrame & { width: number; height: number; appearance: CaptionAppearance; resolution: VideoResolutionPreset };
 type PreviewError = Pick<CaptionPreviewResponseError, 'message' | 'code' | 'messageMetadata' | 'serverText'>;
 interface PreviewSession {
-  signature: string;
+  lookSignature: string;
   cache: Map<string, ImageFrame>;
   pending: Set<string>;
   error: PreviewError | null;
   blockedCueKey: string | null;
   retries: number;
+  retryKey: string | null;
+  retryAfter: number;
+  pendingFocusKey: string | null;
   prefetchBlockedKey: string | null;
+  confirmCurrentKey?: string;
+  oversizedCanvas?: boolean;
 }
 
 interface ActivePreviewRequest {
-  signature: string;
+  lookSignature: string;
   continuityKey: string;
-  cueKey: string;
+  originKey: string;
+  targets: { atMs: number; key: string }[];
+  paused: boolean;
+  startedPlaying: boolean;
   kind: 'current' | 'prefetch' | 'catchup';
   playbackEpoch: number;
   playbackRate: number;
   started: boolean;
   interactive: boolean;
+  streaming: boolean;
+  lastTimeMs: number;
   cancel(): void;
 }
 
@@ -57,88 +68,45 @@ interface PresentedFrame {
   image: ImageFrame;
 }
 
-const TRANSIENT_PREVIEW_STATUS = new Set([429, 502, 503, 504]);
 const MAX_BUSY_PREVIEW_RETRIES = 3;
 const MAX_RECONNECT_PREVIEW_RETRIES = 6;
-const MAX_CACHED_PREVIEW_FRAMES = 24;
-const MAX_CACHED_PREVIEW_BYTES = 32 * 1024 * 1024;
-const PREFETCH_PRESSURE_BYTES = 24 * 1024 * 1024;
+const PAUSED_SETTLE_MS = 120;
+const MISS_GRACE_MS = 300;
+// All preview URLs are same-origin. Remember the negotiation across project
+// mounts for this page, without persisting it across reloads or server upgrades.
+let originStreamLimit = 0;
+const streamBlockKey = (anchor: string, target: string) => JSON.stringify([anchor, target]);
 
-/** Plan all removals before changing the cache, so an unfulfillable reservation
- * leaves existing native pixels available. Map order evicts the oldest paints.
- */
-function reservePreviewCache(
-  cache: Map<string, ImageFrame>, protectedKeys: ReadonlySet<string>,
-  maxFrames: number, maxBytes: number,
-) {
-  let frames = cache.size;
-  let bytes = [...cache.values()].reduce((sum, image) => sum + image.png.length, 0);
-  const removals: string[] = [];
-  for (const [id, image] of cache) {
-    if (frames <= maxFrames && bytes <= maxBytes) break;
-    if (protectedKeys.has(id)) continue;
-    removals.push(id);
-    frames -= 1;
-    bytes -= image.png.length;
-  }
-  if (frames > maxFrames || bytes > maxBytes) return false;
-  for (const id of removals) cache.delete(id);
-  return true;
+function previewSession(lookSignature: string): PreviewSession {
+  return { lookSignature, cache: new Map(), pending: new Set(), error: null, blockedCueKey: null, retries: 0,
+    retryKey: null, retryAfter: 0, prefetchBlockedKey: null, pendingFocusKey: null };
 }
 
-class CaptionPreviewResponseError extends Error {
-  constructor(
-    message: string,
-    readonly status = 0,
-    readonly retryable = false,
-    readonly code = '',
-    readonly messageMetadata?: { key: MessageKey; params?: MessageParams },
-    readonly serverText = false,
-  ) {
-    super(message);
-    this.name = 'CaptionPreviewResponseError';
-  }
-}
-
-function captionPreviewError(key: MessageKey, options: { status?: number; retryable?: boolean; params?: MessageParams } = {}) {
-  const { status, retryable, params } = options;
-  return new CaptionPreviewResponseError(translate('en', key, params), status, retryable, '', { key, params });
-}
-
-async function readCaptionPreviewResponse(response: Response, fallbackKey: MessageKey): Promise<CaptionPreviewResult> {
-  const status = response.status;
-  const text = await response.text();
-  let result: (CaptionPreviewResult & { error?: string; code?: string }) | null = null;
-  if (text.trim()) {
-    try {
-      result = JSON.parse(text) as CaptionPreviewResult & { error?: string; code?: string };
-    } catch {
-      if (response.ok) throw captionPreviewError('media.caption.invalidResponse', { status, retryable: true });
-      throw captionPreviewError(fallbackKey, { status, retryable: TRANSIENT_PREVIEW_STATUS.has(status), params: { status } });
+function usePreparingBanner(phase: 'missing' | 'short-gap' | 'reset') {
+  const clock = useRef({ elapsed: 0, gapStart: -Infinity });
+  const [visible, setVisible] = useState(false);
+  useLayoutEffect(() => {
+    const now = performance.now();
+    const miss = clock.current;
+    if (phase === 'reset') {
+      miss.elapsed = 0;
+      miss.gapStart = -Infinity;
+      setVisible(false);
+    } else if (phase === 'short-gap') {
+      miss.gapStart = now;
+      setVisible(false);
+    } else {
+      if (now - miss.gapStart > MISS_GRACE_MS) miss.elapsed = 0;
+      const remaining = MISS_GRACE_MS - miss.elapsed;
+      setVisible(remaining <= 0);
+      const timer = remaining > 0 ? window.setTimeout(() => setVisible(true), Math.ceil(remaining)) : 0;
+      return () => {
+        window.clearTimeout(timer);
+        miss.elapsed += performance.now() - now;
+      };
     }
-  }
-  if (!response.ok) {
-    const retryable = TRANSIENT_PREVIEW_STATUS.has(status);
-    const code = typeof result?.code === 'string' ? result.code : '';
-    if (typeof result?.error === 'string' && result.error.trim()) {
-      throw new CaptionPreviewResponseError(result.error, status, retryable, code, undefined, true);
-    }
-    const key = retryable ? 'media.caption.reconnecting' : fallbackKey;
-    const params = retryable ? undefined : { status };
-    throw new CaptionPreviewResponseError(translate('en', key, params), status, retryable, code, { key, params });
-  }
-  if (!result || !Number.isFinite(result.width) || !Number.isFinite(result.height) || !Array.isArray(result.frames)) {
-    throw captionPreviewError('media.caption.incompleteResponse', { status, retryable: true });
-  }
-  return result;
-}
-
-function previewRequestError(reason: unknown, fallbackKey: MessageKey) {
-  if (reason instanceof CaptionPreviewResponseError) return reason;
-  if (reason instanceof TypeError) {
-    return captionPreviewError('media.caption.connectionInterrupted', { retryable: true });
-  }
-  return reason instanceof Error ? new CaptionPreviewResponseError(reason.message) : captionPreviewError(fallbackKey);
+  }, [phase]);
+  return phase === 'missing' && visible;
 }
 
 export interface NativeCaptionPreviewHandle {
@@ -161,8 +129,9 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
   // redraw only as a displayed native paint boundary is crossed. This avoids
   // re-rendering the whole editor on every decoded video frame.
   const video = mediaElement instanceof HTMLVideoElement ? mediaElement : null;
-  const liveTimeMs = video && video.readyState >= HTMLMediaElement.HAVE_METADATA
-    && Number.isFinite(video.currentTime) ? video.currentTime * 1000 : timeMs;
+  const clock = video && video.readyState >= HTMLMediaElement.HAVE_METADATA ? normalizeMediaTimeMs(video.currentTime) : NaN;
+  const liveTimeMs = Number.isFinite(clock) ? clock : timeMs;
+  const paused = video?.paused !== false;
   const index = captionPreviewStateIndex(states, liveTimeMs);
   const state = states[index];
   const focusMask = useMemo(() => {
@@ -176,41 +145,74 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       return active.some((id) => selected.has(id)) && active.some((id) => !selected.has(id));
     }) ? focusIndices : undefined;
   }, [states, focusIndices, motionActive]);
-  const captionSignature = useMemo(() => JSON.stringify(captions.map(({ text, startMs, endMs, wordTiming }) => [text, startMs, endMs, wordTiming])), [captions]);
   const payload = useMemo(() => ({ resolution, appearance: normalizedAppearance }), [normalizedAppearance, resolution]);
-  const contentSignature = useMemo(() => JSON.stringify([project.id, project.media.filename, captionSignature, focusMask, fontRevision]), [project.id, project.media.filename, captionSignature, focusMask, fontRevision]);
-  const signature = useMemo(() => `${contentSignature}\n${JSON.stringify(payload)}`, [contentSignature, payload]);
+  const lookSignature = useMemo(() => JSON.stringify([project.id, project.media.filename, project.media.size, resolution, normalizedAppearance, fontRevision]),
+    [project.id, project.media.filename, project.media.size, resolution, normalizedAppearance, fontRevision]);
+  const identities = useMemo(() => captionPreviewIdentities(captions, focusMask, normalizedAppearance), [captions, focusMask, normalizedAppearance]);
+  const { keyOf } = identities;
+  const contentKey = state?.key ? keyOf(state) : '';
+  const anchorKey = contentKey || String(state?.atMs ?? -1);
+  const targetsMatch = (targets: { atMs: number; key: string }[]) => targets.every(({ atMs, key }) => {
+    const target = states[captionPreviewStateIndex(states, atMs)];
+    return target?.key && keyOf(target) === key;
+  });
   const session = useRef<PreviewSession | null>(null);
+  const streamLimitRef = useRef(originStreamLimit);
+  const observeCapability = (response: Response) => {
+    // Busy/error replies may omit the header after a successful negotiation.
+    if (response.headers.has('X-Studio-Preview-Stream')) originStreamLimit = parseStreamCapabilityHeader(response);
+    streamLimitRef.current = originStreamLimit;
+  };
   const activeRequest = useRef<ActivePreviewRequest | null>(null);
-  const replayPreparation = useRef<{ controller: AbortController; signature: string } | null>(null);
+  const replayPreparation = useRef<{ controller: AbortController; lookSignature: string; targets: { atMs: number; key: string }[] } | null>(null);
   const lastPresented = useRef<PresentedFrame | null>(null);
+  const lastPausedChange = useRef({ anchorKey: '', time: -Infinity, rapid: false });
   const lastStart = useRef(0);
   const playbackEpoch = useRef(0);
-  const catchupDemand = useRef<{ signature: string; epoch: number; durationMs: number; rate: number } | null>(null);
-  const changedAt = useRef({ signature, time: performance.now() });
-  if (changedAt.current.signature !== signature) changedAt.current = { signature, time: performance.now() };
+  const catchupDemand = useRef<{ lookSignature: string; epoch: number; durationMs: number; rate: number } | null>(null);
+  const changedAt = useRef({ lookSignature, time: performance.now() });
+  if (changedAt.current.lookSignature !== lookSignature) changedAt.current = { lookSignature, time: performance.now() };
   const [revision, redraw] = useReducer((value: number) => value + 1, 0);
   const [frame, setFrame] = useState<ReturnType<typeof containedVideoFrame>>(null);
   const renderKey = state?.key ? captionPreviewPaintKey(state) : '';
-  const continuityKey = state?.key
-    ? JSON.stringify([project.id, project.media.filename, renderKey, state.text, focusMask ? [...new Set(focusMask)].sort((a, b) => a - b) : null])
-    : '';
+  const continuityKey = contentKey && JSON.stringify([project.id, project.media.filename, project.media.size, contentKey]);
+  const cachedSize = session.current?.lookSignature === lookSignature ? session.current.cache.values().next().value : undefined;
+  const size = cachedSize ?? (video?.videoWidth && video.videoHeight ? resolveVideoDimensions(video.videoWidth, video.videoHeight, resolution) : null);
+  const highResolution = size ? size.width * size.height > 1920 * 1080 : resolution === '1440p' || resolution === '2160p';
+  // Unusually large source canvases retain the legacy single-image decode.
+  const oversizedCanvas = Boolean(size && size.width * size.height * 4 > MAX_DECODE_BYTES)
+    || (session.current?.lookSignature === lookSignature && session.current.oversizedCanvas === true);
+  const negotiatedLimit = interacting || oversizedCanvas ? 0 : streamLimitRef.current;
+  const pinnedKeys = () => {
+    const pinned = new Set(nativePreviewWindow(states, index, negotiatedLimit, highResolution, keyOf)
+      .filter((item) => item.key).map(keyOf));
+    const presented = lastPresented.current;
+    if (presented) for (const [key, image] of session.current?.cache ?? []) {
+      if (image === presented.image) pinned.add(key);
+    }
+    return pinned;
+  };
+
+  const presentation = useRef({ continuityKey, contentKey, anchorKey, pinnedKeys });
+  presentation.current = { continuityKey, contentKey, anchorKey, pinnedKeys };
 
   // These events can occur without changing the paint index. A speculative
-  // speculative request is useful only for uninterrupted playback at the same rate.
+  // request is useful only for uninterrupted playback at the same rate.
   useEffect(() => {
     if (!mediaElement) return;
     const reset = () => {
       playbackEpoch.current += 1;
       catchupDemand.current = null;
-      if (activeRequest.current && activeRequest.current.kind !== 'current') {
+      if (activeRequest.current && (activeRequest.current.streaming || activeRequest.current.kind !== 'current')) {
         activeRequest.current.cancel();
         activeRequest.current = null;
-        redraw();
       }
+      redraw();
     };
+    mediaElement.addEventListener('play', redraw);
     for (const event of ['seeking', 'pause', 'ratechange', 'emptied']) mediaElement.addEventListener(event, reset);
     return () => {
+      mediaElement.removeEventListener('play', redraw);
       for (const event of ['seeking', 'pause', 'ratechange', 'emptied']) mediaElement.removeEventListener(event, reset);
       reset();
     };
@@ -226,7 +228,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     // case the media clock advanced between render and effect setup.
     let latestIndex = index;
     const repaintOnTransition = () => {
-      const atMs = video.currentTime * 1000;
+      const atMs = normalizeMediaTimeMs(video.currentTime);
       if (disposed || !Number.isFinite(atMs)) return;
       const nextIndex = captionPreviewStateIndex(states, atMs);
       if (nextIndex === latestIndex) return;
@@ -299,7 +301,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     if (interacting) return;
     const timer = window.setTimeout(redraw, 160);
     return () => window.clearTimeout(timer);
-  }, [signature, interacting]);
+  }, [lookSignature, interacting]);
 
   useImperativeHandle(ref, () => ({
     async prepareReplay(startMs, endMs, signal) {
@@ -308,14 +310,14 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       catchupDemand.current = null;
       activeRequest.current?.cancel();
       activeRequest.current = null;
-      if (session.current?.signature !== signature) {
-        session.current = { signature, cache: new Map(), pending: new Set(), error: null, blockedCueKey: null, retries: 0, prefetchBlockedKey: null };
+      if (session.current?.lookSignature !== lookSignature) {
+        session.current = previewSession(lookSignature);
       }
       const current = session.current;
       const selected = captionPreviewReplayStates(states, startMs, endMs);
       if (!selected.length) return false;
       const controller = new AbortController();
-      const preparing = { signature, controller };
+      const preparing = { lookSignature, controller, targets: selected.map((s) => ({ atMs: s.atMs, key: keyOf(s) })) };
       replayPreparation.current = preparing;
       const cancel = () => controller.abort();
       signal.addEventListener('abort', cancel, { once: true });
@@ -323,39 +325,36 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, 20_000);
       current.error = null;
       current.blockedCueKey = null;
+      current.pendingFocusKey = null;
       redraw();
       try {
-        const missing = selected.filter((item) => !current.cache.has(captionPreviewPaintKey(item)));
+        const pinned = pinnedKeys();
+        for (const item of selected) pinned.add(keyOf(item));
+        const missing = selected.filter((item) => !current.cache.has(keyOf(item)));
         for (let offset = 0; offset < missing.length; offset += 8) {
           if (controller.signal.aborted) return false;
           const batch = missing.slice(offset, offset + 8);
           const response = await fetch(`/api/video-export/${encodeURIComponent(project.id)}/preview`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
+            method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, signal: controller.signal,
             body: JSON.stringify({ ...payload, ...captionPreviewSelection(captions, batch, focusMask, payload.appearance), timesMs: batch.map((item) => item.atMs) }),
           });
+          observeCapability(response);
           const result = await readCaptionPreviewResponse(response, 'media.caption.replayFailedStatus');
-          for (const target of batch) {
-            const image = result.frames.find((item) => item.atMs === target.atMs);
-            if (!image) throw captionPreviewError('media.caption.replayIncompleteFrames');
-            const decoded = new Image();
-            decoded.src = `data:image/png;base64,${image.png}`;
-            await decoded.decode();
-            if (controller.signal.aborted || session.current !== current) return false;
-            const imageBytes = image.png.length;
-            if (imageBytes > 32 * 1024 * 1024) throw captionPreviewError('media.caption.replayFrameLimit');
-            let bytes = [...current.cache.values()].reduce((sum, item) => sum + item.png.length, 0);
-            const targetKey = captionPreviewPaintKey(target);
-            for (const [key, cached] of current.cache) {
-              if (current.cache.size < 24 && bytes + imageBytes <= 32 * 1024 * 1024) break;
-              bytes -= cached.png.length;
-              current.cache.delete(key);
-            }
-            current.cache.set(targetKey, { ...image, width: result.width, height: result.height, appearance: payload.appearance, resolution });
+          const decoded = await decodePreviewBatch(result, batch, identities, payload, controller.signal);
+          if (controller.signal.aborted || session.current !== current) return false;
+          if ('failure' in decoded) {
+            if (decoded.failure === 'focus' || decoded.failure === 'aborted') return false;
+            throw captionPreviewError(decoded.failure === 'limit' ? 'media.caption.replayFrameLimit' : 'media.caption.replayIncompleteFrames');
           }
+          const staged = admitPreviewBatch(current.cache, decoded.frames, pinned, previewFrameLimit(temporalPaint, result.width, result.height));
+          if (!staged) {
+            throw captionPreviewError('media.caption.replayTooLarge');
+          }
+          current.cache = staged;
           redraw();
         }
         if (controller.signal.aborted || session.current !== current) return false;
-        if (!selected.every((item) => current.cache.has(captionPreviewPaintKey(item)))) {
+        if (!selected.every((item) => current.cache.has(keyOf(item)))) {
           throw captionPreviewError('media.caption.replayTooLarge');
         }
         current.retries = 0;
@@ -373,7 +372,8 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
             message: error.message, code: timedOut ? '' : normalized.code,
             messageMetadata: error.messageMetadata, serverText: error.serverText,
           };
-          current.blockedCueKey = normalized.code === 'CAPTION_OVERFLOW' ? state?.key || '' : null;
+          current.blockedCueKey = normalized.code === 'CAPTION_OVERFLOW' || normalized.retryable ? contentKey : null;
+          if (normalized.retryable) current.retryAfter = performance.now() + 500;
         }
         if (error.serverText) throw new ApiRequestError(error.message, error.status, error.code);
         const metadata = error.messageMetadata;
@@ -385,156 +385,138 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
         redraw();
       }
     },
-  }), [signature, states, captions, payload, focusMask, project.id, resolution, interacting, state?.key, t]);
+  }), [lookSignature, states, identities, index, contentKey, interacting, t]);
 
   useEffect(() => {
     const preparing = replayPreparation.current;
     if (preparing) {
-      if (preparing.signature === signature && !interacting) return;
+      if (preparing.lookSignature === lookSignature && !interacting && targetsMatch(preparing.targets)) return;
       preparing.controller.abort();
       replayPreparation.current = null;
     }
-    if (session.current?.signature !== signature) {
-      session.current = { signature, cache: new Map(), pending: new Set(), error: null, blockedCueKey: null, retries: 0, prefetchBlockedKey: null };
+    if (session.current?.lookSignature !== lookSignature) {
+      session.current = previewSession(lookSignature);
     }
     const current = session.current;
     const playback = media.current;
     if (interacting || playback?.paused !== false || playback.seeking
-      || catchupDemand.current?.signature !== signature) catchupDemand.current = null;
+      || catchupDemand.current?.lookSignature !== lookSignature) catchupDemand.current = null;
+    const now = performance.now();
     const currentState = states[index];
-    const key = currentState?.key ? captionPreviewPaintKey(currentState) : '';
-    // Gaps still prefetch the next caption, but never show a stale caption in that gap.
-    const start = Math.max(0, index);
-    const active = activeRequest.current;
-    if (active?.kind === 'catchup') {
-      if (active.signature === signature && !interacting && playback?.paused === false
-        && !playback.seeking && active.playbackEpoch === playbackEpoch.current
-        && active.playbackRate === playback.playbackRate) return;
-      active.cancel();
-      if (activeRequest.current === active) activeRequest.current = null;
-    } else if (active) {
-      const pendingCurrent = Boolean(key && active.signature === signature && current.pending.has(key));
-      // A one-paint prefetch already renders the newly current word by itself.
-      // A multi-paint batch must yield: its HTTP response cannot deliver that
-      // word until the server finishes rendering every later sample as well.
-      if (pendingCurrent && (active.kind === 'current' || current.pending.size === 1)) return;
-      // A nearby future singleton remains useful through cached word paints or
-      // a real gap. Do not restart its native preflight at each such boundary.
-      if (temporalPaint && active.kind === 'prefetch' && active.signature === signature
-        && !interacting && !playback?.seeking && active.playbackEpoch === playbackEpoch.current
-        && active.playbackRate === playback?.playbackRate
-        && retainNativePreviewPrefetch(states, index, new Set(current.cache.keys()), current.pending, liveTimeMs)) return;
-      const sameCaption = Boolean(continuityKey && active.continuityKey === continuityKey);
-      const sameCueRender = Boolean(currentState?.key && active.cueKey === currentState.key
-        && active.signature === signature && active.kind === 'current' && active.started);
-      const appearanceChanged = active.signature !== signature;
-      // Native caption paints can be shorter than a single FFmpeg request. Let
-      // one already-started current render finish within the same cue, avoiding
-      // perpetual abort/restart starvation at every rapid word transition. A
-      // stale result remains cached only under its original exact paint key.
-      if (sameCueRender && !interacting) return;
-      if (pendingCurrent && active.kind === 'prefetch'
-        || !sameCaption || (appearanceChanged && (!active.started || active.kind === 'prefetch'))
-        || (interacting && active.kind === 'prefetch') || (!interacting && active.interactive && !active.started)) {
-        active.cancel();
-        if (activeRequest.current === active) activeRequest.current = null;
-      } else {
-        // Keep one native current-frame render alive while the slider continues to
-        // move. The newest signature is rendered as soon as it finishes, avoiding
-        // cancel/restart starvation during continuous appearance input.
-        return;
-      }
+    const key = contentKey;
+    if (paused && lastPausedChange.current.anchorKey !== anchorKey) {
+      lastPausedChange.current = { anchorKey, time: now, rapid: now - lastPausedChange.current.time < PAUSED_SETTLE_MS };
     }
-    if (index < 0 && liveTimeMs >= (states.at(-1)?.endMs ?? 0)) return;
-    if (current.blockedCueKey !== null && current.blockedCueKey !== currentState?.key) {
+    if (current.blockedCueKey !== null && current.blockedCueKey !== key) {
       current.error = null;
       current.blockedCueKey = null;
-      // The newly selected cue may already be cached, so no fetch completion
-      // would otherwise repaint this ref-only warning change while paused.
-      redraw();
+      current.retries = 0;
     }
-    if (current.error) return;
+    if (current.pendingFocusKey !== key) current.pendingFocusKey = null;
     const cachedKeys = new Set(current.cache.keys());
-    const demand = catchupDemand.current;
-    catchupDemand.current = null; // one attempt, including no target or budget refusal
-    const catchupTimeMs = playback ? playback.currentTime * 1000 : liveTimeMs;
-    const catchupIndex = captionPreviewStateIndex(states, catchupTimeMs);
-    // Cached current pixels remain visible; they must not consume a late
-    // current render's one recovery attempt without preparing useful lookahead.
-    const catchup = temporalPaint && demand && performance.now() - changedAt.current.time >= 150
-      && demand.epoch === playbackEpoch.current
-      && demand.rate === playback?.playbackRate
-      ? planNativePreviewCatchup(states, catchupIndex, cachedKeys, catchupTimeMs, demand.durationMs, demand.rate)
-      : null;
-    const batch = catchup || planNativePreviewBatch(states, start, cachedKeys, temporalPaint);
-    const missingCurrent = batch?.kind === 'current';
-    if (!missingCurrent && (interacting || performance.now() - changedAt.current.time < 150)) return;
-    if (!batch) return;
-    // While playing, only warm the very next paint. A request for four frames
-    // made during a pause can be preempted on seek; single-frame prefetches are
-    // already current-priority when playback catches up to them.
-    let missing = batch.kind === 'prefetch' && temporalPaint && media.current?.paused === false
-      ? batch.states.slice(0, 1) : batch.states;
-    let kind: ActivePreviewRequest['kind'] = batch.kind;
-    let pinned = new Set<string>(key ? [key] : []);
-    const fallbackToCurrent = () => {
-      const fallback = planNativePreviewBatch(states, start, new Set(current.cache.keys()), temporalPaint);
-      if (fallback?.kind !== 'current') return false;
-      missing = fallback.states;
-      kind = 'current';
-      pinned = new Set<string>(key ? [key] : []);
-      return true;
-    };
-    if (kind !== 'current' && current.prefetchBlockedKey === key) {
-      if (kind !== 'catchup' || !fallbackToCurrent()) return;
+    if (current.confirmCurrentKey !== key || cachedKeys.has(key)) current.confirmCurrentKey = undefined;
+    const streamMaxFrames = current.confirmCurrentKey ? 0 : negotiatedLimit;
+    const active = activeRequest.current;
+    let cancelledPausedCurrent = false;
+    if (active) {
+      const sameTargets = targetsMatch(active.streaming ? active.targets.filter((target) => current.pending.has(target.key)) : active.targets);
+      const sameLook = active.lookSignature === lookSignature;
+      const samePlayback = !interacting && !paused && !playback?.seeking
+        && active.playbackEpoch === playbackEpoch.current && active.playbackRate === playback?.playbackRate;
+      const pendingCurrent = sameLook && sameTargets && !!key && current.pending.has(key);
+      if (active.streaming) {
+        if (sameLook && sameTargets && !interacting && !playback?.seeking && active.playbackEpoch === playbackEpoch.current
+          && active.playbackRate === (playback?.playbackRate ?? 1)) {
+          const retained = retainNativePreviewStream(states, index, cachedKeys, current.pending, liveTimeMs, active.lastTimeMs,
+            streamMaxFrames, highResolution, keyOf);
+          if (retained) {
+            active.kind = retained;
+            active.lastTimeMs = liveTimeMs;
+            return;
+          }
+        }
+      } else if (sameLook && sameTargets) {
+        if (active.kind === 'catchup' && samePlayback) return;
+        if (pendingCurrent && active.kind === 'current') {
+          active.startedPlaying ||= samePlayback && active.started;
+          return;
+        }
+        if (pendingCurrent && active.kind === 'prefetch' && current.pending.size === 1 && active.started) {
+          active.kind = 'current';
+          active.startedPlaying ||= samePlayback;
+          return;
+        }
+        if (active.kind === 'current' && samePlayback && active.startedPlaying && active.started
+          && liveTimeMs >= active.targets[0].atMs
+          && (!temporalPaint || currentState?.key === states[captionPreviewStateIndex(states, active.targets[0].atMs)]?.key)) return;
+        if (active.kind === 'prefetch' && !interacting && !pendingCurrent && !playback?.seeking
+          && active.playbackEpoch === playbackEpoch.current && active.playbackRate === playback?.playbackRate
+          && ((active.originKey === anchorKey && (active.paused === paused || active.started))
+            || (active.started && samePlayback && retainNativePreviewPrefetch(states, index, cachedKeys, current.pending, liveTimeMs, keyOf)))) return;
+      }
+      // A drag may keep one native render alive as an explicitly non-exact
+      // approximation. Never retain a request for changed cue or focus content.
+      if (!sameLook && sameTargets && active.started && active.kind === 'current'
+        && active.interactive && interacting && active.continuityKey === continuityKey) return;
+      cancelledPausedCurrent = active.kind === 'current' && active.paused && active.started;
+      active.cancel();
+      activeRequest.current = null;
     }
-    if (kind !== 'current' && temporalPaint) {
-      for (const item of states.slice(start, start + TEMPORAL_PREVIEW_WINDOW)) {
-        if (item.key) pinned.add(captionPreviewPaintKey(item));
-      }
-      // Preserve the image currently in use even if it was rendered earlier in
-      // this session. Cache eviction must not blank or relabel the visible paint.
-      for (const [id, image] of current.cache) {
-        if (image === lastPresented.current?.image) pinned.add(id);
-      }
+    if (index < 0 && liveTimeMs >= (states.at(-1)?.endMs ?? 0)) return;
+    if (current.error || (key && current.pendingFocusKey === key)) return;
+    const demand = catchupDemand.current;
+    catchupDemand.current = null;
+    const catchupTimeMs = playback ? normalizeMediaTimeMs(playback.currentTime) : liveTimeMs;
+    const catchup = !current.confirmCurrentKey && streamMaxFrames < 2 && demand && demand.epoch === playbackEpoch.current && demand.rate === playback?.playbackRate
+      ? planNativePreviewCatchup(states, captionPreviewStateIndex(states, catchupTimeMs), cachedKeys,
+        catchupTimeMs, demand.durationMs, demand.rate, keyOf) : null;
+    const ordinary = planNativePreviewBatch(states, index, cachedKeys, temporalPaint, paused, keyOf, streamMaxFrames, highResolution);
+    let batch = catchup || ordinary;
+    if (!batch) return;
+    if (batch.kind === 'prefetch' && (interacting || (streamMaxFrames < 2 && now - changedAt.current.time < 150))) return;
+    const prefetchScope = JSON.stringify([anchorKey, ...batch.states.map(keyOf)]);
+    if (streamMaxFrames > 1) {
+      if (batch.kind === 'prefetch' && current.prefetchBlockedKey === streamBlockKey(anchorKey, keyOf(batch.states[0]))) return;
+    } else if (batch.kind !== 'current') {
+      const previous: ImageFrame | undefined = current.cache.values().next().value;
+      const maxFrames = previous ? previewFrameLimit(temporalPaint, previous.width, previous.height) : 24;
       const bytes = [...current.cache.values()].reduce((sum, image) => sum + image.png.length, 0);
-      const estimatedIncomingBytes = Math.max(1024 * 1024,
-        Math.ceil(bytes / Math.max(1, current.cache.size)) * missing.length);
-      const maxBytesBefore = Math.min(PREFETCH_PRESSURE_BYTES - 1,
-        MAX_CACHED_PREVIEW_BYTES - estimatedIncomingBytes);
-      if (maxBytesBefore < 0 || !reservePreviewCache(current.cache, pinned,
-        MAX_CACHED_PREVIEW_FRAMES - missing.length, maxBytesBefore)) {
-        if (kind !== 'catchup' || !fallbackToCurrent()) return;
+      const estimatedBytes = Math.max(1024 * 1024, Math.ceil(bytes / Math.max(1, current.cache.size)) * batch.states.length);
+      if (current.prefetchBlockedKey === prefetchScope || !reservePreviewCache(new Map(current.cache), pinnedKeys(),
+        maxFrames - batch.states.length, Math.min(PREFETCH_PRESSURE_BYTES - 1, MAX_CACHED_PREVIEW_BYTES - estimatedBytes))) {
+        current.prefetchBlockedKey = prefetchScope;
+        if (ordinary?.kind !== 'current') return;
+        batch = ordinary;
       }
+    }
+    const { states: missing, kind } = batch;
+    const pendingKeys = new Set(missing.map(keyOf));
+    const requestKey = keyOf(missing[0]);
+    if (current.retryKey !== requestKey) {
+      current.retryKey = requestKey;
+      current.retries = 0;
     }
     const controller = new AbortController();
-    const pendingKeys = new Set(missing.map(captionPreviewPaintKey));
     current.pending = pendingKeys;
     const clearOwnedPending = () => {
       // An aborted fetch can settle after its replacement has installed a new
       // batch. Only the request that owns that set may clear it.
       if (current.pending === pendingKeys) pendingKeys.clear();
     };
-    const retained = lastPresented.current?.continuityKey === continuityKey;
-    const delay = current.retries
-      ? Math.min(1000, current.retries * 250)
-      : interacting
-        ? Math.max(0, 40 - (performance.now() - lastStart.current))
-        : kind === 'current' && retained
-        ? 0
-        : media.current?.paused === false
-          ? 0
-          : 120;
+    const coalescePaused = (kind !== 'current' && streamMaxFrames < 2) || cancelledPausedCurrent
+      || (lastPausedChange.current.rapid && now - lastPausedChange.current.time < PAUSED_SETTLE_MS);
+    const delay = Math.max(current.retryAfter - now, interacting ? 40 - (now - lastStart.current)
+      : paused && coalescePaused ? PAUSED_SETTLE_MS : 0, 0);
     let catchupDeadline = 0;
     const timer = window.setTimeout(() => {
       request.started = true;
       lastStart.current = performance.now();
       const startedAt = performance.now();
-      const startedPlaying = media.current?.paused === false && !media.current.seeking;
+      request.startedPlaying = media.current?.paused === false && !media.current.seeking;
       if (kind === 'catchup') {
         // Native preflight can outlive a word (or several cues). Speculation
         // must not monopolize playback until a long server timeout completes.
-        const timeoutMs = nativePreviewCatchupTimeoutMs(missing[0].endMs, (media.current?.currentTime ?? 0) * 1000, request.playbackRate);
+        const timeoutMs = nativePreviewCatchupTimeoutMs(missing[0].endMs, normalizeMediaTimeMs(media.current?.currentTime ?? 0), request.playbackRate);
         catchupDeadline = window.setTimeout(() => {
           if (activeRequest.current !== request) return;
           request.cancel();
@@ -545,75 +527,114 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       void (async () => {
         try {
           const response = await fetch(`/api/video-export/${encodeURIComponent(project.id)}/preview`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
+            method: 'POST', headers: { 'Content-Type': 'application/json', Accept: request.streaming ? 'application/x-ndjson, application/json' : 'application/json' }, signal: controller.signal,
             body: JSON.stringify({ ...payload, ...captionPreviewSelection(captions, missing, focusMask, payload.appearance), timesMs: missing.map((item) => item.atMs) }),
           });
+          observeCapability(response);
+          if (request.streaming || isNativePreviewStream(response)) {
+            request.streaming = true;
+            await receiveNativePreviewBatch(response, missing, identities, payload, controller.signal, (targetKey, image) => {
+              const live = presentation.current;
+              const exact = targetKey === live.contentKey;
+              const staged = admitPreviewBatch(current.cache, new Map([[targetKey, image]]), live.pinnedKeys(),
+                previewFrameLimit(temporalPaint, image.width, image.height), !exact);
+              if (!staged) return false;
+              current.cache = staged;
+              pendingKeys.delete(targetKey);
+              if (exact) lastPresented.current = { continuityKey: live.continuityKey, image };
+              current.prefetchBlockedKey = null;
+              current.retries = 0;
+              redraw();
+              return true;
+            }, (targetKey, reason) => {
+              const live = presentation.current;
+              if (reason === 'dimensions') current.oversizedCanvas = true;
+              else if (targetKey !== live.contentKey) current.prefetchBlockedKey = streamBlockKey(live.anchorKey, targetKey);
+              else if (reason === 'focus') current.pendingFocusKey = targetKey;
+              else throw captionPreviewError('media.caption.frameLimit');
+            });
+            return;
+          }
           const result = await readCaptionPreviewResponse(response, 'media.caption.renderFailedStatus');
           if (controller.signal.aborted) return;
-          // Decode and validate the entire batch before publishing any new cache
-          // entries. A failed later PNG must not leave an oversized partial batch.
-          const staged = new Map(current.cache);
-          let presented: ImageFrame | undefined;
-          const received = new Set<string>();
-          for (const image of result.frames) {
-            const target = missing.find((item) => item.atMs === image.atMs);
-            if (!target) continue;
-            if (image.png.length > MAX_CACHED_PREVIEW_BYTES) {
-              throw captionPreviewError('media.caption.frameLimit');
+          const decoded = await decodePreviewBatch(result, missing, identities, payload, controller.signal);
+          if (controller.signal.aborted) return;
+          if ('failure' in decoded) {
+            if (decoded.failure === 'aborted') return;
+            if (decoded.failure === 'focus') {
+              if (request.kind === 'current') current.pendingFocusKey = requestKey;
+              else current.prefetchBlockedKey = prefetchScope;
+              return;
             }
-            // Decode before replacing the visible image; swapping an undecoded PNG
-            // can otherwise introduce a blank paint between native frames.
-            const decoded = new Image();
-            decoded.src = `data:image/png;base64,${image.png}`;
-            await decoded.decode();
-            if (controller.signal.aborted) return;
-            const rendered = { ...image, width: result.width, height: result.height, appearance: payload.appearance, resolution };
-            const targetKey = captionPreviewPaintKey(target);
-            staged.set(targetKey, rendered);
-            received.add(targetKey);
-            if (targetKey === key && continuityKey) presented = rendered;
+            if (decoded.failure === 'limit' && request.kind !== 'current') {
+              current.prefetchBlockedKey = prefetchScope;
+              return;
+            }
+            throw captionPreviewError(decoded.failure === 'limit' ? 'media.caption.frameLimit' : 'media.caption.incompleteFrames');
           }
-          if (received.size !== missing.length) throw captionPreviewError('media.caption.incompleteFrames');
-          // Only compressed caption images are retained, only for this project/look. They never
-          // enter localStorage, exported project data, analytics, or the contribution queue.
-          if (!reservePreviewCache(staged, pinned, MAX_CACHED_PREVIEW_FRAMES, MAX_CACHED_PREVIEW_BYTES)) {
-            if (kind !== 'current' && temporalPaint) {
-              // The near-playhead cache itself exceeds a safe prefetch budget.
-              // Retry after the playhead advances; never fetch the same oversized
-              // batch repeatedly while paused at one word.
-              current.prefetchBlockedKey = key;
+          const staged = admitPreviewBatch(current.cache, decoded.frames, presentation.current.pinnedKeys(),
+            previewFrameLimit(temporalPaint, result.width, result.height), request.kind !== 'current');
+          if (!staged) {
+            if (request.kind !== 'current') {
+              current.prefetchBlockedKey = prefetchScope;
               return;
             }
             throw captionPreviewError('media.caption.frameLimit');
           }
-          if (controller.signal.aborted) return;
-          if (kind === 'catchup' && session.current !== current) return;
           current.cache = staged;
-          if (presented) lastPresented.current = { continuityKey, image: presented };
+          if (continuityKey && continuityKey === presentation.current.continuityKey && decoded.frames.has(key)) {
+            lastPresented.current = { continuityKey, image: decoded.frames.get(key)! };
+          }
           current.prefetchBlockedKey = null;
           current.retries = 0;
           const latest = media.current;
-          if (kind === 'current' && temporalPaint && startedPlaying && session.current === current
+          if ((streamLimitRef.current < 2 || oversizedCanvas) && request.kind === 'current' && request.startedPlaying && session.current === current
             && request.playbackEpoch === playbackEpoch.current && latest?.paused === false
             && !latest.seeking && latest.playbackRate === request.playbackRate
-            && Number.isFinite(latest.currentTime) && latest.currentTime * 1000 >= missing[0].endMs) {
-            catchupDemand.current = { signature, epoch: playbackEpoch.current,
+            && normalizeMediaTimeMs(latest.currentTime) >= missing[0].endMs) {
+            catchupDemand.current = { lookSignature, epoch: playbackEpoch.current,
               durationMs: performance.now() - startedAt, rate: latest.playbackRate };
           }
         } catch (reason) {
           if (!controller.signal.aborted && session.current === current) {
             const error = previewRequestError(reason, 'media.caption.unavailable');
-            if (kind === 'catchup' || error.code === 'CAPTION_OVERFLOW' && kind === 'prefetch') {
-              current.prefetchBlockedKey = key;
+            const failedKey = request.streaming ? (pendingKeys.values().next().value ?? requestKey) : requestKey;
+            if (request.streaming) {
+              if (failedKey !== presentation.current.contentKey) {
+                current.prefetchBlockedKey = streamBlockKey(presentation.current.anchorKey, failedKey);
+                return;
+              }
+              // A JSON preflight rejection applies to the entire batch. Check
+              // the visible caption alone before attributing a future cue's
+              // overflow or batch-size rejection to the playhead. If native
+              // painting is interrupted after headers, confirm the missing
+              // visible paint with the independent single-frame JSON path.
+              if (error.code === 'CAPTION_PREVIEW_STREAM_INTERRUPTED'
+                || (error.status === 400 && missing.length > 1 && pendingKeys.size === missing.length)) {
+                current.confirmCurrentKey = failedKey;
+                return;
+              }
+            } else if (request.kind === 'catchup' || error.code === 'CAPTION_OVERFLOW' && request.kind === 'prefetch') {
+              current.prefetchBlockedKey = prefetchScope;
               return;
             }
             const retryLimit = error.status === 429 ? MAX_BUSY_PREVIEW_RETRIES : MAX_RECONNECT_PREVIEW_RETRIES;
             if (error.retryable && current.retries < retryLimit) {
               current.retries += 1;
+              current.retryAfter = performance.now() + Math.min(1000, current.retries * 250);
               return;
             }
             current.error = error;
-            current.blockedCueKey = error.code === 'CAPTION_OVERFLOW' ? currentState?.key || '' : null;
+            current.blockedCueKey = current.confirmCurrentKey === failedKey || error.retryable || error.code === 'CAPTION_OVERFLOW'
+              || error.messageMetadata?.key === 'media.caption.frameLimit' ? failedKey : null;
+            if (error.retryable) {
+              current.retryAfter = performance.now() + 500;
+              if (!request.streaming && request.kind !== 'current') {
+                current.error = null;
+                current.blockedCueKey = null;
+                current.prefetchBlockedKey = prefetchScope;
+              }
+            }
           }
         } finally {
           window.clearTimeout(catchupDeadline);
@@ -624,34 +645,44 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       })();
     }, delay);
     const request: ActivePreviewRequest = {
-      signature,
+      lookSignature,
       playbackEpoch: playbackEpoch.current,
       playbackRate: playback?.playbackRate ?? 1,
       continuityKey,
-      cueKey: currentState?.key || '',
+      originKey: anchorKey,
+      targets: missing.map((s) => ({ atMs: s.atMs, key: keyOf(s) })),
+      paused, startedPlaying: false,
       kind,
       started: false,
       interactive: interacting,
+      streaming: streamMaxFrames > 1,
+      lastTimeMs: liveTimeMs,
       cancel: () => { window.clearTimeout(timer); window.clearTimeout(catchupDeadline); controller.abort(); clearOwnedPending(); },
     };
     activeRequest.current = request;
-    // A current render can finish within its cue; a catch-up singleton may survive
-    // forward word/cue transitions only until its short deadline or a playback reset.
-  }, [signature, index, revision, continuityKey, interacting, temporalPaint]);
+  }, [lookSignature, states, identities, index, paused, revision, continuityKey, interacting, temporalPaint, highResolution, negotiatedLimit]);
 
-  const current = session.current?.signature === signature ? session.current : null;
-  const exactImage = renderKey ? current?.cache.get(renderKey) : undefined;
+  const current = session.current?.lookSignature === lookSignature ? session.current : null;
+  const exactImage = contentKey ? current?.cache.get(contentKey) : undefined;
   useEffect(() => {
-    if (exactImage && continuityKey) lastPresented.current = { continuityKey, image: exactImage };
-  }, [exactImage, continuityKey]);
+    if (current && exactImage && current.cache.get(contentKey) === exactImage) {
+      current.cache.delete(contentKey);
+      current.cache.set(contentKey, exactImage);
+      lastPresented.current = { continuityKey, image: exactImage };
+    }
+  }, [current, contentKey, continuityKey, exactImage]);
   const retainedImage = continuityKey && lastPresented.current?.continuityKey === continuityKey && lastPresented.current.image.resolution === resolution ? lastPresented.current.image : undefined;
-  const error = current?.error;
+  const error = current?.blockedCueKey != null && current.blockedCueKey !== contentKey ? null : current?.error;
   const errorMessage = error?.messageMetadata ? t(error.messageMetadata.key, error.messageMetadata.params) : error?.message;
   // A blocked layout must not leave a scaled, previously valid bitmap looking
   // like the newly requested caption. Ordinary connection errors retain pixels.
-  const image = current?.blockedCueKey != null && current.blockedCueKey === state?.key ? undefined : exactImage || retainedImage;
+  const image = error?.code === 'CAPTION_OVERFLOW' || current?.pendingFocusKey === contentKey ? undefined : exactImage || retainedImage;
   const transform = !exactImage && image && frame ? captionPreviewTransform(image.appearance, payload.appearance, image.width, image.height, image.bounds, frame.width, frame.height) : undefined;
-  const box = focusMask ? image?.focusBounds : image?.bounds;
+  const box = focusMask
+    ? state?.key && identities.needsFocus(state) ? image?.focusBounds : undefined
+    : image?.bounds;
+  const preparing = usePreparingBanner(error || image ? 'reset' : state?.key ? 'missing'
+    : state && state.endMs - state.atMs <= MISS_GRACE_MS ? 'short-gap' : 'reset');
   const retry = (trigger: HTMLButtonElement) => {
     if (!current) return;
     if (document.activeElement === trigger) {
@@ -661,7 +692,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
         target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
       }
     }
-    current.error = null; current.blockedCueKey = null; current.retries = 0; redraw();
+    current.error = null; current.blockedCueKey = null; current.retries = 0; current.retryAfter = 0; current.pendingFocusKey = null; redraw();
   };
 
   return <>
@@ -677,7 +708,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       </div>
     </div>}
     {image && !exactImage && !error && <div className="native-preview-refining">{t(transform ? 'media.caption.refining' : 'media.caption.updating')}</div>}
-    {state?.key && (!image || error) && <div className={`native-preview-status ${error ? 'error' : ''}`} role="status">
+    {state?.key && (preparing || error) && <div className={`native-preview-status ${error ? 'error' : ''}`} role={error || paused ? 'status' : undefined}>
       <span data-server-text={error?.serverText || undefined}>{errorMessage || t('media.caption.preparing')}</span>
       {error?.code === 'font-unavailable' && onChooseFont && <button type="button" onClick={(event) => onChooseFont(event.currentTarget)}>{t('media.caption.chooseFont')}</button>}
       {error && <button type="button" onClick={(event) => retry(event.currentTarget)}>{t('media.caption.retry')}</button>}

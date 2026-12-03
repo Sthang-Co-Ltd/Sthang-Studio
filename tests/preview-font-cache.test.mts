@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import { PreviewFontCache } from '../apps/server/src/services/preview-font-cache.js';
 
 // Synthetic bytes test cache ownership, not native font validity/shaping.
@@ -25,6 +26,33 @@ test('concurrent previews share immutable font staging and same-size source chan
     assert.equal(await fs.readFile(path.join(c.directory, 'regular.ttf'), 'utf8'), 'font-B');
     a.release(); a.release(); b.release(); c.release();
     assert.deepEqual(await fs.readdir(c.directory), ['regular.ttf']);
+  } finally { await fs.rm(f.root, { recursive: true, force: true }); }
+});
+
+test('the lease carries sorted regular and bold byte evidence for the exact staged directory', async () => {
+  const f = await fixture();
+  try {
+    const bold = path.join(f.root, 'second.otf');
+    await fs.writeFile(bold, 'bold');
+    const faces = [...f.faces, { name: 'bold.otf', source: bold }];
+    const cache = new PreviewFontCache();
+    const a = await cache.acquire(f.staging, faces);
+    const b = await cache.acquire(f.staging, [...faces].reverse());
+    assert.ok(a?.fontEvidence && b);
+    assert.equal(a.directory, b.directory);
+    assert.equal(a.fontEvidence.directory, a.directory);
+    assert.deepEqual(a.fontEvidence.files.map((file) => file.name), ['bold.otf', 'regular.ttf']);
+    const digest = createHash('sha256');
+    for (const file of a.fontEvidence.files) {
+      const target = path.join(a.directory, file.name);
+      const bytes = await fs.readFile(target);
+      digest.update(file.name).update('\0').update(bytes).update('\0');
+      assert.equal(file.sha256, createHash('sha256').update(bytes).digest('hex'));
+      assert.equal(file.size, bytes.length);
+      assert.equal(file.mtimeMs, (await fs.stat(target)).mtimeMs);
+    }
+    assert.equal(a.fontEvidence.signature, digest.digest('hex'));
+    a.release(); b.release();
   } finally { await fs.rm(f.root, { recursive: true, force: true }); }
 });
 

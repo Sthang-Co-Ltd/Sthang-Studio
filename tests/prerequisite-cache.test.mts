@@ -10,6 +10,26 @@ function deferred<Value>() {
 }
 const cache = () => createPrerequisiteCache<string, string>({ maxEntries: 2, ttlMs: 30_000 });
 
+test('SWR serves the previous value, blocking reads join refresh and invalidation retires old background publication', async () => {
+  let now = 0;
+  const store = createPrerequisiteCache<string, string>({ maxEntries: 1, ttlMs: 10, now: () => now });
+  const pending = deferred<string>();
+  let loads = 0;
+  const load = async () => [Promise.resolve('first'), pending.promise, Promise.resolve('fresh')][loads++];
+  await store.read('fonts', load);
+  now = 11;
+  assert.equal(await store.read('fonts', load, { staleWhileRevalidate: true }), 'first');
+  assert.equal(await store.read('fonts', load, { staleWhileRevalidate: true }), 'first');
+  const blocking = store.read('fonts', load);
+  assert.equal(loads, 2);
+  store.invalidate();
+  assert.equal(await store.read('fonts', load, { staleWhileRevalidate: true }), 'fresh');
+  pending.resolve('retired');
+  assert.equal(await blocking, 'fresh');
+  assert.equal(await store.read('fonts', load), 'fresh');
+  assert.equal(loads, 3);
+});
+
 test('concurrent prerequisite readers share one source probe and reuse its completed value', async () => {
   const store = cache(); const gate = deferred<string>(); let probes = 0;
   const load = () => { probes++; return gate.promise; };

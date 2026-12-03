@@ -38,13 +38,46 @@ test('temporal lookahead crosses caption and gap boundaries without rendering an
   assert.deepEqual(planNativePreviewBatch(timeline, 3, new Set(), true)?.states.map((s) => s.paintKey), ['1|word:0']);
 });
 
-test('static captions retain the established threshold and can batch eight uncached paints', () => {
+test('static captions warm singletons including the last few paints', () => {
   const staticStates: CaptionRenderState[] = Array.from({ length: 8 }, (_, i) => ({
     atMs: i * 1000, endMs: (i + 1) * 1000, key: String(i), text: String(i),
   }));
   assert.deepEqual(planNativePreviewBatch(staticStates, 1, new Set(), false)?.states.map((state) => state.key), ['1']);
-  assert.equal(planNativePreviewBatch(staticStates, 1, new Set(['1']), false)?.states.length, 6);
-  assert.equal(planNativePreviewBatch(staticStates, 5, new Set(['5']), false), null);
+  assert.deepEqual(planNativePreviewBatch(staticStates, 1, new Set(['1']), false)?.states, [staticStates[2]]);
+  assert.deepEqual(planNativePreviewBatch(staticStates, 5, new Set(['5']), false)?.states, [staticStates[6]]);
+});
+
+test('a stationary playhead in 122 cues stops dispatch after its nine-state window is warm', () => {
+  const states = Array.from({ length: 122 }, (_, i) => ({ key: String(i), text: 'cue', atMs: i * 100, endMs: (i + 1) * 100 }));
+  for (const temporal of [false, true]) {
+    for (const paused of [false, true]) {
+      const cached = new Set<string>();
+      let batch;
+      while ((batch = planNativePreviewBatch(states, 51, cached, temporal, paused))) {
+        assert.ok(batch.states.length <= (paused && temporal ? 4 : 1));
+        for (const state of batch.states) {
+          assert.ok(state.atMs < states[60].atMs && !cached.has(state.key));
+          cached.add(state.key);
+        }
+      }
+      assert.deepEqual([...cached], states.slice(51, 60).map((s) => s.key));
+    }
+  }
+});
+
+test('static playback retains a future singleton through a short gap and can recover from a late current', () => {
+  const states = [
+    { key: '0', text: 'first', atMs: 0, endMs: 100 },
+    { key: '', text: '', atMs: 100, endMs: 130 },
+    { key: '1', text: 'second', atMs: 130, endMs: 200 },
+    { key: '2', text: 'third', atMs: 200, endMs: 300 },
+  ];
+  const cached = new Set(['0']);
+  const future = planNativePreviewBatch(states, 0, cached, false, false)!;
+  const pending = new Set(future.states.map(captionPreviewPaintKey));
+  assert.equal(retainNativePreviewPrefetch(states, 0, cached, pending, 90), true);
+  assert.equal(retainNativePreviewPrefetch(states, 1, cached, pending, 120), true);
+  assert.deepEqual(planNativePreviewCatchup(states, 1, cached, 115, 55, 1)?.states, [states[3]]);
 });
 
 

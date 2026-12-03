@@ -1,10 +1,85 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_CAPTION_APPEARANCE as a, planCaptionRenderStates } from '@kcs/shared';
-import { captionPreviewSelection, captionPreviewTransform } from '../apps/web/src/caption-preview-interaction.js';
+import { captionPreviewIdentities, captionPreviewSelection, captionPreviewTransform } from '../apps/web/src/caption-preview-interaction.js';
+import { admitPreviewBatch, decodePreviewBatch, previewFrameLimit } from '../apps/web/src/native-preview-cache.js';
 import { PreviewPngReader, previewSeedPacket, previewSample } from '../apps/server/src/services/persistent-caption-preview.js';
 
 const bounds = { x: 120, y: 220, width: 300, height: 70 };
+
+test('a cache identity follows the local cue, temporal paint and focus selection across unrelated edits', () => {
+  const captions = [
+    { id: 'a', text: 'Outside overlap', startMs: 0, endMs: 200 },
+    { id: 'b', text: 'First overlap', startMs: 300, endMs: 900 },
+    { id: 'c', text: 'Second overlap', startMs: 300, endMs: 900 },
+  ];
+  const states = planCaptionRenderStates(captions);
+  const overlap = states.at(-1)!;
+  const first = captionPreviewIdentities(captions, [1], a);
+  const second = captionPreviewIdentities(captions, [2], a);
+  assert.equal(first.keyOf(states[0]), second.keyOf(states[0]));
+  assert.equal(first.needsFocus(states[0]), false);
+  assert.equal(first.needsFocus(overlap), true);
+  assert.notEqual(first.keyOf(overlap), second.keyOf(overlap));
+  const edited = captions.map((c, i) => i === 0 ? { ...c, text: 'Edited' } : c);
+  const updated = captionPreviewIdentities(edited, [1], a);
+  const newStates = planCaptionRenderStates(edited);
+  assert.notEqual(updated.keyOf(newStates[0]), first.keyOf(states[0]));
+  assert.equal(updated.keyOf(newStates.at(-1)!), first.keyOf(overlap));
+  const fade = { ...a, motionPreset: 'fade' as const, motionDurationMs: 80 };
+  const motion = planCaptionRenderStates(captions, false, fade).filter((s) => s.key === '0');
+  const identities = captionPreviewIdentities(captions, undefined, fade);
+  assert.notEqual(identities.keyOf(motion[0]), identities.keyOf(motion[1]));
+  assert.equal(new Set(motion.map(identities.keyOf)).size, new Set(motion.map((s) => s.paintKey)).size);
+});
+
+test('cache limits follow output area and focus-masked frames require their own bounds', async () => {
+  assert.equal(previewFrameLimit(false, 1080, 1920), 160);
+  assert.equal(previewFrameLimit(false, 1920, 1080), 160);
+  assert.equal(previewFrameLimit(false, 3840, 2160), 24);
+  assert.equal(previewFrameLimit(true, 640, 360), 24);
+  const states = [{ atMs: 0, endMs: 1000, text: 'cue', key: '0' }];
+  const result = { width: 640, height: 360, frames: [{ atMs: 0, png: 'pending', bounds, focusBounds: null }] };
+  const decoded = await decodePreviewBatch(result, states, { keyOf: (s) => s.key, needsFocus: () => true },
+    { appearance: a, resolution: 'source' }, new AbortController().signal);
+  assert.deepEqual(decoded, { failure: 'focus' });
+});
+
+test('decode batches share 32 MiB across simultaneous images and allow one oversized frame', async () => {
+  let active = 0, peak = 0;
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: class {
+    async decode() {
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setImmediate(resolve));
+      active--;
+    }
+  } });
+  try {
+    const states = Array.from({ length: 8 }, (_, i) => ({ key: String(i), text: 'cue', atMs: i * 100, endMs: (i + 1) * 100 }));
+    const frames = states.map(({ atMs }) => ({ atMs, png: 'sample', bounds }));
+    for (const [width, height, expected] of [[1920, 1080, 4], [4096, 2160, 1]]) {
+      peak = 0;
+      const decoded = await decodePreviewBatch({ width, height, frames }, states, { keyOf: (s) => s.key, needsFocus: () => false },
+        { appearance: a, resolution: 'source' }, new AbortController().signal);
+      assert.equal(peak, expected);
+      assert.equal('frames' in decoded && decoded.frames.size, 8);
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'Image', original);
+    else Reflect.deleteProperty(globalThis, 'Image');
+  }
+});
+
+test('batch admission protects the playhead window and leaves existing frames intact on refusal', () => {
+  const frame = { width: 640, height: 360, resolution: 'source' as const, appearance: a, atMs: 0, bounds, png: 'sample' };
+  const cache = new Map([['old', frame], ['current', frame], ['next', frame]]);
+  const incoming = new Map([['future', frame]]);
+  const pinned = new Set(['current', 'next']);
+  assert.equal(admitPreviewBatch(cache, incoming, pinned, 2, true), null);
+  assert.deepEqual([...cache.keys()], ['old', 'current', 'next']);
+  assert.deepEqual([...admitPreviewBatch(cache, incoming, pinned, 3, true)!.keys()], ['current', 'next', 'future']);
+});
 test('position interpolation uses rounded native margins projected into displayed video pixels', () => {
   const next = { ...a, positionBottomPct: a.positionBottomPct + 10 };
   assert.equal(captionPreviewTransform(a, next, 640, 360, bounds, 320, 180), 'matrix(1, 0, 0, 1, 0, -18)');

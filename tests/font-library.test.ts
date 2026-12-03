@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { DEFAULT_CAPTION_APPEARANCE } from '@kcs/shared';
 
 let root = '';
 let config: { userFontDir: string };
@@ -107,6 +110,85 @@ function syntheticFont(options: { family: string; subfamily?: string; weight?: n
   });
   return result;
 }
+
+test('preview caches only source geometry and ASS support while each request resolves its selected family and weight', async (t) => {
+  const { probeCaptionPreviewCapabilities, invalidateVideoExportCapabilityCache } = await import('../apps/server/src/services/video-export.js');
+  const { CaptionFontUnavailableError, preparePreviewFonts } = await import('../apps/server/src/services/caption-renderer.js');
+  const imported = await fontLibrary.importCaptionFonts(['One', 'Two'].map((name) => ({
+    originalName: name + '.ttf', buffer: syntheticFont({ family: 'Studio Probe ' + name }),
+  })));
+  t.after(async () => {
+    const remaining = await fontLibrary.discoverCaptionFonts();
+    for (const face of remaining.filter((f) => imported.imported.includes(f.name))) await fontLibrary.removeImportedCaptionFont(face.id!);
+  });
+  const calls: string[][] = [];
+  let disk = 0;
+  t.mock.method(fs, 'statfs', () => { disk++; throw new Error('unexpected disk probe'); });
+  const spawn = childProcess.spawn;
+  const hook = t.mock.method(childProcess, 'spawn', (_exe: string, args: string[], options: childProcess.SpawnOptions) => {
+    calls.push(args);
+    const stdout = args.includes('-show_entries') ? JSON.stringify({ streams: [{ width: 320, height: 240,
+      sample_aspect_ratio: '2:1', side_data_list: [{ rotation: -90 }] }] }) : 'fontsdir shaping complex';
+    return spawn(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', stdout], options);
+  });
+  syncBuiltinESMExports();
+  try {
+    const project = { id: 'narrow', media: { filename: 'synthetic.mp4', size: 12 } } as Parameters<typeof probeCaptionPreviewCapabilities>[0];
+    const first = { ...DEFAULT_CAPTION_APPEARANCE, fontFamily: 'Studio Probe One', bold: false };
+    const second = { ...first, fontFamily: 'Studio Probe Two' };
+    const a = await probeCaptionPreviewCapabilities(project, first);
+    const b = await probeCaptionPreviewCapabilities(project, second);
+    assert.deepEqual(a.source, { displayWidth: 240, displayHeight: 640, sampleAspectRatio: 2, rotation: 270 });
+    assert.equal(a.subtitlesFilter, true);
+    assert.deepEqual([a.fonts[0].name, b.fonts[0].name], [first.fontFamily, second.fontFamily]);
+    await assert.rejects(probeCaptionPreviewCapabilities(project, { ...second, bold: true }), CaptionFontUnavailableError);
+    assert.equal(calls.length, 2);
+    invalidateVideoExportCapabilityCache();
+    await probeCaptionPreviewCapabilities(project, second);
+    await probeCaptionPreviewCapabilities(project, second, true);
+    await probeCaptionPreviewCapabilities({ ...project, media: { ...project.media, size: 13 } }, second);
+    assert.equal(calls.filter((args) => args.includes('filter=ass')).length, 4);
+    assert.equal(calls.filter((args) => args.includes('-select_streams')).length, 4);
+    assert.equal(calls.length, 8);
+    assert.equal(disk, 0);
+    const removed = (await fontLibrary.discoverCaptionFonts()).find((face) => face.name === second.fontFamily)!;
+    await fs.unlink(removed.regularPath);
+    await assert.rejects(preparePreviewFonts(path.join(root, 'missing-font'), second), CaptionFontUnavailableError);
+  } finally { hook.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test('preview serves the last system inventory during refresh and explicit system invalidation retires that scan', async (t) => {
+  t.mock.method(os, 'homedir', () => root);
+  const directory = path.join(root, process.platform === 'win32' ? 'Windows/Fonts' : process.platform === 'darwin' ? 'Library/Fonts' : '.fonts');
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(path.join(directory, 'system.ttf'), syntheticFont({ family: 'Studio Test System' }));
+  fontLibrary.invalidateCaptionFontCache({ system: true });
+  const first = await fontLibrary.discoverCaptionFonts();
+  assert.ok(first.some((face) => face.name === 'Studio Test System'));
+  const realTime = Date.now();
+  t.mock.method(Date, 'now', () => realTime + 5 * 60_000 + 1);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const read = fs.readdir.bind(fs);
+  let hold = true;
+  const hook = t.mock.method(fs, 'readdir', async (dir, options) => {
+    if (!hold || dir === config.userFontDir) return read(dir, options);
+    entered.resolve(); await release.promise;
+    return [];
+  });
+  try {
+    const stale = fontLibrary.discoverCaptionFonts({ staleWhileRevalidate: true });
+    await entered.promise;
+    assert.deepEqual(await stale, first);
+    const blocking = fontLibrary.discoverCaptionFonts();
+    hold = false;
+    fontLibrary.invalidateCaptionFontCache({ system: true });
+    const current = await fontLibrary.discoverCaptionFonts();
+    release.resolve();
+    assert.deepEqual(await blocking, current);
+    assert.deepEqual(await fontLibrary.discoverCaptionFonts(), current);
+  } finally { release.resolve(); hook.mock.restore(); }
+});
 
 test('font inspection accepts shaped Khmer faces and identifies family/weight', async () => {
   const regular = await fontLibrary.inspectCaptionFontBuffer(syntheticFont({ family: 'Studio Test Khmer', khmer: true }));

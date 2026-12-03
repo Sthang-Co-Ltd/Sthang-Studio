@@ -48,3 +48,29 @@ export function captionPreviewSelection(captions: CaptionSegment[], states: Capt
     focusIndices: focusIndices ? indices.flatMap((index, compact) => selected.has(index) ? [compact] : []) : undefined,
   };
 }
+
+/** Only evaluate identities the scheduler visits. Repeated paints in a motion
+ * palette share pixels. Timeline indices and unrelated Review targets do not
+ * become part of the identity of a compact native request.
+ */
+export function captionPreviewIdentities(captions: CaptionSegment[], focusIndices: number[] | undefined, appearance: CaptionAppearance) {
+  const focused = new Set(focusIndices);
+  const entries = new WeakMap<CaptionRenderState, { key: string; needsFocus: boolean }>();
+  function identity(state: CaptionRenderState) {
+    const known = entries.get(state);
+    if (known) return known;
+    const active = state.key.split(',').map(Number);
+    const localFocus = active.filter((index) => focused.has(index));
+    const selection = captionPreviewSelection(captions, [state], localFocus.length ? localFocus : undefined, appearance);
+    const paint = state.paintKey ? [
+      active.map((index) => [captions[index].startMs, captions[index].endMs]),
+      state.activeWordOffsets?.map((word) => [active.indexOf(word.captionIndex), word.startOffset, word.endOffset]),
+      state.cueOpacities?.map((cue) => cue.opacity), state.motionTranslateY1080, state.motionScale,
+    ] : state.atMs;
+    const entry = { key: JSON.stringify([paint, selection]), needsFocus: localFocus.length > 0 };
+    entries.set(state, entry);
+    return entry;
+  }
+  return { keyOf: (state: CaptionRenderState) => identity(state).key,
+    needsFocus: (state: CaptionRenderState) => identity(state).needsFocus };
+}
