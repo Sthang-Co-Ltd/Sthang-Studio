@@ -1,0 +1,72 @@
+.handoff-rendered-video.handoff-style-options {
+  display: grid;
+  gap: 10px;
+  container-type: inline-size;
+}
+
+.handoff-rendered-video.handoff-style-options > .handoff-style-choices {
+  display: grid;
+  gap: 12px;
+}
+
+.handoff-video-choice, .caption-layer-card {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.caption-layer-card {
+  border-top: 1px solid #2d333c;
+  padding-top: 12px;
+}
+
+.handoff-video-choice p, .caption-layer-card p, .caption-layer-card dt {
+  margin: 0;
+  color: #9ea7b3;
+}
+
+.caption-layer-card h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.handoff-style-options button, .caption-layer-card .caption-layer-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid #424b57;
+  border-radius: 8px;
+  background: #171d24;
+  color: #e0e5ea;
+  font-size: 13px;
+  line-height: 1.45;
+  text-decoration: none;
+  white-space: normal;
+}
+
+.caption-layer-card button[aria-disabled='true'] { opacity: .6; cursor: default; }
+.caption-layer-card a:hover, .handoff-style-options button:enabled:not([aria-disabled='true']):hover { border-color: #9ea7b3; }
+.caption-layer-card h3:focus { outline: 2px solid #d7ff4f; outline-offset: 3px; }
+.caption-layer-ready { display: grid; justify-items: start; gap: 6px; }
+.caption-layer-progress { width: 100%; }
+.caption-layer-progress progress { display: block; width: 100%; height: 8px; margin-bottom: 4px; accent-color: #d7ff4f; }
+.caption-layer-card summary { padding-block: 6px; cursor: pointer; }
+.caption-layer-card dl { display: grid; gap: 4px; margin: 2px 0 0; }
+.caption-layer-card dl > div { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 8px; }
+.caption-layer-card dd { margin: 0; }
+
+@container (min-width: 540px) {
+  .handoff-rendered-video.handoff-style-options > .handoff-style-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .caption-layer-card { border-top: 0; border-inline-start: 1px solid #2d333c; padding: 0 0 0 12px; }
+}
+
+@media (max-width: 700px), (pointer: coarse) {
+  .handoff-style-options button, .caption-layer-card .caption-layer-action, .caption-layer-card summary { min-height: 44px; }
+}

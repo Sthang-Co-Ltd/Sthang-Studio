@@ -20,6 +20,9 @@ Studio without relying on an editing application to recreate font, size, color,
 outline, background, or position. It is not intended to turn Studio into a
 multi-track general-purpose video editor.
 
+For a transparent overlay on a separate editing track, see the source-branch
+[caption layer workflow](CAPTION-LAYER-EXPORT.md).
+
 ## Appearance workflow
 
 Caption appearance is edited **before export** as project state. A video project

@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { exportContentBasis, type CaptionProject, type ExportEvidence, type ExportEvidenceFormat } from '@kcs/shared';
 import { config } from '../config.js';
 
-const formats = new Set(['srt', 'vtt', 'ttml', 'word-srt', 'word-vtt', 'ass', 'data', 'bundle', 'video']);
+const formats = new Set(['srt', 'vtt', 'ttml', 'word-srt', 'word-vtt', 'ass', 'data', 'bundle', 'video', 'caption-layer']);
 const queues = new Map<string, Promise<void>>();
 function evidenceFile(id: string) {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw new Error('Invalid project id');
@@ -22,7 +22,7 @@ export async function readExportEvidence(id: string): Promise<ExportEvidence[]> 
     value = JSON.parse(await fs.readFile(file, 'utf8'));
   }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw new Error('Export history could not be read.'); }
-  if (!Array.isArray(value) || value.length > 9) throw new Error('Export history could not be read.');
+  if (!Array.isArray(value) || value.length > formats.size) throw new Error('Export history could not be read.');
   if (!value.every((entry) => entry?.version === 1 && formats.has(entry.format)
     && typeof entry.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(entry.fingerprint)
     && typeof entry.preparedAt === 'string' && Number.isFinite(Date.parse(entry.preparedAt)))

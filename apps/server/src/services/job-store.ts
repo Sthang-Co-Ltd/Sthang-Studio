@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { nanoid } from 'nanoid';
+import { isExportJobType } from '@kcs/shared';
 import type {
   CaptionAppearance,
   CaptionGenerationModel,
@@ -24,7 +25,9 @@ import { cleanupStaleVideoExportWork } from './export-maintenance.js';
 import { atomicJobWrite, createJobPersistence } from './job-persistence.js';
 import { isCaptionGenerationModel, resolveGenerationSettings, type GenerationModelPair } from './generation-settings.js';
 import { exportFingerprint, recordExportEvidence } from './export-evidence.js';
-import { verifyExportPublication, type ExportPublication } from './export-publication.js';
+import { isCaptionLayerPublication, verifyCaptionLayerPublication, verifyExportPublication,
+  type CaptionLayerPublication, type ExportPublication } from './export-publication.js';
+import type { CaptionLayerRenderer } from './caption-layer-types.js';
 
 interface JobPayload {
   generationModel?: CaptionGenerationModel;
@@ -49,6 +52,7 @@ interface JobPayload {
   exportMediaSize?: number;
   /** Durable pre-publication identity; never inferred from an export filename. */
   exportPublication?: ExportPublication;
+  captionLayerPublication?: CaptionLayerPublication;
 }
 
 interface JobPerformance {
@@ -85,6 +89,12 @@ const pumping: Record<JobLane, boolean> = { caption: false, export: false };
 const committingCaptionJobs = new Set<string>();
 const performanceStates = new Map<string, RuntimePerformanceState>();
 const subscribers = new Set<JobSubscriber>();
+let captionLayerRendererForTest: CaptionLayerRenderer | undefined;
+
+export function setCaptionLayerRendererForTest(renderer?: CaptionLayerRenderer) {
+  captionLayerRendererForTest = renderer;
+}
+
 const persistence = createJobPersistence(
   () => jobs,
   (contents) => atomicJobWrite(config.jobsFile, contents),
@@ -160,14 +170,19 @@ function sameOperation(type: ProcessingJobType, left: JobPayload, right: JobPayl
     payload.sourceMediaFilename, payload.sourceMediaSize, payload.generationModel ?? 'automatic', payload.geminiModels,
     payload.force ?? false, payload.transcriptionContext, payload.rebuildTimingRevision, payload.startMs, payload.endMs,
     payload.proposalId, payload.strategy, payload.accuracyHint, payload.editedText, payload.useProposalAsBaseline ?? false,
-    ...(type === 'export-video' ? [payload.exportSettings, payload.exportAppearance, payload.exportCaptions,
+    ...(isExportJobType(type) ? [payload.exportSettings, payload.exportAppearance, payload.exportCaptions,
       payload.exportMediaFilename, payload.exportMediaSize] : []),
   ];
   return isDeepStrictEqual(basis(left), basis(right));
 }
 
 function laneFor(type: ProcessingJobType): JobLane {
-  return type === 'export-video' ? 'export' : 'caption';
+  return isExportJobType(type) ? 'export' : 'caption';
+}
+
+function savedExportPublication(job: StoredJob) {
+  if (job.type === 'export-caption-layer') return job.payload.captionLayerPublication;
+  if (job.type === 'export-video') return job.payload.exportPublication;
 }
 
 function beginPerformance(id: string) {
@@ -216,7 +231,7 @@ function isStoredJob(value: unknown): value is StoredJob {
   const job = value as StoredJob;
   return ['id', 'projectId', 'projectTitle', 'stage', 'message', 'createdAt', 'updatedAt']
     .every((key) => typeof (job as unknown as Record<string, unknown>)[key] === 'string')
-    && ['transcribe', 'regenerate-range', 'refine-proposal', 'export-video'].includes(job.type)
+    && (isExportJobType(job.type) || ['transcribe', 'regenerate-range', 'refine-proposal'].includes(job.type))
     && ['queued', 'running', 'completed', 'failed', 'interrupted', 'cancelled'].includes(job.status)
     && Number.isFinite(job.progress) && typeof job.canResume === 'boolean'
     && Boolean(job.payload && typeof job.payload === 'object' && !Array.isArray(job.payload));
@@ -236,10 +251,11 @@ async function load() {
       const now = new Date().toISOString();
       let interrupted = 0;
       jobs = pruneHistory(parsed.map((job) => {
-        if (job.type === 'export-video' && job.payload.exportPublication && !['completed', 'cancelled'].includes(job.status)) {
+        if (savedExportPublication(job) && !['completed', 'cancelled'].includes(job.status)) {
           interrupted += 1;
           const pending = { ...job, status: 'interrupted' as const, stage: 'checking-export-completion',
-            message: 'Checking whether this video finished before Studio stopped. No render is being restarted.',
+            message: job.type === 'export-caption-layer' ? 'Checking whether this caption layer finished before Studio stopped.'
+              : 'Checking whether this video finished before Studio stopped. No render is being restarted.',
             updatedAt: now, canResume: false };
           publications.push(pending);
           return pending;
@@ -250,9 +266,9 @@ async function load() {
           ...job,
           status: 'interrupted' as const,
           stage: 'interrupted',
-          message: job.type === 'export-video'
-            ? 'Studio stopped during this video export. Resume restarts the render with the saved caption and export snapshot.'
-            : 'The app stopped during this job. Resume uses saved processing checkpoints where possible.',
+          message: job.type === 'export-caption-layer' ? 'Studio stopped during this caption layer export. Resume restarts the render with the saved snapshot.'
+            : job.type === 'export-video' ? 'Studio stopped during this video export. Resume restarts the render with the saved caption and export snapshot.'
+              : 'The app stopped during this job. Resume uses saved processing checkpoints where possible.',
           updatedAt: now,
           canResume: true,
         };
@@ -276,30 +292,39 @@ async function load() {
 
 async function reconcileExportPublications(pending: StoredJob[]) {
   for (const captured of pending) {
-    const publication = captured.payload.exportPublication;
-    const checked = await verifyExportPublication(config.exportDir, publication, {
+    const publication = savedExportPublication(captured);
+    const owner = {
       id: captured.id, projectId: captured.projectId,
       sourceMediaFilename: captured.payload.sourceMediaFilename ?? captured.payload.exportMediaFilename,
       sourceMediaSize: captured.payload.sourceMediaSize ?? captured.payload.exportMediaSize,
-    });
+    };
+    const checked = captured.type === 'export-caption-layer'
+      ? { kind: 'caption-layer' as const, ...await verifyCaptionLayerPublication(config.exportDir, publication, owner) }
+      : { kind: 'video' as const, ...await verifyExportPublication(config.exportDir, publication, owner) };
     try {
       await serializeMutation(async () => {
         const current = jobs.find((job) => job.id === captured.id);
-        if (!current || current.stage !== 'checking-export-completion' || current.payload.exportPublication !== publication) return;
+        if (!current || current.stage !== 'checking-export-completion' || savedExportPublication(current) !== publication) return;
         if (checked.status === 'published') {
+          const receipt = checked.publication;
+          const result = checked.kind === 'caption-layer'
+            ? { resultCaptionLayer: checked.publication.result, message: 'Caption layer export is ready.' }
+            : { resultExport: checked.publication.result, message: 'Captioned video export is ready.' };
           await publishCompletedNow(current, {
-            resultExport: checked.publication.result,
-            exportContentFingerprint: checked.publication.contentFingerprint,
-            message: 'Captioned video export is ready. The same verified file was recovered after Studio restarted.',
-            completedAt: checked.publication.result.createdAt,
+            ...result,
+            exportContentFingerprint: receipt.contentFingerprint,
+            message: `${result.message} The same verified file was recovered after Studio restarted.`,
+            completedAt: receipt.result.createdAt,
           });
         } else {
           await patchNow(current.id, { status: 'interrupted',
             stage: checked.status === 'missing' ? 'interrupted' : 'export-completion-uncertain',
             canResume: checked.status === 'missing',
             message: checked.status === 'missing'
-              ? 'Studio stopped before this video was published. Resume explicitly restarts the render with its saved caption and export snapshot.'
-              : 'Studio stopped while finishing this video. Its saved completion could not be verified. Check the export folder before starting another render. No render was restarted.',
+              ? current.type === 'export-caption-layer' ? 'Studio stopped before this caption layer was published. Resume restarts the render with its saved snapshot.'
+                : 'Studio stopped before this video was published. Resume explicitly restarts the render with its saved caption and export snapshot.'
+              : current.type === 'export-caption-layer' ? 'Studio could not verify that the caption layer finished. Check the export folder before starting another render.'
+                : 'Studio stopped while finishing this video. Its saved completion could not be verified. Check the export folder before starting another render. No render was restarted.',
           }, false, undefined, true);
         }
       }, true, false);
@@ -396,7 +421,7 @@ export async function reportJobProgress(id: string, stage: string, progress: num
 }
 
 function completedPayload(job: StoredJob): JobPayload {
-  return job.type === 'export-video'
+  return isExportJobType(job.type)
     ? {
       exportSettings: job.payload.exportSettings,
       exportAppearance: job.payload.exportAppearance,
@@ -405,6 +430,7 @@ function completedPayload(job: StoredJob): JobPayload {
       exportMediaFilename: job.payload.exportMediaFilename,
       exportMediaSize: job.payload.exportMediaSize,
       exportPublication: job.payload.exportPublication,
+      captionLayerPublication: job.payload.captionLayerPublication,
     }
     : job.payload;
 }
@@ -441,7 +467,7 @@ async function publishCompletedNow(job: StoredJob, value: Partial<StoredJob>) {
 async function completeJob(job: StoredJob, value: Partial<StoredJob>, captionCount?: number) {
   const performance = finishPerformance(job.id, 'complete');
   await serializeMutation(() => publishCompletedNow(job, { ...value, performance }), true, false);
-  if (job.type !== 'export-video') {
+  if (!isExportJobType(job.type)) {
     void captureAnalytics('generation_completed', {
       job_type: job.type,
       timing_ms_bucket: analyticsBuckets.milliseconds(performance?.totalMs || 0),
@@ -463,6 +489,46 @@ export async function assertJobMediaCurrent(projectId: string, payload: Pick<Job
 
 async function executeJobOperation(job: StoredJob) {
   await assertJobMediaCurrent(job.projectId, job.payload);
+  if (job.type === 'export-caption-layer') {
+    const project = await store.get(job.projectId);
+    if (!project) throw new Error('Project not found');
+    const { exportAppearance, exportCaptions, exportMediaFilename, exportMediaSize } = job.payload;
+    if (!exportAppearance || !exportCaptions?.some((caption) => caption.text.trim())) {
+      throw new Error('This caption layer export does not contain a complete saved render snapshot. Start a new export.');
+    }
+    if (project.media.filename !== exportMediaFilename || project.media.size !== exportMediaSize) throw new StaleJobMediaError();
+    const exportedSnapshot = { ...project, captions: exportCaptions,
+      captionAppearance: exportAppearance, transcript: null, transcriptNeedsSync: true };
+    const exportContentFingerprint = exportFingerprint(exportedSnapshot, 'caption-layer');
+    const renderCaptionLayer = captionLayerRendererForTest ?? (await import('./caption-layer-export.js')).renderCaptionLayer;
+    const result = await renderCaptionLayer(project, exportCaptions, exportAppearance, {
+      onProgress: (progress, message) => reportJobProgress(job.id, 'caption-layer', progress, message),
+      shouldCancel: () => Boolean(publishedJobs.find((item) => item.id === job.id)?.cancelRequested),
+      beforePublish: async (result, sha256) => {
+        const captionLayerPublication: CaptionLayerPublication = { version: 1, kind: 'caption-layer', jobId: job.id,
+          projectId: job.projectId, sourceMediaFilename: exportMediaFilename, sourceMediaSize: exportMediaSize,
+          result, sha256, contentFingerprint: exportContentFingerprint };
+        if (!isCaptionLayerPublication(captionLayerPublication, { id: job.id, projectId: job.projectId,
+          sourceMediaFilename: exportMediaFilename, sourceMediaSize: exportMediaSize })) {
+          throw new Error('The caption layer result could not be verified for publication.');
+        }
+        const saved = await serializeMutation(async () => {
+          const current = jobs.find((item) => item.id === job.id);
+          if (!current || current.status !== 'running' || current.cancelRequested) throw new Error('Caption layer export cancelled.');
+          return patchNow(job.id, { payload: { ...current.payload, captionLayerPublication } }, false, ['running']);
+        });
+        if (!saved) throw new Error('The verified caption layer could not be reserved for publication.');
+        job = saved;
+      },
+    });
+    await recordExportEvidence(exportedSnapshot, 'caption-layer');
+    await completeJob(job, {
+      message: 'Caption layer export is ready.',
+      resultCaptionLayer: result,
+      exportContentFingerprint,
+    });
+    return;
+  }
   if (job.type === 'export-video') {
     const project = await store.get(job.projectId);
     if (!project) throw new Error('Project not found');
@@ -575,6 +641,8 @@ async function executeJobOperation(job: StoredJob) {
 }
 
 async function execute(job: StoredJob) {
+  const exportJob = isExportJobType(job.type);
+  const exportLabel = job.type === 'export-caption-layer' ? 'Caption layer export' : 'Video export';
   const performance = beginPerformance(job.id);
   let started: StoredJob | null;
   try { started = await patch(job.id, {
@@ -582,7 +650,8 @@ async function execute(job: StoredJob) {
     startedAt: new Date().toISOString(),
     stage: 'starting',
     progress: 1,
-    message: job.type === 'export-video' ? 'Preparing captioned video export…' : 'Starting processing job…',
+    message: job.type === 'export-caption-layer' ? 'Preparing caption layer export…'
+      : exportJob ? 'Preparing captioned video export…' : 'Starting processing job…',
     error: undefined,
     canResume: false,
     cancelRequested: false,
@@ -609,14 +678,14 @@ async function execute(job: StoredJob) {
   try {
     // Older jobs predate per-project selection. Snapshot Automatic once on their
     // first execution/resume, then retain it just like newly admitted jobs.
-    if (job.type !== 'export-video' && !job.payload.rebuildTimingRevision && !job.payload.geminiModels) {
+    if (!exportJob && !job.payload.rebuildTimingRevision && !job.payload.geminiModels) {
       const { model, fallbackModel } = await resolveGenerationSettings('automatic');
       job = { ...job, payload: { ...job.payload, geminiModels: { model, fallbackModel } } };
       await patch(job.id, { payload: job.payload });
     }
-    if (job.type === 'export-video') await executeJobOperation(job);
+    if (exportJob) await executeJobOperation(job);
     else await withProcessingRun({ projectId: job.projectId, runKey: job.id, geminiModels: job.payload.geminiModels }, () => executeJobOperation(job));
-    if (job.type !== 'export-video') await removeRunCheckpoints(job.projectId, job.id).catch(() => {});
+    if (!exportJob) await removeRunCheckpoints(job.projectId, job.id).catch(() => {});
   } catch (error) {
     const cancelled = publishedJobs.find((item) => item.id === job.id)?.cancelRequested;
     const terminalStage = cancelled ? 'cancelled' : 'failed';
@@ -625,20 +694,20 @@ async function execute(job: StoredJob) {
       status: cancelled ? 'cancelled' : 'failed',
       stage: terminalStage,
       message: cancelled
-        ? job.type === 'export-video' ? 'Video export cancelled. The partial file was removed.' : 'Job cancelled.'
-        : job.type === 'export-video' ? 'Video export failed. The source project and captions are unchanged.' : 'Processing failed. Saved checkpoints remain available for retry.',
+        ? exportJob ? `${exportLabel} cancelled. The partial file was removed.` : 'Job cancelled.'
+        : exportJob ? `${exportLabel} failed. The source project and captions are unchanged.` : 'Processing failed. Saved checkpoints remain available for retry.',
       error: cancelled ? undefined : error instanceof Error ? error.message : 'Processing failed',
       completedAt: new Date().toISOString(),
       canResume: !cancelled && !(error instanceof StaleJobMediaError || error instanceof StaleProjectRevisionError),
       performance: finalPerformance,
     });
-    if (!cancelled && job.type !== 'export-video') {
+    if (!cancelled && !exportJob) {
       void captureAnalytics('generation_failed', {
         job_type: job.type,
         timing_ms_bucket: analyticsBuckets.milliseconds(finalPerformance?.totalMs || 0),
       });
     }
-    if (cancelled && job.type !== 'export-video') await removeRunCheckpoints(job.projectId, job.id).catch(() => {});
+    if (cancelled && !exportJob) await removeRunCheckpoints(job.projectId, job.id).catch(() => {});
   } finally {
     committingCaptionJobs.delete(job.id);
   }
@@ -676,7 +745,8 @@ async function createWithDisposition(type: ProcessingJobType, projectId: string,
     const rebuildTimingRevision = payload.rebuildTimingRevision
       ?? (type === 'transcribe' && payload.force && hasLegacyTranscript(project) ? project.updatedAt : undefined);
     if (rebuildTimingRevision !== undefined && rebuildTimingRevision !== project.updatedAt) throw new StaleProjectRevisionError();
-    const settings = type === 'export-video' || rebuildTimingRevision ? undefined : await resolveGenerationSettings(payload.generationModel ?? project.generationModel);
+    const exportJob = isExportJobType(type);
+    const settings = exportJob || rebuildTimingRevision ? undefined : await resolveGenerationSettings(payload.generationModel ?? project.generationModel);
     const operation: JobPayload = {
       ...(rebuildTimingRevision ? { rebuildTimingRevision } : payload),
       ...(!rebuildTimingRevision && (type === 'transcribe' || type === 'regenerate-range') ? {
@@ -690,10 +760,12 @@ async function createWithDisposition(type: ProcessingJobType, projectId: string,
       sourceMediaFilename: project.media.filename, sourceMediaSize: project.media.size,
     };
     const result = await serializeMutation(async () => {
-      const activeJobs = jobs.filter((job) => job.projectId === projectId && job.type === type && active(job));
-      const duplicate = activeJobs.find((job) => !job.cancelRequested && sameOperation(type, job.payload, operation));
+      const activeJobs = jobs.filter((job) => job.projectId === projectId && active(job)
+        && (exportJob ? isExportJobType(job.type) : job.type === type));
+      const duplicate = activeJobs.find((job) => job.type === type && !job.cancelRequested && sameOperation(type, job.payload, operation));
       if (duplicate) return { job: publicJob(duplicate), created: false };
-      if (type === 'export-video' && activeJobs.length) throw new JobAdmissionError('A captioned-video export is already active for this project.');
+      if (exportJob && activeJobs.length) throw new JobAdmissionError(activeJobs.every((job) => job.type === 'export-video') && type === 'export-video'
+        ? 'A captioned-video export is already active for this project.' : 'An export is already active for this project.');
       const now = new Date().toISOString();
       const job: StoredJob = {
         id: nanoid(14),
@@ -703,7 +775,8 @@ async function createWithDisposition(type: ProcessingJobType, projectId: string,
         status: 'queued',
         stage: 'queued',
         progress: 0,
-        message: type === 'export-video' ? 'Captioned video export is queued.' : 'Waiting for the local processing worker…',
+        message: type === 'export-caption-layer' ? 'Caption layer export is queued.'
+          : exportJob ? 'Captioned video export is queued.' : 'Waiting for the local processing worker…',
         createdAt: now,
         updatedAt: now,
         canResume: false,
@@ -714,7 +787,7 @@ async function createWithDisposition(type: ProcessingJobType, projectId: string,
       await persist();
       return { job: publicJob(job), created: true };
     });
-    if (result.created && type !== 'export-video') void captureAnalytics('generation_started', { job_type: type });
+    if (result.created && !exportJob) void captureAnalytics('generation_started', { job_type: type });
     // Retrying a durably queued request also restarts a lane whose start-state
     // write previously failed. A running duplicate never starts another worker.
     pump();
@@ -797,18 +870,22 @@ export const jobStore = {
       const job = jobs.find((item) => item.id === id);
       if (!job) throw new Error('Job not found');
       if (!['failed', 'interrupted'].includes(job.status)) throw new Error('Only failed or interrupted jobs can be resumed.');
-      if (job.type === 'export-video' && job.payload.exportPublication && !job.canResume) {
-        throw new Error('This video may already have finished. Check its completion in Activity and the export folder before starting another render.');
+      const exportJob = isExportJobType(job.type);
+      if (savedExportPublication(job) && !job.canResume) {
+        throw new Error(job.type === 'export-caption-layer'
+          ? 'This caption layer may already have finished. Check its completion in Activity and the export folder before starting another render.'
+          : 'This video may already have finished. Check its completion in Activity and the export folder before starting another render.');
       }
-      if (jobs.some((other) => other.id !== id && other.projectId === job.projectId && other.type === job.type && active(other)
-        && (job.type === 'export-video' || sameOperation(job.type, other.payload, job.payload)))) {
+      if (jobs.some((other) => other.id !== id && other.projectId === job.projectId && active(other)
+        && (exportJob ? isExportJobType(other.type) : other.type === job.type && sameOperation(job.type, other.payload, job.payload)))) {
         throw new Error('Another job of this kind is already active for this project. Finish or cancel it before resuming this saved job.');
       }
       await assertJobMediaCurrent(job.projectId, job.payload);
       if (job.payload.rebuildTimingRevision && (await store.get(job.projectId))?.updatedAt !== job.payload.rebuildTimingRevision) {
         throw new StaleProjectRevisionError();
       }
-      if (job.type === 'export-video' && (!job.payload.exportCaptions || !job.payload.exportSettings || !job.payload.exportAppearance)) {
+      if (exportJob && (!job.payload.exportCaptions || !job.payload.exportAppearance
+        || job.type === 'export-video' && !job.payload.exportSettings)) {
         throw new Error('This older export job no longer has a complete render snapshot. Start a new export.');
       }
       // Newest admission is stored first, including an explicit requeue.
@@ -817,18 +894,18 @@ export const jobStore = {
         status: 'queued',
         stage: 'queued',
         progress: 0,
-        message: job.type === 'export-video'
-          ? 'Export queued again with the saved caption and quality settings.'
-          : 'Queued again. Saved stage checkpoints will be reused when valid.',
+        message: job.type === 'export-caption-layer' ? 'Caption layer export queued again with the saved captions and appearance.'
+          : exportJob ? 'Export queued again with the saved caption and quality settings.'
+            : 'Queued again. Saved stage checkpoints will be reused when valid.',
         error: undefined,
         completedAt: undefined,
         canResume: false,
         cancelRequested: false,
         performance: undefined,
-        payload: { ...job.payload, exportPublication: undefined },
+        payload: { ...job.payload, exportPublication: undefined, captionLayerPublication: undefined },
       });
       });
-    if (job.type !== 'export-video') void captureAnalytics('generation_started', { job_type: job.type });
+    if (!isExportJobType(job.type)) void captureAnalytics('generation_started', { job_type: job.type });
     pump();
     return (await this.get(id))!;
     });
@@ -841,16 +918,19 @@ export const jobStore = {
       const job = jobs.find((item) => item.id === id);
       if (!job) throw new Error('Job not found');
       if (!isVisibleJob(job)) return;
+      const exportJob = isExportJobType(job.type);
       if (job.status === 'queued') {
         const updated = await patchNow(id, { status: 'cancelled', stage: 'cancelled',
-          message: job.type === 'export-video' ? 'Video export cancelled before it started.' : 'Job cancelled before it started.',
+          message: job.type === 'export-caption-layer' ? 'Caption layer export cancelled before it started.'
+            : exportJob ? 'Video export cancelled before it started.' : 'Job cancelled before it started.',
           completedAt: new Date().toISOString(), canResume: false }, false, undefined, true);
-        if (job.type !== 'export-video') await removeRunCheckpoints(job.projectId, job.id).catch(() => {});
+        if (!exportJob) await removeRunCheckpoints(job.projectId, job.id).catch(() => {});
         return updated;
       }
       if (job.status === 'running' && !committingCaptionJobs.has(id)) {
-        return patchNow(id, { cancelRequested: true, message: job.type === 'export-video'
-          ? 'Cancellation requested. Stopping the local video encoder…' : 'Cancellation requested. The current external stage may finish first.' }, false, undefined, true);
+        return patchNow(id, { cancelRequested: true, message: job.type === 'export-caption-layer'
+          ? 'Cancellation requested. Stopping the caption layer render…'
+          : exportJob ? 'Cancellation requested. Stopping the local video encoder…' : 'Cancellation requested. The current external stage may finish first.' }, false, undefined, true);
       }
     }, true, false);
     return cancelled ? publicJob(cancelled) : (await this.get(id))!;

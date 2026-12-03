@@ -2,7 +2,7 @@ import { useI18n } from '../i18n';
 import { activityMessageKey, activityStageNameKey } from '../server-labels';
 import { formatInterfaceDate } from '../i18n/dates';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { CaptionProject, ProcessingJob } from '@kcs/shared';
+import { isExportJobType, type CaptionProject, type ProcessingJob } from '@kcs/shared';
 import { ExportJobFreshness } from './ExportHistory';
 import type { AppearanceReconciliation } from '../caption-appearance-reconciliation';
 import { Ban, CheckCircle2, CircleAlert, Clock3, Download, LoaderCircle, Play, RefreshCw, X } from 'lucide-react';
@@ -36,7 +36,7 @@ function isStopping(job: ProcessingJob) {
 }
 
 function activityLabelKey(job: ProcessingJob) {
-  if (job.type === 'export-video' && job.status === 'interrupted') {
+  if (isExportJobType(job.type) && job.status === 'interrupted') {
     if (job.stage === 'checking-export-completion') return 'activity.checkingOutput';
     if (job.stage === 'export-completion-uncertain') return 'activity.completionUncertain';
   }
@@ -51,6 +51,7 @@ function activityLabelKey(job: ProcessingJob) {
 
 function jobLabelKey(job: ProcessingJob) {
   if (job.type === 'transcribe') return 'activity.generate';
+  if (job.type === 'export-caption-layer') return 'activity.captionLayer';
   if (job.type === 'export-video') return 'activity.export';
   if (job.type === 'refine-proposal') return 'activity.refine';
   return 'activity.improve';
@@ -63,11 +64,10 @@ function pendingOrStoppedIcon(job: ProcessingJob) {
   return <CircleAlert size={16}/>;
 }
 
-function downloadExport(job: ProcessingJob) {
-  if (!job.resultExport) return;
+function downloadExport(result: { url: string; filename: string }) {
   const anchor = document.createElement('a');
-  anchor.href = job.resultExport.url;
-  anchor.download = job.resultExport.filename;
+  anchor.href = result.url;
+  anchor.download = result.filename;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
@@ -134,8 +134,8 @@ export function JobManager({ open, entryJobId, uncertainProject, jobs, loadState
   const [exportDirectory, setExportDirectory] = useState('');
   const [exportDirectoryError, setExportDirectoryError] = useState<string | { key: 'activity.exportLocationHttpError'; status: number }
     | { key: 'activity.missingExportLocation' | 'activity.exportLocationError' }>('');
-  const hasCompletedExport = jobs.some((job) => job.status === 'completed' && Boolean(job.resultExport)
-    || job.type === 'export-video' && ['checking-export-completion', 'export-completion-uncertain'].includes(job.stage));
+  const hasCompletedExport = jobs.some((job) => job.status === 'completed' && Boolean(job.resultExport || job.resultCaptionLayer)
+    || isExportJobType(job.type) && ['checking-export-completion', 'export-completion-uncertain'].includes(job.stage));
 
   useEffect(() => {
     const refresh = () => onRefresh();
@@ -209,7 +209,7 @@ export function JobManager({ open, entryJobId, uncertainProject, jobs, loadState
       </div>
       {uncertainProject && <p className="job-outcome-message" role="status">{tr('activity.uncertain', { project: uncertainProject }, { b: (text) => <strong>{text}</strong> })}</p>}
       {loadState.error && <p className="job-load-error" role="alert">{loadState.error}{loadState.loaded ? t('activity.lastLoadedWarning') : ''}</p>}
-      {appearanceReconciliation.value.status === 'error' && jobs.some((job) => job.projectId === project?.id && job.resultExport && job.exportContentFingerprint) && <div className="history-toolbar" role="status"><span>{t('activity.appearanceUnavailable')}</span><button onClick={() => void appearanceReconciliation.refresh()}>{t('activity.retryAppearance')}</button></div>}
+      {appearanceReconciliation.value.status === 'error' && jobs.some((job) => job.projectId === project?.id && (job.resultExport || job.resultCaptionLayer) && job.exportContentFingerprint) && <div className="history-toolbar" role="status"><span>{t('activity.appearanceUnavailable')}</span><button onClick={() => void appearanceReconciliation.refresh()}>{t('activity.retryAppearance')}</button></div>}
       {hasCompletedExport && <div className="activity-export-location" aria-label={t('activity.exportLocation')} aria-live="polite">
         <span>{t('activity.exportFolder')}</span>
         <code title={exportDirectory || undefined}>{exportDirectory || exportLocationError || t('activity.loadingLocation')}</code>
@@ -229,6 +229,11 @@ export function JobManager({ open, entryJobId, uncertainProject, jobs, loadState
             : '';
           const failedAction = actionErrors[job.id];
           const messageKey = activityMessageKey(locale, job.stage, job.canResume);
+          const layer = job.type === 'export-caption-layer';
+          const result = job.resultCaptionLayer || job.resultExport;
+          const layerMessage = layer ? job.status === 'completed' ? t('activity.captionLayerReady') : job.status === 'queued'
+            ? t('activity.captionLayerQueued') : job.status === 'running'
+              ? stopping ? t('activity.stoppingAction') : t('export.handoff.layerProgress', { progress: job.progress }) : '' : '';
           const stageNameKey = waitingForResult ? 'activity.finishing' : activityStageNameKey(job.stage);
           return <article ref={entryJobId === job.id ? entryCard : undefined} tabIndex={-1} key={job.id} className={`job-${job.status}`} aria-label={t('activity.jobForProject', { job: label, project: job.projectTitle })}>
             <div className="job-status-icon" aria-hidden="true">
@@ -241,18 +246,18 @@ export function JobManager({ open, entryJobId, uncertainProject, jobs, loadState
                 <span className="job-state">{status}</span>
                 <span className="job-duration">{durationCopy}</span>
               </div>
-              {!waitingForResult && <p data-server-text={messageKey ? undefined : true}>{messageKey ? t(messageKey) : job.message}</p>}
+              {!waitingForResult && <p data-server-text={messageKey || layerMessage ? undefined : true}>{layerMessage || (messageKey ? t(messageKey) : job.message)}</p>}
               {job.status !== 'completed' && <div className="job-progress-line">
                 <div className="job-progress" role="progressbar" aria-label={t('activity.progress', { job: label })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress} aria-valuetext={t('activity.progressStatus', { progress: job.progress, status })}><i style={{ width: `${job.progress}%` }}/></div>
                 <span className="job-percent" aria-hidden="true">{job.progress}%</span>
               </div>}
-              {job.status === 'completed' && job.resultExport && <ExportJobFreshness job={job} project={project} appearance={appearanceReconciliation.value}/>}
+              {job.status === 'completed' && result && <ExportJobFreshness job={job} project={project} appearance={appearanceReconciliation.value}/>}
               <details className="job-details">
                 <summary>{t('activity.details')}</summary>
                 <dl>
                   <div><dt>{t('activity.stage')}</dt><dd data-server-text={stageNameKey ? undefined : true}>{stageNameKey ? t(stageNameKey) : job.stage.replaceAll('-', ' ')}</dd></div>
                   <div><dt>{t('activity.updated')}</dt><dd><time dateTime={job.updatedAt}>{formatInterfaceDate(locale, job.updatedAt, { time: true })}</time></dd></div>
-                  {job.resultExport && <div><dt>{t('activity.video')}</dt><dd>{t('activity.videoMetadata', { width: job.resultExport.width, height: job.resultExport.height, frameRate: job.resultExport.frameRate.toFixed(job.resultExport.frameRate % 1 ? 2 : 0), size: (job.resultExport.sizeBytes / 1024 / 1024).toFixed(1) })}</dd></div>}
+                  {result && <div><dt>{t(layer ? 'activity.captionLayer' : 'activity.video')}</dt><dd>{t('activity.videoMetadata', { width: result.width, height: result.height, frameRate: result.frameRate.toFixed(result.frameRate % 1 ? 2 : 0), size: (result.sizeBytes / 1024 / 1024).toFixed(1) })}</dd></div>}
                 </dl>
               </details>
               <div className="job-outcome-row">
@@ -264,8 +269,8 @@ export function JobManager({ open, entryJobId, uncertainProject, jobs, loadState
                 <div className="job-actions">
                   {job.status === 'completed' && (job.proposalId || job.resultProjectId) && <button aria-disabled={openingJobId === job.id || undefined} aria-busy={openingJobId === job.id || undefined} onClick={() => { if (openingJobId !== job.id) onOpen(job); }}><Play size={13}/>{openingJobId === job.id ? t('activity.openingResult') : t('activity.openResult')}</button>}
                   {blockedSave?.id === job.id && <button className="job-action-primary" onClick={onReturnToEdits}>{t('activity.returnToEdits')}</button>}
-                  {job.status === 'completed' && job.resultExport && <button className="job-action-primary" onClick={() => downloadExport(job)}><Download size={13}/>{t('activity.downloadVideo')}</button>}
-                  {job.status === 'completed' && job.resultExport && project?.id !== job.projectId && <button aria-disabled={openingJobId === job.id || undefined} aria-busy={openingJobId === job.id || undefined} onClick={() => { if (openingJobId !== job.id) onOpen(job); }}>{openingJobId === job.id ? t('activity.openingProject') : t('activity.openProject')}</button>}
+                  {job.status === 'completed' && result && <button className="job-action-primary" onClick={() => downloadExport(result)}><Download size={13}/>{t(layer ? 'export.handoff.layerDownload' : 'activity.downloadVideo')}</button>}
+                  {job.status === 'completed' && result && project?.id !== job.projectId && <button aria-disabled={openingJobId === job.id || undefined} aria-busy={openingJobId === job.id || undefined} onClick={() => { if (openingJobId !== job.id) onOpen(job); }}>{openingJobId === job.id ? t('activity.openingProject') : t('activity.openProject')}</button>}
                   {job.canResume && <button aria-disabled={Boolean(pending) || undefined} aria-busy={pending === 'resume' || undefined} onClick={(event) => { if (!pending) void act(job, 'resume', event.currentTarget); }}><Play size={13}/>{pending === 'resume' ? t('activity.resuming') : t('activity.resume')}</button>}
                   {['queued', 'running'].includes(job.status) && <button aria-disabled={Boolean(pending) || stopping || undefined} aria-busy={pending === 'cancel' || undefined} onClick={(event) => { if (!pending && !stopping) void act(job, 'cancel', event.currentTarget); }}><Ban size={13}/>{stopping ? t('activity.stoppingAction') : pending === 'cancel' ? t('activity.requestingStop') : t('activity.cancel')}</button>}
                 </div>

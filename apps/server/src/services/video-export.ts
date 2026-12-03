@@ -275,7 +275,7 @@ async function probePreviewGeometry(inputPath: string) {
   } catch { throw new Error('Could not read the source video dimensions for caption preview.'); }
 }
 
-async function probeMedia(inputPath: string): Promise<VideoExportSourceInfo> {
+export async function probeMedia(inputPath: string): Promise<VideoExportSourceInfo> {
   const { stdout } = await runCommand(config.ffprobePath, [
     '-v', 'error',
     '-show_streams', '-show_format',
@@ -314,7 +314,7 @@ async function probeMedia(inputPath: string): Promise<VideoExportSourceInfo> {
   };
 }
 
-async function hasComplexAssFilter() {
+export async function hasComplexAssFilter() {
   const key = config.ffmpegPath;
   let pending = complexAssFilterCache.get(key);
   if (pending) return pending;
@@ -407,7 +407,7 @@ async function encoderCapabilities(): Promise<VideoExportEncoderCapability[]> {
   return encoderDefinitions.map((item) => ({ ...item, available: results.get(item.encoder) === true }));
 }
 
-async function diskFreeBytes(dir: string) {
+export async function diskFreeBytes(dir: string) {
   try {
     await fs.mkdir(dir, { recursive: true });
     const stat = await fs.statfs(dir);

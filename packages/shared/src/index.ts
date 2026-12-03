@@ -555,7 +555,7 @@ export interface RegenerationRefinementInput {
   useProposalAsBaseline?: boolean;
 }
 
-export type ProcessingJobType = 'transcribe' | 'regenerate-range' | 'refine-proposal' | 'export-video';
+export type ProcessingJobType = 'transcribe' | 'regenerate-range' | 'refine-proposal' | 'export-video' | 'export-caption-layer';
 export type ProcessingJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 
 export interface ProcessingJob {
@@ -575,9 +575,12 @@ export interface ProcessingJob {
   resultProjectId?: string;
   proposalId?: string;
   resultExport?: VideoExportResult;
+  resultCaptionLayer?: import('./caption-layer.js').CaptionLayerExportResult;
   /** Version-1 content fingerprint for this immutable render; absent on legacy jobs. */
   exportContentFingerprint?: string;
   /** Transient acceptance receipt for video exports; omitted from persisted job snapshots. */
   lastUsedSettingsSaved?: boolean;
   canResume: boolean;
 }
+
+export * from './caption-layer.js';

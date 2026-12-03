@@ -385,6 +385,9 @@ export const api = {
   startVideoExportJob: (projectId: string, settings: VideoExportSettings, appearance: CaptionAppearance, expectedMedia: MediaReplacementBasis['expectedMedia'], expectedContentFingerprint: string) => jobMutation(() => request<ProcessingJob>(`/api/video-export/${projectId}/jobs`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings, appearance, expectedMedia, expectedContentFingerprint }),
   })),
+  startCaptionLayerJob: (projectId: string, expectedMedia: MediaReplacementBasis['expectedMedia'], expectedRevision: string) => jobMutation(() => request<ProcessingJob>(`/api/caption-layer/${encodeURIComponent(projectId)}/jobs`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedMedia, expectedRevision }),
+  })),
   regenerationProposal: (projectId: string, proposalId: string, signal?: AbortSignal) => request<RegenerationProposal>(`/api/projects/${projectId}/regeneration-proposals/${proposalId}`, { signal }),
   applyRegenerationProposal: (projectId: string, proposalId: string, mode: RegenerationApplyMode, editedText?: string) => request<CaptionProject>(`/api/projects/${projectId}/regeneration-proposals/${proposalId}/apply`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, editedText }),

@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { formatInterfaceDate } from '../i18n/dates';
-import { captionFileDurationMs, EXPORT_HISTORY_WITH_TIMELINE, type CaptionProject, type ExportEvidence, type ProcessingJob } from '@kcs/shared';
+import { captionFileDurationMs, EXPORT_HISTORY_WITH_TIMELINE, type CaptionProject, type ExportEvidence, type ExportEvidenceFormat, type ProcessingJob } from '@kcs/shared';
 import { appearanceComparisonBasis, type ReconciledAppearance } from '../caption-appearance-reconciliation';
 import './export-history.css';
 
 export const EXPORT_HISTORY_UPDATED = 'sthang:export-history-updated';
+
+function comparisonBasis(project: CaptionProject, format: ExportEvidenceFormat, appearance: ReconciledAppearance, durationMs?: number | null) {
+  if (format === 'caption-layer' && appearance.status !== 'ready') return null;
+  return appearanceComparisonBasis(project, format, appearance, durationMs);
+}
+
 async function fingerprint(value: string) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -91,8 +97,8 @@ export function useExportHistory(project: CaptionProject, activeJobId?: string) 
         }
         if (!response.ok) throw new Error();
         const value = Array.isArray(body) ? body : body?.entries;
-        if (!Array.isArray(value) || value.length > 9 || !value.every((entry) => entry?.version === 1
-          && ['srt', 'vtt', 'ttml', 'word-srt', 'word-vtt', 'ass', 'data', 'bundle', 'video'].includes(entry.format)
+        if (!Array.isArray(value) || value.length > 10 || !value.every((entry) => entry?.version === 1
+          && ['srt', 'vtt', 'ttml', 'word-srt', 'word-vtt', 'ass', 'data', 'bundle', 'video', 'caption-layer'].includes(entry.format)
           && typeof entry.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(entry.fingerprint)
           && typeof entry.preparedAt === 'string' && Number.isFinite(Date.parse(entry.preparedAt)))) throw new Error();
         if (!controller.signal.aborted) setHistory({ projectId: project.id, entries: value, loaded: true, loading: false, error: false });
@@ -113,7 +119,7 @@ export function ExportHistory({ project, appearance, appearanceRecovery, history
   const { entries, loaded, loading, error, fileDurationMs } = history;
   const summary = useRef<HTMLElement | null>(null);
   const basis = useMemo(() => JSON.stringify(entries.map((entry) => {
-    try { return [entry.format, appearanceComparisonBasis(project, entry.format, appearance, fileDurationMs ?? null)]; }
+    try { return [entry.format, comparisonBasis(project, entry.format, appearance, fileDurationMs ?? null)]; }
     catch { return [entry.format, null]; }
   })), [entries, appearance, fileDurationMs, project.captions, project.captionAppearance, project.media.filename, project.media.size, project.media.mimeType, project.transcript, project.transcriptNeedsSync]);
   const comparison = useExportComparisons(project.id, basis);
@@ -137,7 +143,8 @@ export function ExportHistory({ project, appearance, appearanceRecovery, history
         : !comparisons[entry.format] ? t('export.history.unknown')
           : comparisons[entry.format] === entry.fingerprint ? t('export.history.matches') : t('export.history.changed');
       return <li key={entry.format}>
-        <strong>{entry.format === 'video' ? t('export.history.video') : entry.format.toUpperCase()}</strong>
+        <strong>{entry.format === 'video' ? t('export.history.video')
+          : entry.format === 'caption-layer' ? t('activity.captionLayer') : entry.format.toUpperCase()}</strong>
         <time dateTime={entry.preparedAt}>{t('export.history.prepared', { date: formatInterfaceDate(locale, entry.preparedAt, { time: true }) })}</time>
         <span>{retained ? t('export.history.lastLoadedRecord', { status: freshness }) : freshness}</span>
       </li>;
@@ -146,20 +153,29 @@ export function ExportHistory({ project, appearance, appearanceRecovery, history
   </details>;
 }
 
+export function useExportJobComparison(job: ProcessingJob | undefined, project: CaptionProject | undefined, appearance: ReconciledAppearance) {
+  const format = job?.type === 'export-caption-layer' ? 'caption-layer' : 'video';
+  const receipt = job?.exportContentFingerprint;
+  const basis = useMemo(() => {
+    try { return receipt && project && project.id === job?.projectId ? comparisonBasis(project, format, appearance) : null; }
+    catch { return null; }
+  }, [receipt, format, appearance, job?.projectId, project?.id, project?.captions, project?.captionAppearance, project?.media, project?.transcript, project?.transcriptNeedsSync]);
+  const comparison = useExportComparisons(`${job?.id || ''}:${project?.id || ''}`, JSON.stringify([[format, basis]]));
+  return { ...comparison, basis, value: comparison.values[format] };
+}
+
 export function ExportJobFreshness({ job, project, appearance }: { job: ProcessingJob; project?: CaptionProject; appearance: ReconciledAppearance }) {
   const { t } = useI18n();
-  const basis = useMemo(() => {
-    try { return project?.id === job.projectId ? appearanceComparisonBasis(project, 'video', appearance) || '' : ''; } catch { return ''; }
-  }, [appearance, job.projectId, project?.id, project?.captions, project?.captionAppearance, project?.media, project?.transcript, project?.transcriptNeedsSync]);
-  const comparison = useExportComparisons(`${job.id}:${project?.id || ''}`, JSON.stringify([['video', basis && job.exportContentFingerprint ? basis : null]]));
+  const comparison = useExportJobComparison(job, project, appearance);
   const label = useRef<HTMLElement | null>(null);
-  const value = comparison.values.video;
+  const { basis, value } = comparison;
   return <><small ref={label} tabIndex={-1} className="export-job-freshness" role="status">{!job.exportContentFingerprint ? t('export.history.noReceipt')
     : project?.id !== job.projectId ? t('export.history.openProject')
     : !basis ? appearance.status === 'pending' ? t('export.history.checking') : t('export.history.unknown')
-    : comparison.failed.includes('video') && !comparison.pending.length ? t('export.history.unknown')
+    : comparison.failed.length && !comparison.pending.length ? t('export.history.unknown')
     : !value ? t('export.history.checking')
-    : value === job.exportContentFingerprint ? t('export.history.matches') : t('export.history.earlierVideo')}</small>
+    : value === job.exportContentFingerprint ? t('export.history.matches')
+    : t(job.type === 'export-caption-layer' ? 'export.handoff.layerStale' : 'export.history.earlierVideo')}</small>
     {comparison.failed.length > 0 && <button type="button" className="export-comparison-retry"
       aria-disabled={comparison.pending.length > 0 || undefined} aria-busy={comparison.pending.length > 0 || undefined}
       onClick={() => { if (comparison.retry()) label.current?.focus({ preventScroll: true }); }}>{t('export.history.retryComparison')}</button>}

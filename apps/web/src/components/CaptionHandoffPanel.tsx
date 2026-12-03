@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent, type RefObject } from 'react';
+import { useId, useMemo, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react';
 import { useI18n } from '../i18n';
 import { hasWordTimingEvidence, highlightAttention, isVideoProject, resolveWordExport, type CaptionProject } from '@kcs/shared';
 import { Download, ExternalLink, FileJson, PackageOpen, RotateCcw, TriangleAlert } from 'lucide-react';
@@ -16,6 +16,7 @@ export interface CaptionHandoffPanelProps {
   onImport(file: File, trigger: HTMLInputElement): Promise<void>;
   onEditWordTiming?(id?: string): void;
   onRenderedVideo?(): void;
+  captionLayer?: ReactNode;
   session: CaptionHandoffSession;
   onSessionChange(session: CaptionHandoffSession): void;
   saveBlocked?: boolean;
@@ -180,9 +181,10 @@ function transferSummary(format: CaptionFileFormat, t: ReturnType<typeof useI18n
   return { keeps: t('export.handoff.srtKeeps'), reset: t('export.handoff.srtReset') };
 }
 
-export function CaptionHandoffPanel({ project, busy, onExport, downloadFocusTarget, onImport, onEditWordTiming, onRenderedVideo,
+export function CaptionHandoffPanel({ project, busy, onExport, downloadFocusTarget, onImport, onEditWordTiming, onRenderedVideo, captionLayer,
   session, onSessionChange, saveBlocked = false, invalidCaptions = false, selectedFormatBlocked = false, styledLayoutBlocked = false }: CaptionHandoffPanelProps) {
   const { t, tn } = useI18n();
+  const styleOptionsTitle = useId();
   const { destination, advancedFormat } = session;
   const setAdvancedFormat = (format: AdvancedFormat | null) => onSessionChange({ ...session, advancedFormat: format });
   const [exporting, setExporting] = useState<CaptionFileFormat | null>(null);
@@ -365,9 +367,15 @@ export function CaptionHandoffPanel({ project, busy, onExport, downloadFocusTarg
       </div>
     </details>
 
-    {onRenderedVideo && <div className="handoff-rendered-video">
-      <div><strong>{t('export.handoff.renderQuestion')}</strong><span>{t('export.handoff.renderHelp')}</span></div>
-      <button type="button" onClick={onRenderedVideo}>{t('export.handoff.video')}</button>
+    {videoProject && onRenderedVideo && <div className="handoff-rendered-video handoff-style-options" role="group" aria-labelledby={styleOptionsTitle}>
+      <strong id={styleOptionsTitle}>{t('export.handoff.renderQuestion')}</strong>
+      <div className="handoff-style-choices">
+        <div className="handoff-video-choice">
+          <p>{t('export.handoff.renderHelp')}</p>
+          <button type="button" onClick={onRenderedVideo}>{t('export.handoff.video')}</button>
+        </div>
+        {captionLayer}
+      </div>
     </div>}
 
     <div className="handoff-local-note">{t('export.handoff.local')}</div>
