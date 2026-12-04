@@ -27,13 +27,16 @@ function Assert-OtaStagingWrangler {
 
 function Get-OtaStagingSha256([string]$Path) {
   # Use .NET directly: staging must not depend on PowerShell module auto-loading.
-  $Hasher = [Security.Cryptography.SHA256]::Create()
   $Stream = [IO.File]::OpenRead($Path)
   try {
-    return [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace('-', '').ToLowerInvariant()
+    $Hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+      return [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace('-', '').ToLowerInvariant()
+    } finally {
+      $Hasher.Dispose()
+    }
   } finally {
     $Stream.Dispose()
-    $Hasher.Dispose()
   }
 }
 

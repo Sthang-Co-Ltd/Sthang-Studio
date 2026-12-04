@@ -467,6 +467,9 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
     $Zip = Join-Path $Fixture 'qualified candidate.zip'
     New-TestZip $Zip @(, @('package.json', '{"version":"1.2.3"}'))
     $WrongHash = '0' * 64
+    $KnownVector = Join-Path $Fixture 'sha256 known vector.bin'
+    [IO.File]::WriteAllBytes($KnownVector, [Text.Encoding]::ASCII.GetBytes('abc'))
+    Assert-True ((Get-OtaStagingSha256 $KnownVector) -ceq 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') 'OTA staging must compute standard lowercase SHA-256.'
     $CorrectHash = (Get-OtaStagingSha256 $Zip).ToUpperInvariant()
     Assert-True ((Get-QualifiedOtaPackage $Zip $CorrectHash).Sha256 -ceq $CorrectHash.ToLowerInvariant()) 'A matching uppercase OTA digest must be accepted.'
     $OversizeZip = Join-Path $Fixture 'oversize.zip'
