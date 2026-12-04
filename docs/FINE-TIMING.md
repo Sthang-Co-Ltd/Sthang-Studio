@@ -160,7 +160,9 @@ for that caption to highlight. Missing, stale, overlapping, out-of-range,
 estimated, or review-needed timings leave the entire caption plain. Correcting
 the text therefore cannot silently highlight the wrong old word.
 
-### One-click Apply (unreleased source)
+<a id="one-click-apply-unreleased-source"></a>
+
+### One-click Apply in v0.91.0
 
 In Appearance, turning **Word highlighting** on starts Apply. If an existing
 project already has highlighting on, choose **Apply to all captions**. Loading

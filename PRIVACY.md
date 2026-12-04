@@ -186,7 +186,7 @@ a persisted recovery snapshot and is lost when dismissed or the editor reloads.
 
 ### Local word timing and highlighting
 
-In unreleased source, an explicit Apply can reuse the local acoustic analysis
+In v0.91.0, an explicit Apply can reuse the local acoustic analysis
 of the full normalized audio from caption generation or compute it on this
 computer. Studio checks each eligible caption against that audio and nearby
 saved wording. The project stores a small opt-in to follow later saved caption

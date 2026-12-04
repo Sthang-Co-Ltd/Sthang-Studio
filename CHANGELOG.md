@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.91.0 release preparation (2026-12-04)
+## 0.91.0 Public Beta (2026-12-04)
 
 - Choose English or Khmer (preview) for the interface on Home or in Settings -> Profile. Interface fonts are bundled with Studio, so opening it makes no external font requests.
 - Move between Captions, Review, Appearance and Export from the header stage rail. Review uses a clearer decision card, Compare offers Keep current or Use proposed with text-only and timing-only options, and guided setup on Home tests your API key.
@@ -9,7 +9,7 @@
 - One-click Word highlighting checks all captions locally, highlights supported words and measured groups, and follows later saved edits. Caption preview streams frames as they render.
 - Large caption projects open, scroll, edit and approve more responsively. Fine Timing keeps the playhead in view while zooming, and Activity returns you to interrupted jobs and unsaved edits.
 - Fixes for draft, upload, playback and export recovery, timing and multi-track export sync, independent privacy-setting saves, and Windows setup and restarts on PCs that block programs in the current folder.
-- Candidate downloads and signed update offers require exact Windows and Apple Silicon acceptance and publication verification.
+- Windows and Apple Silicon recovery downloads and signed updates are live. See [release evidence](docs/V0.91-RELEASE.md).
 
 ## 0.90.0 Public Beta (2026-11-10)
 
