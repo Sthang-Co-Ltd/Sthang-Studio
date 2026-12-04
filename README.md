@@ -5,8 +5,8 @@
 Sthang Studio is a desktop caption workspace for Cambodian Khmer creators on
 Windows and Apple Silicon macOS.
 It combines AI-assisted Khmer transcription with local timing, fast review tools,
-visual caption styling, correction memory, and both CapCut-compatible SRT and
-burned-in captioned video export.
+visual caption styling, correction memory, and export to CapCut-compatible SRT,
+captioned MP4, or transparent caption-layer MOV.
 
 The product is designed around one practical workflow:
 
@@ -29,35 +29,39 @@ available without crowding the main editing flow.
 - Native caption appearance styling with layout-locked preview matching final video export.
 - Non-destructive Current/Proposed regeneration review.
 - Precision waveform timing for difficult captions.
-- Dual export paths: portable UTF-8 SRT for video editors, and local MP4 rendering with baked-in captions.
+- Portable UTF-8 SRT, locally rendered MP4 with baked-in captions, and transparent caption-layer MOV for video editors.
 - Local projects, history, caches, proposals, and exports.
 - OS-protected in-app Gemini key storage on Windows and macOS Keychain storage on Apple Silicon Macs.
 - The default-private **Khmer Caption Contributor** program and
   separate optional product analytics; both require explicit consent before the
   corresponding Sthang cloud data flow is enabled.
 
-## Version 0.91 release preparation
+## Version 0.91
 
-Source version `0.91.0` adds an English/Khmer (preview) interface option,
-a header stage rail with clearer Review and Compare, project rename and Recently
-deleted, transparent caption-layer MOV export, and reliability and performance improvements.
-The [0.91.0 release target](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.91.0)
-requires native acceptance and signed release verification before availability
-can be confirmed. The published 0.90.0 release is documented below.
+**v0.91.0** is available as a Public Beta for **Windows 10/11 x64** and
+**Apple Silicon macOS 12.3+**. Choose English or Khmer (preview) for the
+interface, move between stages from the header stage rail, and use the clearer
+Review and Compare controls. Rename projects or restore them from **Recently deleted**
+within seven days. In **Export → Captions file**, create a transparent
+caption-layer MOV for your video editor. One-click Word highlighting checks
+captions locally, caption preview streams frames as they render, and large
+projects open, scroll, and respond to edits more quickly.
 
-## Version 0.90
-
-**v0.90.0** is available as a Public Beta for **Windows 10/11 x64** and
-**Apple Silicon macOS 12.3+**. Turn on Word highlighting to sync unresolved captions
-locally. Fine Timing can suggest new edges for short captions, and optional
-Accuracy context is available before generation. Find and Replace previews
-changes, and Export makes preset feedback and previous exports easier to find.
-
-The [0.90.0 public Beta release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.90.0)
+The [0.91.0 public Beta release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.91.0)
 provides both recovery installers. Choose **Check for updates**, **Download & verify**,
 then **Install & restart** for either signed in-app offer. Older manual-only Mac
 installations can use the current recovery ZIP to obtain the Finder launcher and
-updater. See [verified release evidence](docs/V0.90-RELEASE.md).
+updater. See [verified release evidence](docs/V0.91-RELEASE.md).
+
+## Version 0.90
+
+**v0.90.0** introduced automatic local word sync for highlights, Fine Timing
+suggestions for short caption edges, optional Accuracy context before generation,
+and editing and export refinements. See the [0.90 release record](docs/V0.90-RELEASE.md).
+
+The [0.90.0 public Beta release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.90.0)
+provides recovery installers for **Windows 10/11 x64** and **Apple Silicon macOS 12.3+**.
+Both installers remain available for recovery.
 
 ## Version 0.89
 
@@ -81,7 +85,7 @@ verified artifacts, native checks, signed offers and website/documentation hando
 
 The [0.88.0 public Beta release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.88.0)
 provides recovery installers for **Windows 10/11 x64** and **Apple Silicon macOS 12.3+**.
-Its immutable recovery installers remain available; current signed offers use `0.90.0`.
+Its immutable recovery installers remain available. Current signed offers use `0.91.0`.
 
 ## Version 0.86
 
@@ -89,8 +93,8 @@ Its immutable recovery installers remain available; current signed offers use `0
 preparation, responsive native caption preview, playback recovery, reviewed local
 runtimes, and Gemini 3.8 primary with a distinct 3.6 fallback. The reviewed
 [0.86.0 public Beta release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.86.0)
-remains available as the previous recovery release. Current downloads and signed
-offers use `0.90.0`. Existing Macs with the `0.85.6` or newer signed-update bootstrap
+remains available for recovery. Current downloads and signed
+offers use `0.91.0`. Existing Macs with the `0.85.6` or newer signed-update bootstrap
 can use the in-app update workflow.
 
 ## Large-preview editor
@@ -240,7 +244,7 @@ behavior. See [verification and public impact](docs/PREVIEW-UPDATE-SAFETY.md).
 
 ## Word-highlight preparation
 
-### One-click word highlighting (unreleased source)
+### One-click word highlighting in v0.91.0
 
 Turn on **Word highlighting** in Appearance to check captions using the
 project’s local audio. On an older project with highlighting already on, use
@@ -256,7 +260,7 @@ a listen. While Apply is active for the project, Studio checks affected captions
 after saved text or cue edits. **Cancel** and turning highlighting off stop future
 sync. For a single-write Apply, **Undo** restores the prior tracks in one click
 while the saved tracks still match. See
-the [Fine Timing guide](docs/FINE-TIMING.md#one-click-apply-unreleased-source).
+the [Fine Timing guide](docs/FINE-TIMING.md#one-click-apply-in-v0910).
 
 In v0.90.0, turning on **Word highlighting** in Appearance syncs the
 unresolved captions locally and applies usable timing automatically. Finish
@@ -345,12 +349,12 @@ not change either listen or imply a measured end-to-end speedup on real media.
 
 ## Distribution status
 
-Sthang Studio `0.90.0` is available as a verified Public Beta for
+Sthang Studio `0.91.0` is available as a verified Public Beta for
 **Windows 10/11 x64** and **Apple Silicon macOS 12.3+**.
-The [0.90.0 Beta release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.90.0)
+The [0.91.0 Beta release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.91.0)
 contains both recovery installers and their SHA-256 sidecars. Both signed OTA
 channels offer the same version after independent package, signature and public
-pointer verification; see [release evidence](docs/V0.90-RELEASE.md).
+pointer verification. See [release evidence](docs/V0.91-RELEASE.md).
 GitHub's **Code → Download ZIP** is the source tree for developers and is
 intentionally not the end-user installer.
 
@@ -619,7 +623,7 @@ Linux contributors may run the source with compatible Node/Python/FFmpeg setups.
 Curated public packages target Windows x64 and Apple Silicon macOS. Installed
 Windows updaters and the Apple Silicon `0.85.6` bootstrap can check their separate
 public update channels. Users on the older manual-only Mac line install the
-reviewed `0.90.0` recovery package once to obtain the Finder launcher and updater.
+reviewed `0.91.0` recovery package once to obtain the Finder launcher and updater.
 Every offered platform version requires its own accepted signed release, native
 upgrade/rollback evidence, and deliberately promoted platform pointer. The manual
 installer also refreshes the stable broker; an OTA payload preserves that broker.
