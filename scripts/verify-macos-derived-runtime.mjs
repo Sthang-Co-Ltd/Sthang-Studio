@@ -27,8 +27,8 @@ const required = new Set([
   'apps/web/dist/index.html',
   'packages/shared/dist/index.js',
 ]);
-const allowedExtensions = new Set(['.css', '.d.ts', '.html', '.ico', '.js', '.json', '.md', '.png', '.svg']);
-const textExtensions = new Set(['.css', '.d.ts', '.html', '.js', '.json', '.md', '.svg']);
+const allowedExtensions = new Set(['.css', '.d.ts', '.html', '.ico', '.js', '.json', '.md', '.png', '.svg', '.ttf', '.txt', '.woff2']);
+const textExtensions = new Set(['.css', '.d.ts', '.html', '.js', '.json', '.md', '.svg', '.txt']);
 const secretPatterns = [
   ['Google API key', /AIza[0-9A-Za-z_-]{30,}/u],
   ['GitHub token', /\bgh[pousr]_[A-Za-z0-9]{30,}\b/u],
