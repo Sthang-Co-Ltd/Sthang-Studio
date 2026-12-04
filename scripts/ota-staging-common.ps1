@@ -25,6 +25,18 @@ function Assert-OtaStagingWrangler {
   }
 }
 
+function Get-OtaStagingSha256([string]$Path) {
+  # Use .NET directly: staging must not depend on PowerShell module auto-loading.
+  $Hasher = [Security.Cryptography.SHA256]::Create()
+  $Stream = [IO.File]::OpenRead($Path)
+  try {
+    return [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $Stream.Dispose()
+    $Hasher.Dispose()
+  }
+}
+
 function Get-QualifiedOtaPackage([string]$Path, [string]$ExpectedSha256) {
   $File = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
   if ($File -isnot [IO.FileInfo] -or ($File.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -33,7 +45,7 @@ function Get-QualifiedOtaPackage([string]$Path, [string]$ExpectedSha256) {
   if ($File.Length -le 0 -or $File.Length -gt 8MB) {
     throw 'The OTA package must be non-empty and at most 8 MiB (the production signer staging limit).'
   }
-  $Sha256 = (Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+  $Sha256 = Get-OtaStagingSha256 $File.FullName
   if ($Sha256 -ne $ExpectedSha256) { throw 'OTA package SHA-256 does not match -ExpectedSha256 from native acceptance.' }
   return [pscustomobject]@{ Path = $File.FullName; Length = $File.Length; Sha256 = $Sha256 }
 }
@@ -154,7 +166,7 @@ function Invoke-OtaStaging {
       Invoke-OtaStagingNative node @($Wrangler, 'r2', 'object', 'put', "$BucketName/$ObjectKey", '--file', $FinalCandidate.Path, '--remote') 'R2 staging upload failed.' | Out-Null
       Invoke-OtaStagingNative node @($Wrangler, 'r2', 'object', 'get', "$BucketName/$ObjectKey", '--remote', '--file', $Readback) 'R2 staging readback failed.' | Out-Null
       if ((Get-Item -LiteralPath $Readback).Length -ne $FinalCandidate.Length -or
-          (Get-FileHash -LiteralPath $Readback -Algorithm SHA256).Hash -ne $FinalCandidate.Sha256) {
+          (Get-OtaStagingSha256 $Readback) -cne $FinalCandidate.Sha256) {
         throw 'R2 staging readback does not match the qualified OTA package.'
       }
     } finally {

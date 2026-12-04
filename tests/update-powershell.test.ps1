@@ -264,6 +264,8 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
   Write-Host 'Prepared timing control integrity fixtures passed.'
   $OtaPackager = Get-Content -LiteralPath (Join-Path $Root 'scripts\package-ota-release.ps1') -Raw
   Assert-True ($OtaPackager -notmatch '\bGet-FileHash\b') 'The OTA packager must not depend on PowerShell module auto-loading for SHA-256.'
+  $OtaStagingCommon = Get-Content -LiteralPath (Join-Path $Root 'scripts\ota-staging-common.ps1') -Raw
+  Assert-True ($OtaStagingCommon -notmatch '\bGet-FileHash\b') 'OTA staging must not depend on PowerShell module auto-loading for SHA-256.'
 
   $GoodZip = Join-Path $TempRoot 'good.zip'
   $GoodDest = Join-Path $TempRoot 'good'
@@ -465,7 +467,7 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
     $Zip = Join-Path $Fixture 'qualified candidate.zip'
     New-TestZip $Zip @(, @('package.json', '{"version":"1.2.3"}'))
     $WrongHash = '0' * 64
-    $CorrectHash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToUpperInvariant()
+    $CorrectHash = (Get-OtaStagingSha256 $Zip).ToUpperInvariant()
     Assert-True ((Get-QualifiedOtaPackage $Zip $CorrectHash).Sha256 -ceq $CorrectHash.ToLowerInvariant()) 'A matching uppercase OTA digest must be accepted.'
     $OversizeZip = Join-Path $Fixture 'oversize.zip'
     $Stream = [IO.File]::Create($OversizeZip)
