@@ -41,6 +41,9 @@ public website/docs state through their separately governed synchronization flow
       Do not move, replace, or rewrite `v0.85.5` or any older release asset/tag.
 - [ ] Stage and sign the exact `macos-arm64` OTA package only after the accepted
       source is on the governed branch and the matching recovery release exists.
+      Pass the tested ZIP and the passing native acceptance run's `ota_sha256`
+      input to `./scripts/stage-macos-ota-candidate.ps1 -Package $MacOtaZip -ExpectedSha256 $MacAcceptanceSha256`.
+      Keep its unsigned manifest beside the ZIP or pass `-UnsignedManifest`.
 - [ ] Independently verify the immutable signed Mac package, manifest, attestation,
       release recovery ZIP, and public update-origin bytes before promotion.
 - [ ] Exercise a real installed Mac bootstrap with a version newer than `0.85.6`:
@@ -74,9 +77,13 @@ public website/docs state through their separately governed synchronization flow
       rollback, and protected-state checks.
 - [ ] Publish non-draft prerelease `v0.85.5` from the exact accepted commit with
       both curated ZIPs and both checksum assets; verify the uploaded bytes/digests.
-- [ ] Stage and sign the exact Windows OTA ZIP for that same accepted commit,
-      independently verify the immutable package, manifest, attestation, and public
-      `updates.sthang.app` bytes, then promote the signed `latest.json` pointer.
+- [ ] Pass the tested Windows OTA ZIP for that same accepted commit and the
+      passing native acceptance run's `ota_sha256` input to
+      `./scripts/stage-ota-candidate.ps1 -Package $WindowsOtaZip -ExpectedSha256 $WindowsAcceptanceSha256`.
+      Keep its unsigned manifest beside the ZIP or pass `-UnsignedManifest`.
+      Authorize signing separately, independently verify the immutable package,
+      manifest, attestation, and public `updates.sthang.app` bytes, then promote
+      the signed `latest.json` pointer.
 - [ ] Verify an updater-capable `0.8.0`-or-newer client sees `0.85.5` as a newer
       signed offer and still requires **Download & verify** then **Install & restart**.
 - [ ] Verify the real client prepares and activates `versions/0.85.5`, relaunches,

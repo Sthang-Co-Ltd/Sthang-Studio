@@ -182,7 +182,10 @@ injected into active immutable versions as the advanced fallback.
 The 0.8.0 GitHub Release provides the bootstrap trust only. For `0.85.5`, and for every later signed Studio release, the rollout must satisfy these gates before the new version is described as available through in-app update:
 
 1. Build the ordinary Windows GitHub Release candidate and OTA candidate for that later version from the same exact accepted `main` commit, with committed bounded release notes.
-2. Stage and sign the exact OTA candidate through the production signer; independently verify the signature, package bytes, manifest, attestation, dependency declarations, and immutable R2 objects.
+2. After native acceptance passes, stage the same OTA ZIP with the `ota_sha256`
+   input recorded by the passing acceptance run. Authorize signing separately
+   and independently verify the signature, package bytes, manifest, attestation,
+   dependency declarations, and immutable R2 objects.
 3. Verify the public `updates.sthang.app` serving layer and cache behavior without promoting `latest.json` yet.
 4. Run clean Windows installation and representative Khmer caption regression tests, plus dependency-change upgrade, failed setup, interrupted download, interruption before/after pointer swap, failed health, rollback, state preservation, shortcut/default-browser, and manual GitHub recovery tests.
 5. Publish and verify the matching deliberate GitHub Release for the offered version so users retain a manual recovery path.
@@ -190,8 +193,22 @@ The 0.8.0 GitHub Release provides the bootstrap trust only. For `0.85.5`, and fo
 7. Verify a real installed 0.8.0-or-later bootstrap client offers the intended newer signed version once per session and through the manual check action.
 8. Complete approved HQ intake and Distribution synchronization before changing public website/docs claims about OTA availability.
 
-Apple Silicon follows the same evidence principle but its acceptance is
-platform-specific: use `npm run stage:ota:macos`, authorize only the Mac signing
+Run `npm ci` in the exact accepted `main` checkout with Git, Node, and Python
+on PATH, then run the matching staging command in PowerShell. Set
+`$WindowsOtaZip` or `$MacOtaZip` to the tested ZIP path, and
+`$WindowsAcceptanceSha256` or `$MacAcceptanceSha256` to that platform's passing
+`ota_sha256` input.
+
+```powershell
+./scripts/stage-ota-candidate.ps1 -Package $WindowsOtaZip -ExpectedSha256 $WindowsAcceptanceSha256
+./scripts/stage-macos-ota-candidate.ps1 -Package $MacOtaZip -ExpectedSha256 $MacAcceptanceSha256
+```
+
+Keep the packager-produced unsigned manifest beside its ZIP, or pass its path
+with `-UnsignedManifest`. Staging checks the package against accepted source,
+uploads the supplied ZIP, and reads it back to verify its size and digest.
+
+For Apple Silicon, authorize only the Mac signing
 and promotion commands, verify the exact schema-2 source/build provenance chain,
 exercise install → in-app offer → download/verify → prepare → activation → fresh
 launch on real Apple Silicon, test failed preparation/health/interrupted activation

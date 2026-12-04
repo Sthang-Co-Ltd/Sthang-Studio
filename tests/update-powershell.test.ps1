@@ -40,6 +40,7 @@ try {
     'scripts\setup-windows-reviewed-node.ps1',
     'scripts\prepare-studio-update.ps1',
     'scripts\install-release-package.ps1',
+    'scripts\ota-staging-common.ps1',
     'scripts\stage-ota-candidate.ps1',
     'scripts\stage-macos-ota-candidate.ps1',
     'scripts\deploy-ota-signer.ps1'
@@ -420,14 +421,69 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
   }
 
   foreach ($Relative in @(
-    'scripts\stage-ota-candidate.ps1',
-    'scripts\stage-macos-ota-candidate.ps1',
+    'scripts\ota-staging-common.ps1',
     'scripts\deploy-ota-signer.ps1'
   )) {
     $WranglerScript = Get-Content -LiteralPath (Join-Path $Root $Relative) -Raw
     Assert-True ($WranglerScript -match '\$ReviewedWranglerVersion\s*=\s*''4\.143\.0''') "$Relative must pin the reviewed Wrangler version before authenticated use."
     Assert-True ($WranglerScript -match "'node_modules/wrangler'" -and $WranglerScript -match 'LockedWranglerVersion') "$Relative must verify the lockfile Wrangler version."
     Assert-True ($WranglerScript -match 'InstalledWranglerVersion') "$Relative must verify the installed Wrangler version."
+  }
+
+  & {
+    . (Join-Path $Root 'scripts\ota-staging-common.ps1')
+    $NodeExecutable = (Get-Command node.exe -CommandType Application).Source
+    function node {
+      if ($args[0] -notin @('-p', '-e')) { throw 'Unexpected Node command in staging guard test.' }
+      & $NodeExecutable @args
+    }
+    function git { throw 'Git must not run for a rejected package.' }
+    function npm.cmd { throw 'npm must not run for a rejected package.' }
+
+    $Fixture = Join-Path $TempRoot 'staging guard fixture'
+    $WranglerDirectory = Join-Path $Fixture 'node_modules\wrangler'
+    [IO.Directory]::CreateDirectory((Join-Path $WranglerDirectory 'bin')) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $Fixture 'package.json'), '{"devDependencies":{"wrangler":"4.143.0"}}')
+    [IO.File]::WriteAllText((Join-Path $Fixture 'package-lock.json'), '{"packages":{"":{},"node_modules/wrangler":{"version":"4.143.0"}}}')
+    [IO.File]::WriteAllText((Join-Path $WranglerDirectory 'package.json'), '{"version":"4.143.0"}')
+    [IO.File]::WriteAllText((Join-Path $WranglerDirectory 'bin\wrangler.js'), 'throw new Error("Unexpected Wrangler invocation");')
+    Push-Location -LiteralPath $Fixture
+    try {
+      Assert-OtaStagingWrangler
+      Assert-True $true 'The Wrangler guard must accept the npm lockfile with an empty root key.'
+      [IO.File]::WriteAllText((Join-Path $Fixture 'package-lock.json'), '{"packages":{"":{},"node_modules/wrangler":{"version":"0.0.0"}}}')
+      $Failure = $null
+      try { Assert-OtaStagingWrangler } catch { $Failure = $_.Exception.Message }
+      Assert-True ($Failure -match 'must exactly match') 'The Wrangler guard must reject a different locked version.'
+      $NativeResult = Invoke-OtaStagingNative node @('-e', "console.error('native progress'); console.log('result')") 'Native progress must not fail a successful invocation.'
+      Assert-True ($NativeResult -ceq 'result') 'Native stderr must not corrupt captured stdout.'
+    } finally {
+      Pop-Location
+    }
+
+    $Zip = Join-Path $Fixture 'qualified candidate.zip'
+    New-TestZip $Zip @(, @('package.json', '{"version":"1.2.3"}'))
+    $WrongHash = '0' * 64
+    $CorrectHash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToUpperInvariant()
+    Assert-True ((Get-QualifiedOtaPackage $Zip $CorrectHash).Sha256 -ceq $CorrectHash.ToLowerInvariant()) 'A matching uppercase OTA digest must be accepted.'
+    $OversizeZip = Join-Path $Fixture 'oversize.zip'
+    $Stream = [IO.File]::Create($OversizeZip)
+    try { $Stream.SetLength(8MB + 1) } finally { $Stream.Dispose() }
+
+    $CommonSource = Get-Content -LiteralPath (Join-Path $Root 'scripts\ota-staging-common.ps1') -Raw
+    foreach ($Name in @('stage-ota-candidate.ps1', 'stage-macos-ota-candidate.ps1')) {
+      $StageScript = Join-Path $Root "scripts\$Name"
+      $Source = Get-Content -LiteralPath $StageScript -Raw
+      Assert-True (($Source + $CommonSource) -notmatch 'package:(ota|macos)\b') "$Name must never rebuild a qualified OTA ZIP."
+      foreach ($Case in @(
+        @{ Zip = $Zip; Reason = 'SHA-256 does not match -ExpectedSha256' },
+        @{ Zip = $OversizeZip; Reason = 'at most 8 MiB' }
+      )) {
+        $Failure = $null
+        try { & $StageScript -Package $Case.Zip -ExpectedSha256 $WrongHash } catch { $Failure = $_.Exception.Message }
+        Assert-True ($Failure -like "*$($Case.Reason)*") "$Name did not reject the package before validation or upload. Expected '$($Case.Reason)', got '$Failure'."
+      }
+    }
   }
 
   $Prepare = Get-Content -LiteralPath (Join-Path $Root 'scripts\prepare-studio-update.ps1') -Raw
