@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
  * Native CI-only acceptance of the installed v0.85.6 Apple Silicon broker
- * against an exact, preverified v0.91.0 OTA ZIP. All signed offers here use
+ * against an exact, preverified candidate OTA ZIP. All signed offers here use
  * a fresh in-memory TEST key. No production signer, R2 pointer, or remote
  * update endpoint is used.
  *
  * Call AFTER the separately reviewed native installer helper has installed
  * the real v0.85.6 baseline and checked the candidate ZIP/source digest,
- * BEFORE that helper installs the v0.91.0 recovery package manually.
+ * BEFORE that helper installs the candidate recovery package manually.
  *
  * node scripts/ci/macos-ota-acceptance.mjs --request '{"stateRoot":"/.../state",
  *   "candidatePackagePath":"/.../candidate.zip",
@@ -24,21 +24,33 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPOSITORY = 'sthang-co-ltd/sthang-studio';
 const BASELINE = '0.85.6';
-const CANDIDATE = '0.91.0';
+let candidateVersion;
 const PLATFORM = 'macos-arm64';
 const HEX40 = /^[0-9a-f]{40}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const UPDATE_URL = 'https://updates.sthang.app/studio/macos-arm64/';
-const PACKAGE_NAME = 'Sthang-Studio-OTA-macOS-Apple-Silicon-v' + CANDIDATE + '.zip';
+const packageName = () => 'Sthang-Studio-OTA-macOS-Apple-Silicon-v' + candidateVersion + '.zip';
 const PRODUCTION_KEY_ID = 'studio-updates-ed25519-root-v1';
 const PRODUCTION_PUBLIC_KEY_HEX = '0e9ff5aaa1d9b3ea80887bd372d73fe83d5d7aaf51bfcfa09c3c07b1280cce5d';
 const MAX_INPUT_PACKAGE_BYTES = 64 * 1024 * 1024;
 const APPLY_DEADLINE_MS = 20 * 60 * 1000;
 const HEALTH_DEADLINE_MS = 90 * 1000;
+
+function versionAt(commit) {
+  const cwd = fileURLToPath(new URL('../../', import.meta.url));
+  const source = spawnSync('git', ['show', commit + ':package.json'], {
+    cwd, encoding: 'utf8', windowsHide: true, timeout: 15_000,
+  });
+  requireCondition(source.status === 0, 'the exact candidate package.json is unavailable.');
+  const version = JSON.parse(source.stdout).version;
+  requireCondition(typeof version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version),
+    'the candidate commit has an invalid package version.');
+  return version;
+}
 
 function requireCondition(value, message) {
   if (!value) throw new Error('Mac OTA acceptance: ' + message);
@@ -288,7 +300,7 @@ function processRows() {
 function ownedGroupIds(rows, stateRoot) {
   const allowed = [
     path.join(stateRoot, 'app', 'scripts', 'dev.mjs'),
-    path.join(stateRoot, 'versions', CANDIDATE, 'scripts', 'dev.mjs'),
+    path.join(stateRoot, 'versions', candidateVersion, 'scripts', 'dev.mjs'),
   ];
   // The v0.85.6 launcher execs the baseline broker before starting dev.mjs
   // in the broker's process group; the broker, not dev.mjs, is its group leader.
@@ -539,7 +551,7 @@ async function exercise(request) {
   const updaterPath = path.join(app, 'apps', 'server', 'dist', 'updater.js');
   const runtimePath = path.join(app, 'scripts', 'update-runtime.mjs');
   const updates = path.join(stateRoot, 'updates');
-  const target = path.join(stateRoot, 'versions', CANDIDATE);
+  const target = path.join(stateRoot, 'versions', candidateVersion);
   const active = path.join(updates, 'active.json');
   const transaction = path.join(updates, 'transaction.json');
   const pending = path.join(updates, 'pending-install.json');
@@ -565,10 +577,10 @@ async function exercise(request) {
   await assertMissing(active, 'a baseline active OTA pointer already exists.');
   await assertMissing(transaction, 'an existing update transaction must not be overwritten.');
   await assertMissing(pending, 'an existing pending release must not be overwritten.');
-  await assertMissing(target, 'the baseline already contains an immutable v0.91.0 version.');
-  await assertMissing(path.join(updates, 'staging', CANDIDATE),
+  await assertMissing(target, 'the baseline already contains an immutable candidate version.');
+  await assertMissing(path.join(updates, 'staging', candidateVersion),
     'the baseline already contains a staged candidate.');
-  await assertMissing(path.join(updates, 'receipts', CANDIDATE + '.json'),
+  await assertMissing(path.join(updates, 'receipts', candidateVersion + '.json'),
     'the baseline already contains a prepared candidate receipt.');
   await waitForFreePort(3_000);
   requireCondition(ownedGroups(stateRoot).length === 0,
@@ -589,11 +601,11 @@ async function exercise(request) {
   const packageBytes = await fs.readFile(candidatePackagePath);
   requireCondition(unsigned?.schemaVersion === 2 && unsigned.product === 'sthang-studio'
     && unsigned.platform === PLATFORM && unsigned.channel === 'preview'
-    && unsigned.version === CANDIDATE && unsigned.source?.commit === expectedCommit,
+    && unsigned.version === candidateVersion && unsigned.source?.commit === expectedCommit,
   'the selected unsigned manifest has the wrong source, version or platform.');
   requireCondition(!Object.hasOwn(unsigned, 'signature'),
     'the input must be the reviewed unsigned manifest, never a production signed offer.');
-  requireCondition(unsigned.package?.url === UPDATE_URL + 'v' + CANDIDATE + '/' + PACKAGE_NAME,
+  requireCondition(unsigned.package?.url === UPDATE_URL + 'v' + candidateVersion + '/' + packageName(),
     'the candidate package URL is not the exact immutable macOS target.');
   requireCondition(unsigned.package?.sizeBytes === packageBytes.length
     && HEX64.test(unsigned.package?.sha256 || '')
@@ -633,10 +645,10 @@ async function exercise(request) {
   const signedManifest = protocol.signDocument(unsigned, ephemeral.privateKey, trust.keyId);
   const manifestBytes = Buffer.from(JSON.stringify(signedManifest, null, 2) + '\n');
   const manifestDigest = crypto.createHash('sha256').update(manifestBytes).digest('hex');
-  const manifestUrl = UPDATE_URL + 'v' + CANDIDATE + '/release.json';
+  const manifestUrl = UPDATE_URL + 'v' + candidateVersion + '/release.json';
   const signedPointer = protocol.signDocument({
     schemaVersion: 1, product: 'sthang-studio', platform: PLATFORM,
-    channel: 'preview', version: CANDIDATE,
+    channel: 'preview', version: candidateVersion,
     manifestUrl, manifestSha256: manifestDigest,
   }, ephemeral.privateKey, trust.keyId);
   const pointerBytes = Buffer.from(JSON.stringify(signedPointer, null, 2) + '\n');
@@ -666,7 +678,7 @@ async function exercise(request) {
       ...baseOptions, fetchImpl: fixtureFetch({ ...fetchValues, corrupt: true }),
     });
     const badOffer = await corrupt.check(BASELINE);
-    requireCondition(badOffer.status === 'available' && badOffer.offer.version === CANDIDATE
+    requireCondition(badOffer.status === 'available' && badOffer.offer.version === candidateVersion
       && badOffer.offer.manifestDigest === manifestDigest && !badOffer.offer.downloaded,
     'the installed v0.85.6 updater did not offer the exact fixture release.');
     let rejected = false;
@@ -675,7 +687,7 @@ async function exercise(request) {
       rejected = error?.code === 'SIGNATURE' || error?.code === 'DOWNLOAD';
     }
     requireCondition(rejected, 'the actual baseline downloader accepted corrupted candidate bytes.');
-    await assertMissing(path.join(updates, 'staging', CANDIDATE, 'receipt.json'),
+    await assertMissing(path.join(updates, 'staging', candidateVersion, 'receipt.json'),
       'a corrupted package was given a trusted receipt.');
     await assertMissing(active, 'the corrupted download changed active Studio.');
     await confirmSentinels();
@@ -689,18 +701,18 @@ async function exercise(request) {
     requireCondition(offer.status === 'available' && offer.offer.manifestDigest === manifestDigest,
       'the baseline checker rejected the exact ephemeral Ed25519 offer.');
     const downloaded = await service.download(manifestDigest);
-    requireCondition(downloaded?.downloaded && downloaded.version === CANDIDATE,
+    requireCondition(downloaded?.downloaded && downloaded.version === candidateVersion,
       'the actual baseline downloader did not verify the candidate ZIP.');
     requireCondition((await service.check(BASELINE)).offer?.downloaded === true,
       'the baseline updater did not recognize its verified staging receipt.');
     const prepare = async () => {
       const prepared = await service.prepareInstall(BASELINE, manifestDigest);
-      requireCondition(prepared.version === CANDIDATE && prepared.pendingFile === pending,
+      requireCondition(prepared.version === candidateVersion && prepared.pendingFile === pending,
         'the baseline broker prepared an unexpected update target.');
       const contents = await readJson(pending);
-      requireCondition(contents.platform === PLATFORM && contents.targetVersion === CANDIDATE
+      requireCondition(contents.platform === PLATFORM && contents.targetVersion === candidateVersion
         && contents.currentVersion === BASELINE
-        && contents.manifestDigest === manifestDigest && contents.targetRelativePath === 'versions/' + CANDIDATE,
+        && contents.manifestDigest === manifestDigest && contents.targetRelativePath === 'versions/' + candidateVersion,
       'the baseline broker wrote an unexpected pending transaction.');
       return prepared.pendingFile;
     };
@@ -717,7 +729,7 @@ async function exercise(request) {
     }) + '\n', { flag: 'wx' });
     try {
       const failedPending = await prepare();
-      results.push('PASS: actual v0.85.6 download, stage receipt, and prepareInstall of the exact v0.91.0 ZIP.');
+      results.push('PASS: actual v0.85.6 download, stage receipt, and prepareInstall of the exact candidate ZIP.');
       console.log(results.at(-1));
       requireCondition(await portAvailable(), 'the test port was occupied before failed preparation.');
       const failed = await runOldApply('native-preparation-rejected', failedPending, stateRoot,
@@ -728,7 +740,7 @@ async function exercise(request) {
         'the failed native path did not reach post-dependency immutable-target verification.\n' + failed.tail);
       await assertMissing(active, 'failed native preparation incorrectly activated the candidate.');
       await assertMissing(pending, 'failed native preparation retained a pending install.');
-      await assertMissing(path.join(updates, 'receipts', CANDIDATE + '.json'),
+      await assertMissing(path.join(updates, 'receipts', candidateVersion + '.json'),
         'a failed native preparation wrote a successful preparation receipt.');
       await waitForNativeHealth(BASELINE, null, failed.logFile, stateRoot, logRoot);
       await confirmSentinels();
@@ -745,7 +757,7 @@ async function exercise(request) {
     // Crash-window simulation: persist the exact journal shape written by the
     // old broker after activation starts, before it can complete health.
     const interruptedTarget = {
-      version: CANDIDATE, relativePath: 'versions/' + CANDIDATE,
+      version: candidateVersion, relativePath: 'versions/' + candidateVersion,
       manifestDigest,
     };
     await runtime.writeJsonAtomic(transaction, {
@@ -775,32 +787,32 @@ async function exercise(request) {
       logRoot, environment);
     requireCondition(applied.code === 0 && !applied.signal,
       'the installed v0.85.6 broker failed to apply the real candidate ZIP.\n' + applied.tail);
-    await waitForNativeHealth(CANDIDATE, target, applied.logFile, stateRoot, logRoot);
+    await waitForNativeHealth(candidateVersion, target, applied.logFile, stateRoot, logRoot);
     const pointer = await readJson(active);
-    requireCondition(pointer.schemaVersion === 1 && pointer.version === CANDIDATE
-      && pointer.relativePath === 'versions/' + CANDIDATE
+    requireCondition(pointer.schemaVersion === 1 && pointer.version === candidateVersion
+      && pointer.relativePath === 'versions/' + candidateVersion
       && pointer.manifestDigest === manifestDigest,
     'the native broker did not activate the exact candidate version.');
     const marker = await readJson(path.join(target, '.sthang-update-version.json'));
-    requireCondition(marker.schemaVersion === 1 && marker.version === CANDIDATE
+    requireCondition(marker.schemaVersion === 1 && marker.version === candidateVersion
       && marker.platform === PLATFORM && marker.manifestDigest === manifestDigest
       && marker.packageSha256 === unsigned.package.sha256,
     'the prepared version marker does not match the signed fixture manifest.');
     const rollback = await readJson(path.join(updates, 'rollback.json'));
     requireCondition(rollback?.schemaVersion === 1 && rollback.previous === null
-      && rollback.active.version === CANDIDATE,
+      && rollback.active.version === candidateVersion,
     'the completed native activation lacks its rollback receipt.');
     await assertMissing(pending, 'a successful OTA retained pending-install.json.');
     await assertMissing(transaction, 'a successful OTA retained an activation transaction.');
-    const preparationReceipt = await readJson(path.join(updates, 'receipts', CANDIDATE + '.json'));
+    const preparationReceipt = await readJson(path.join(updates, 'receipts', candidateVersion + '.json'));
     requireCondition(preparationReceipt.schemaVersion === 1
-      && preparationReceipt.version === CANDIDATE
+      && preparationReceipt.version === candidateVersion
       && preparationReceipt.manifestDigest === manifestDigest
       && preparationReceipt.packageSha256 === unsigned.package.sha256,
     'real native dependency preparation did not publish its exact-version receipt.');
     const highWater = await readJson(path.join(updates, 'high-water.json'));
     requireCondition(highWater.schemaVersion === 1 && highWater.platform === PLATFORM
-      && highWater.highestVersion === CANDIDATE && highWater.manifestDigest === manifestDigest,
+      && highWater.highestVersion === candidateVersion && highWater.manifestDigest === manifestDigest,
     'the genuine baseline client did not retain its signed-version anti-replay floor.');
     requireCondition((await fs.stat(path.join(target, '.venv', 'bin', 'python'))).isFile(),
       'the prepared candidate does not include an installed Python environment.');
@@ -813,12 +825,12 @@ async function exercise(request) {
     requireCondition(smoke.code === 0 && !smoke.signal,
       'the installed candidate native Python/KFA dependency readiness check failed.\n' + smoke.tail);
     await confirmSentinels();
-    results.push('PASS: real v0.85.6 broker applied v0.91.0, prepared installed dependencies, activated the exact version, and served native API/UI/build identity health.');
+    results.push('PASS: real v0.85.6 broker applied the candidate, prepared installed dependencies, activated the exact version, and served native API/UI/build identity health.');
     console.log(results.at(-1));
 
     // Exercise the old broker's *real* post-launch activation rollback with
     // the already prepared native candidate. The only injected fault is the
-    // health callback returning false AFTER the actual 0.91.0 API and web
+    // health callback returning false AFTER the actual candidate API and web
     // identity have been observed. This is not a real unhealthy release.
     await stopOwnedGroups(stateRoot);
     await fs.rm(active);
@@ -838,7 +850,7 @@ async function exercise(request) {
           return launchedFaultGroup;
         },
         healthCheck: async () => {
-          await waitForNativeHealth(CANDIDATE, target,
+          await waitForNativeHealth(candidateVersion, target,
             path.join(logRoot, 'native-injected-health-failure-launch.log'),
             stateRoot, logRoot);
           observedCandidateHealth = true;
@@ -855,7 +867,7 @@ async function exercise(request) {
     );
     requireCondition(observedCandidateHealth && stoppedFaultGroup,
       'the old broker did not exercise the injected post-launch health rollback.');
-    await assertMissing(active, 'failed native activation left a stale v0.91.0 pointer.');
+    await assertMissing(active, 'failed native activation left a stale candidate pointer.');
     await assertMissing(transaction, 'failed native activation retained its crash journal.');
     requireCondition((await runtime.resolveActiveSourceRoot(stateRoot, PLATFORM)).sourceRoot === app,
       'failed native activation did not restore the original installed broker.');
@@ -867,12 +879,12 @@ async function exercise(request) {
       path.join(logRoot, 'native-baseline-after-health-rollback.log'),
       stateRoot, logRoot);
     await stopOwnedGroups(stateRoot);
-    results.push('PASS: real native 0.91.0 process passed API/UI health, then an injected health rejection exercised old-broker pointer rollback, process cleanup, and genuine v0.85.6 relaunch.');
+    results.push('PASS: real native candidate process passed API/UI health, then an injected health rejection exercised old-broker pointer rollback, process cleanup, and genuine v0.85.6 relaunch.');
     console.log(results.at(-1));
   } finally {
     try { await stopOwnedGroups(stateRoot); } catch (error) { cleanupError = error; }
     try {
-      await removeFixtureStaging(updates, CANDIDATE);
+      await removeFixtureStaging(updates, candidateVersion);
       await restoreControlSnapshot(controls);
       await assertMissing(active, 'a fixture active OTA pointer remained after cleanup.');
       await assertMissing(pending, 'a fixture pending OTA pointer remained after cleanup.');
@@ -892,7 +904,7 @@ async function exercise(request) {
     if (cleanupError) throw cleanupError;
   }
   console.log('Mac OTA CI fixture acceptance PASSED; original baseline control/trust bytes restored.');
-  console.log('Prepared immutable v0.91.0 candidate retained; production signed Mac OTA remains untested.');
+  console.log('Prepared immutable candidate retained; production signed Mac OTA remains untested.');
 }
 
 async function selfTest() {
@@ -908,7 +920,7 @@ async function selfTest() {
   const baseline = path.join(fakeRoot, 'app', 'scripts', 'update-runtime.mjs');
   const groups = ownedGroupIds([
     { pid: 700125, pgid: 700125, command: 'node ' + baseline + ' broker-macos ' + fakeRoot },
-    { pid: 700126, pgid: 700125, command: 'node ' + path.join(fakeRoot, 'versions', CANDIDATE, 'scripts', 'dev.mjs') + ' --production' },
+    { pid: 700126, pgid: 700125, command: 'node ' + path.join(fakeRoot, 'versions', candidateVersion, 'scripts', 'dev.mjs') + ' --production' },
     { pid: 225, pgid: 225, command: 'node /tmp/unrelated/scripts/dev.mjs --production' },
     { pid: 325, pgid: 325, command: 'node ' + baseline + ' recover ' + fakeRoot },
   ], fakeRoot);
@@ -924,8 +936,8 @@ async function selfTest() {
   };
   const signedPointer = protocol.signDocument({
     schemaVersion: 1, product: 'sthang-studio', platform: PLATFORM,
-    channel: 'preview', version: CANDIDATE,
-    manifestUrl: UPDATE_URL + 'v' + CANDIDATE + '/release.json',
+    channel: 'preview', version: candidateVersion,
+    manifestUrl: UPDATE_URL + 'v' + candidateVersion + '/release.json',
     manifestSha256: 'a'.repeat(64),
   }, pair.privateKey, keyId);
   protocol.validateLatestPointer(signedPointer, trust);
@@ -938,11 +950,11 @@ async function selfTest() {
     manifestBytes: Buffer.from('{}'),
     packageBytes: original,
     manifestUrl: signedPointer.manifestUrl,
-    packageUrl: UPDATE_URL + 'v' + CANDIDATE + '/' + PACKAGE_NAME,
+    packageUrl: UPDATE_URL + 'v' + candidateVersion + '/' + packageName(),
     corrupt: true,
   });
   const corrupted = Buffer.from(await (await fixtures(
-    UPDATE_URL + 'v' + CANDIDATE + '/' + PACKAGE_NAME)).arrayBuffer());
+    UPDATE_URL + 'v' + candidateVersion + '/' + packageName())).arrayBuffer());
   assert.equal(corrupted.length, original.length);
   assert.notEqual(crypto.createHash('sha256').update(corrupted).digest('hex'),
     crypto.createHash('sha256').update(original).digest('hex'));
@@ -951,13 +963,17 @@ async function selfTest() {
 }
 
 async function main() {
-  if (process.argv.length === 3 && process.argv[2] === '--self-test') return selfTest();
+  if (process.argv.length === 3 && process.argv[2] === '--self-test') {
+    candidateVersion = '1.2.3';
+    return selfTest();
+  }
   requireCondition(process.argv.length === 4 && process.argv[2] === '--request',
     'usage: node macos-ota-acceptance.mjs --request <JSON>');
   let request;
   try { request = JSON.parse(process.argv[3]); }
   catch { throw new Error('Mac OTA acceptance: --request must contain one JSON object.'); }
   const validated = await validateRequest(request);
+  candidateVersion = versionAt(validated.expectedCommit);
   await exercise(validated);
 }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Native CI-only acceptance using the *installed* Windows 0.85.6 updater and
- * the byte-exact v0.91.0 OTA ZIP. This test has no production signing access.
+ * the byte-exact candidate OTA ZIP. This test has no production signing access.
  * Ed25519 private material exists in memory only; only the disposable installed
  * baseline's public trust file is temporarily swapped and restored afterward.
  * The signed production trust root in both release ZIPs stays unchanged.
@@ -20,18 +20,30 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const BASELINE = '0.85.6';
-const TARGET = '0.91.0';
+let candidateVersion;
 const PLATFORM = 'windows-x64';
 const UPDATE_BASE = 'https://updates.sthang.app/studio/windows/';
-const PACKAGE_NAME = `Sthang-Studio-OTA-v${TARGET}.zip`;
+const packageName = () => 'Sthang-Studio-OTA-v' + candidateVersion + '.zip';
 const HEX40 = /^[0-9a-f]{40}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const ACTIVATION_HEADER = 'x-sthang-studio-activation';
 const ACTIVATION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const APPLY_TIMEOUT_MS = 55 * 60_000;
+
+function versionAt(commit) {
+  const cwd = fileURLToPath(new URL('../../', import.meta.url));
+  const source = spawnSync('git', ['show', commit + ':package.json'], {
+    cwd, encoding: 'utf8', windowsHide: true, timeout: 15_000,
+  });
+  requireCondition(source.status === 0, 'the exact candidate package.json is unavailable.');
+  const version = JSON.parse(source.stdout).version;
+  requireCondition(typeof version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version),
+    'the candidate commit has an invalid package version.');
+  return version;
+}
 
 function requireCondition(value, message) {
   if (!value) throw new Error('Windows OTA acceptance: ' + message);
@@ -71,7 +83,7 @@ function verifyActivationPair(apiActivationId, webActivationId, legacyBroker = f
   if (legacyBroker) {
     // The genuine v0.85.6 broker only supplies UPDATE_ACTIVATION=1 on launch;
     // its startStudio never generates STHANG_STUDIO_ACTIVATION_ID. Both headers
-    // must therefore be absent when this exact older broker launches v0.91.0.
+    // must therefore be absent when this exact older broker launches the candidate.
     requireCondition(apiActivationId === null,
       'the v0.85.6 broker unexpectedly supplied a launch identity.');
   } else {
@@ -110,10 +122,10 @@ function signedFixture(protocol, unsigned, privateKey, trust, packageBytes) {
   const signed = protocol.signDocument(unsigned, privateKey, trust.keyId);
   const manifestBytes = Buffer.from(JSON.stringify(signed, null, 2) + '\n');
   const digest = hash(manifestBytes);
-  const manifestUrl = UPDATE_BASE + 'v' + TARGET + '/release.json';
+  const manifestUrl = UPDATE_BASE + 'v' + candidateVersion + '/release.json';
   const pointer = protocol.signDocument({
     schemaVersion: 1, product: 'sthang-studio', platform: PLATFORM,
-    channel: 'preview', version: TARGET,
+    channel: 'preview', version: candidateVersion,
     manifestUrl, manifestSha256: digest,
   }, privateKey, trust.keyId);
   protocol.validateReleaseManifest(signed, trust);
@@ -176,10 +188,10 @@ async function waitForHealth(expectedVersion, timeoutMs = 90_000) {
 }
 
 async function waitForWebIdentity(installRoot, timeoutMs = 90_000) {
-  const expected = await readJson(path.join(installRoot, 'versions', TARGET,
+  const expected = await readJson(path.join(installRoot, 'versions', candidateVersion,
     'apps', 'web', 'dist', 'studio-web-identity.json'));
   requireCondition(expected.schemaVersion === 1 && expected.service === 'sthang-studio-web'
-    && expected.version === TARGET && HEX64.test(expected.buildId),
+    && expected.version === candidateVersion && HEX64.test(expected.buildId),
   'the native candidate has no valid independently built web identity.');
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
@@ -190,7 +202,7 @@ async function waitForWebIdentity(installRoot, timeoutMs = 90_000) {
       if (response.status === 200) {
         const offered = await response.json();
         if (offered.schemaVersion === 1 && offered.service === expected.service
-          && offered.version === TARGET && offered.buildId === expected.buildId) {
+          && offered.version === candidateVersion && offered.buildId === expected.buildId) {
           return activationIdFrom(response);
         }
       }
@@ -469,7 +481,7 @@ async function crashWindows(runtime, installRoot, previousActive, manifestDigest
   const updateRoot = path.join(installRoot, 'updates');
   const active = path.join(updateRoot, 'active.json');
   const transaction = path.join(updateRoot, 'transaction.json');
-  // Use a *different* synthetic selection from the already healthy 0.91.0
+  // Use a *different* synthetic selection from the already healthy candidate
   // pointer so the after-swap recovery assertion catches a failed rollback.
   const fake = { version: '0.89.1', relativePath: 'versions/0.89.1',
     manifestDigest: hash(Buffer.from('synthetic interrupted upgrade after ' + manifestDigest)) };
@@ -504,6 +516,7 @@ async function acceptance() {
       && within(runnerTemp, request[key]), key + ' must be beneath RUNNER_TEMP.');
     requireCondition(within(runnerTemp, await fs.realpath(request[key])), key + ' resolved outside RUNNER_TEMP.');
   }
+  candidateVersion = versionAt(request.expectedCommit);
   const { installedRoot, workRoot, candidateZip, unsignedManifest } = request;
   requireCondition(!within(installedRoot, workRoot) && !within(workRoot, installedRoot),
     'the installed app and test inputs must be separate.');
@@ -521,11 +534,11 @@ async function acceptance() {
   const manifest = await readJson(unsignedManifest);
   const packageBytes = await fs.readFile(candidateZip);
   requireCondition(manifest.schemaVersion === 1 && manifest.product === 'sthang-studio'
-    && manifest.version === TARGET && manifest.platform === PLATFORM && !Object.hasOwn(manifest, 'signature')
-    && manifest.package.url === UPDATE_BASE + 'v' + TARGET + '/' + PACKAGE_NAME
+    && manifest.version === candidateVersion && manifest.platform === PLATFORM && !Object.hasOwn(manifest, 'signature')
+    && manifest.package.url === UPDATE_BASE + 'v' + candidateVersion + '/' + packageName()
     && manifest.package.sha256 === hash(packageBytes)
     && manifest.package.sizeBytes === packageBytes.length,
-  'candidate bytes or unsigned manifest do not match exact Windows 0.91.0.');
+  'candidate bytes or unsigned manifest do not match the exact Windows candidate.');
 
   process.env.STHANG_STUDIO_INSTALL_ROOT = installedRoot;
   process.env.STHANG_STUDIO_STATE_ROOT = installedRoot;
@@ -583,13 +596,13 @@ async function acceptance() {
     });
     const corrupted = await serviceFor(good, true);
     const offer = await corrupted.check(BASELINE);
-    requireCondition(offer.status === 'available' && offer.offer.version === TARGET,
+    requireCondition(offer.status === 'available' && offer.offer.version === candidateVersion,
       'the genuine installed 0.85.6 updater did not offer the fixture.');
     let rejected = false;
     try { await corrupted.download(good.digest); }
     catch (error) { rejected = error?.code === 'DOWNLOAD' || error?.code === 'SIGNATURE'; }
     requireCondition(rejected, 'the genuine downloader accepted a byte-corrupted OTA ZIP.');
-    await assertAbsent(path.join(updates, 'staging', TARGET, 'receipt.json'),
+    await assertAbsent(path.join(updates, 'staging', candidateVersion, 'receipt.json'),
       'the damaged ZIP received a trusted download receipt.');
     await assertAbsent(active, 'a damaged download changed the active version.');
     await confirmSentinels();
@@ -611,7 +624,7 @@ async function acceptance() {
       + await nativeLogTail(failed.logFile));
     await assertAbsent(active, 'failed dependency preflight changed the active version.');
     await assertAbsent(pending, 'failed dependency preflight retained a pending install.');
-    await assertAbsent(path.join(updates, 'receipts', TARGET + '.json'),
+    await assertAbsent(path.join(updates, 'receipts', candidateVersion + '.json'),
       'failed preflight wrote a successful preparation receipt.');
     await waitForHealth(BASELINE);
     await confirmSentinels();
@@ -621,7 +634,7 @@ async function acceptance() {
     // Crash windows are simulated from the exact transaction shape persisted by
     // the real installed broker; no actual runner termination is needed.
     const transaction = path.join(updates, 'transaction.json');
-    const crashTarget = { version: TARGET, relativePath: 'versions/' + TARGET,
+    const crashTarget = { version: candidateVersion, relativePath: 'versions/' + candidateVersion,
       manifestDigest: good.digest };
     for (const afterPointerSwap of [false, true]) {
       await runtime.writeJsonAtomic(transaction, {
@@ -647,28 +660,28 @@ async function acceptance() {
     requireCondition((await service.check(BASELINE)).offer?.downloaded === true,
       'old client did not recognize the verified download receipt.');
     const prepared = await service.prepareInstall(BASELINE, good.digest);
-    requireCondition(prepared.pendingFile === pending && prepared.version === TARGET,
+    requireCondition(prepared.pendingFile === pending && prepared.version === candidateVersion,
       'old client did not request the approved candidate.');
     const native = await runBroker('native-successful-upgrade', broker, pending,
       installedRoot, logRoot, APPLY_TIMEOUT_MS);
     requireCondition(native.code === 0,
-      'the genuine v0.85.6 broker did not complete actual native 0.91.0 dependency preparation and activation. Log tail: '
+      'the genuine v0.85.6 broker did not complete actual native candidate dependency preparation and activation. Log tail: '
       + await nativeLogTail(native.logFile));
     const pointer = await readJson(active);
-    requireCondition(pointer.version === TARGET && pointer.relativePath === 'versions/' + TARGET
+    requireCondition(pointer.version === candidateVersion && pointer.relativePath === 'versions/' + candidateVersion
       && pointer.manifestDigest === good.digest,
     'the native broker activated an unexpected version or manifest.');
     await assertAbsent(transaction, 'successful native activation retained its transaction marker.');
     await assertAbsent(pending, 'successful native activation retained a pending update.');
-    const identity = await waitForHealth(TARGET);
-    requireCondition(identity.body.ok === true && identity.body.engineVersion === TARGET,
+    const identity = await waitForHealth(candidateVersion);
+    requireCondition(identity.body.ok === true && identity.body.engineVersion === candidateVersion,
       'candidate native API health has incorrect version evidence.');
     const webActivationId = await waitForWebIdentity(installedRoot);
     verifyActivationPair(identity.activationId, webActivationId, true);
     await confirmSentinels();
     requireCondition(hash(await fs.readFile(broker)) === stableBrokerDigest,
       'successful OTA replaced the stable v0.85.6 broker.');
-    console.log('PASS: genuine old broker applied exact v0.91.0 ZIP with native dependencies, API health and retained user state.');
+    console.log('PASS: genuine old broker applied exact candidate ZIP with native dependencies, API health and retained user state.');
 
     await failureActivationCore(runtime, installedRoot, pointer, confirmSentinels);
     await crashWindows(runtime, installedRoot, pointer, good.digest, confirmSentinels);
@@ -690,7 +703,7 @@ async function acceptance() {
   if (failure) throw failure;
   // All test release signatures remain ephemeral and the production trust
   // root was restored before any native fixture success is reported.
-  console.log('WINDOWS NATIVE FIXTURE OTA PASS: real v0.91.0 startup/health plus synthetic rollback probes; production signature and live pointer not exercised.');
+  console.log('WINDOWS NATIVE FIXTURE OTA PASS: real candidate startup/health plus synthetic rollback probes; production signature and live pointer not exercised.');
 }
 
 if (process.argv.length === 3 && process.argv[2] === '--stop-owned') {

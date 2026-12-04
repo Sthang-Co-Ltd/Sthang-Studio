@@ -576,9 +576,8 @@ if (manifest && rootPackage && serverPackage && webPackage && sharedPackage && l
     errors.push('apps/server/src/index.ts must not duplicate the package version as a hard-coded runtime literal');
   }
   const doctorText = fs.readFileSync(path.join(root, 'apps/server/src/services/doctor.ts'), 'utf8');
-  const doctorMatches = doctorText.match(new RegExp(version.replaceAll('.', '\\.'), 'g')) ?? [];
-  if (doctorMatches.length !== 1) {
-    errors.push(`apps/server/src/services/doctor.ts must contain runtime version ${version} exactly once; found ${doctorMatches.length}`);
+  if (!doctorText.includes("import { APP_VERSION } from '../version.js'") || !doctorText.includes('engineVersion: APP_VERSION')) {
+    errors.push('apps/server/src/services/doctor.ts must expose the centralized APP_VERSION in diagnostics');
   }
 
   const trust = exactKeys(updateTrustRoot, 'config/update-trust-root.json', [

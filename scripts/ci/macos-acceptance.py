@@ -31,7 +31,6 @@ import zipfile
 REPOSITORY = "Sthang-Co-Ltd/Sthang-Studio"
 BASELINE_VERSION = "0.85.6"
 BASELINE_SHA256 = "0b06658ec93da45c652be07da0300e860df8f1bc26ea3807a4a4bf1bb3c0f0bd"
-CANDIDATE_VERSION = "0.91.0"
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 REF = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\Z")
@@ -268,13 +267,13 @@ def payload_entries(recovery: dict[str, tuple[bytes, int]], version: str) -> dic
 
 
 def validate_source_evidence(
-    commit: str, tree: str, candidate: dict[str, tuple[bytes, int]],
+    version: str, commit: str, tree: str, candidate: dict[str, tuple[bytes, int]],
     recovery_payload: dict[str, tuple[bytes, int]], unsigned: dict,
 ) -> None:
     source_archive = git("archive", "--format=zip", commit, "--", *PAYLOAD_PATHS, binary=True)
     source = zip_entries(source_archive)
     require(unsigned.get("schemaVersion") == 2 and unsigned.get("product") == "sthang-studio"
-            and unsigned.get("platform") == "macos-arm64" and unsigned.get("version") == CANDIDATE_VERSION,
+            and unsigned.get("platform") == "macos-arm64" and unsigned.get("version") == version,
             "Unsigned manifest has incorrect Mac release identity.")
     identity = unsigned.get("source", {})
     require(identity.get("commit") == commit and identity.get("tree") == tree,
@@ -334,7 +333,7 @@ def validate_source_evidence(
         name = record["path"]
         require(name in candidate and record.get("sha256") == digest(candidate[name][0]),
                 "Unsigned Python dependency input does not match package.")
-    require(candidate["package.json"][0] and json.loads(candidate["package.json"][0]).get("version") == CANDIDATE_VERSION,
+    require(candidate["package.json"][0] and json.loads(candidate["package.json"][0]).get("version") == version,
             "Candidate package version differs from reviewed release.")
 
 
@@ -427,7 +426,7 @@ def installed_python_version(app: pathlib.Path, version: str, env: dict[str, str
     require(process.returncode == 0, "Installed native timing Python did not execute.")
     result = process.stdout.decode("ascii", errors="replace").strip()
     match = re.fullmatch(r"3\.12\.(\d+) arm64", result)
-    # The genuine v0.85.6 release pins 3.12.14, while the v0.91.0
+    # The genuine v0.85.6 release pins 3.12.14, while the candidate
     # candidate raises the supported floor to 3.12.15. The runner's
     # modern bootstrap can also supply 3.12.15 to the old installer.
     minimum_patch = 14 if version == BASELINE_VERSION else 15
@@ -547,7 +546,7 @@ def run_broker_probe(app: pathlib.Path, version: str, work: pathlib.Path,
                             # studio-web-identity.json contract. Only check its
                             # historical API version and rendered UI here.
                             return
-                        # v0.91.0 requires exact, independently built web identity,
+                        # The candidate requires exact, independently built web identity,
                         # as well as the API version and visible SPA shell.
                         local_web = json.loads(
                             (app / "apps/web/dist/studio-web-identity.json").read_text("utf-8"))
@@ -607,14 +606,14 @@ def main() -> None:
         # listing; a nearby published tag cannot stand in for a missing draft.
         sample = [
             {"tag_name": "v0.85.6", "draft": False, "assets": []},
-            {"tag_name": "v0.91.0", "draft": True, "assets": []},
+            {"tag_name": "v1.2.3", "draft": True, "assets": []},
         ]
-        assert release_metadata(sample, "v0.91.0") is sample[1]
+        assert release_metadata(sample, "v1.2.3") is sample[1]
         assert release_metadata(sample, "v0.85.6") is sample[0]
         for records, tag in (
             (sample, "v0.89"),
-            (sample + [sample[1].copy()], "v0.91.0"),
-            ([{"tag_name": "v0.91.0", "assets": []}], "v0.91.0"),
+            (sample + [sample[1].copy()], "v1.2.3"),
+            ([{"tag_name": "v1.2.3", "assets": []}], "v1.2.3"),
         ):
             try:
                 release_metadata(records, tag)
@@ -676,9 +675,14 @@ def main() -> None:
     commit = os.environ.get("STUDIO_CANDIDATE_COMMIT", "").lower()
     recovery_sha = os.environ.get("STUDIO_RECOVERY_SHA256", "").lower()
     ota_sha = os.environ.get("STUDIO_OTA_SHA256", "").lower()
-    require(tag == "v" + CANDIDATE_VERSION and bool(HEX40.fullmatch(commit))
+    require(bool(HEX40.fullmatch(commit))
             and bool(HEX64.fullmatch(recovery_sha)) and bool(HEX64.fullmatch(ota_sha)),
-            "Provide exact v0.91.0 tag, full commit and two reviewed SHA-256 values.")
+            "Provide a full commit and two reviewed SHA-256 values.")
+    candidate_version = json.loads(git("show", f"{commit}:package.json")).get("version")
+    require(isinstance(candidate_version, str)
+            and re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", candidate_version),
+            "Candidate commit has an invalid package version.")
+    require(tag == "v" + candidate_version, "Candidate tag does not match the candidate commit's package version.")
     require(os.environ.get("HOME") and os.environ.get("RUNNER_TEMP"),
             "Runner HOME and RUNNER_TEMP must be available.")
     temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve()
@@ -728,9 +732,9 @@ def main() -> None:
         tree = resolve_release_source(release, commit)
         baseline_release = release_metadata(releases, "v" + BASELINE_VERSION)
         basename = f"Sthang-Studio-macOS-Apple-Silicon-v{BASELINE_VERSION}.zip"
-        recovery_name = f"Sthang-Studio-macOS-Apple-Silicon-v{CANDIDATE_VERSION}.zip"
-        ota_name = f"Sthang-Studio-OTA-macOS-Apple-Silicon-v{CANDIDATE_VERSION}.zip"
-        manifest_name = f"Sthang-Studio-OTA-macOS-Apple-Silicon-v{CANDIDATE_VERSION}.release-unsigned.json"
+        recovery_name = f"Sthang-Studio-macOS-Apple-Silicon-v{candidate_version}.zip"
+        ota_name = f"Sthang-Studio-OTA-macOS-Apple-Silicon-v{candidate_version}.zip"
+        manifest_name = f"Sthang-Studio-OTA-macOS-Apple-Silicon-v{candidate_version}.release-unsigned.json"
         required = [
             (baseline_release, "v" + BASELINE_VERSION, basename, BASELINE_SHA256),
             (release, tag, recovery_name, recovery_sha),
@@ -757,20 +761,20 @@ def main() -> None:
         require("package.json" in baseline_payload
                 and json.loads(baseline_payload["package.json"][0]).get("version") == BASELINE_VERSION,
                 "Pinned v0.85.6 recovery package has the wrong source version.")
-        candidate_payload = payload_entries(recovery_entries, CANDIDATE_VERSION)
+        candidate_payload = payload_entries(recovery_entries, candidate_version)
         candidate_ota = {name: value for name, value in ota_entries.items()}
         package = unsigned.get("package", {})
         require(package.get("sha256") == ota_sha
                 and package.get("sizeBytes") == downloaded[ota_name].stat().st_size
                 and package.get("unpackedSizeBytes") == sum(len(data) for data, _ in candidate_ota.values()),
                 "Unsigned manifest does not match selected OTA archive size/hash.")
-        validate_source_evidence(commit, tree, candidate_ota, candidate_payload, unsigned)
+        validate_source_evidence(candidate_version, commit, tree, candidate_ota, candidate_payload, unsigned)
         baseline_root = work / "baseline-extracted"
         candidate_root = work / "candidate-extracted"
         extract_verified(baseline_entries, baseline_root)
         extract_verified(recovery_entries, candidate_root)
         extracted_baseline = baseline_root / f"Sthang Studio {BASELINE_VERSION}" / "Sthang Studio Files"
-        extracted_candidate = candidate_root / f"Sthang Studio {CANDIDATE_VERSION}" / "Sthang Studio Files"
+        extracted_candidate = candidate_root / f"Sthang Studio {candidate_version}" / "Sthang Studio Files"
         # Reuse Studio's existing unsigned release protocol validator. This is not
         # a signed or production live-OTA verification.
         run_logged("unsigned-protocol",
@@ -813,7 +817,7 @@ def main() -> None:
                 and file_digest(app / "run-macos.sh") == old_script_hash
                 and file_digest(app / "config/update-trust-root-macos.json") == old_trust_hash,
                 "Native OTA fixture did not restore the exact original baseline and production public trust.")
-        results.append("PASS: installed v0.85.6 broker checked/downloaded/prepared the actual v0.91.0 OTA ZIP, "
+        results.append("PASS: installed v0.85.6 broker checked/downloaded/prepared the exact candidate OTA ZIP, "
                        "rejected corruption, recovered preparation/interruption and injected health failures, "
                        "and served exact candidate API/web/KFA health while preserving state. "
                        "Signatures used an ephemeral CI fixture key; production signing/pointer verification is separate.")
@@ -847,19 +851,19 @@ def main() -> None:
         # only on a successful commit. This is a synthetic marker, never a signed
         # active update or a production trust alteration.
         update_pointer.write_bytes(previous_pointer)
-        print("Installing exact selected v0.91.0 Mac recovery candidate...", flush=True)
+        print("Installing exact selected Mac recovery candidate...", flush=True)
         run_logged("candidate-installer",
                    ["/bin/bash", str(extracted_candidate / "scripts/install-release-package-macos.sh"),
                     str(extracted_candidate)], work, env=environment, timeout=1200)
-        require(installed_version(app) == CANDIDATE_VERSION,
+        require(installed_version(app) == candidate_version,
                 "Candidate manual install did not activate the selected version.")
         require(not update_pointer.exists(),
                 "Successful manual recovery left a stale active OTA control pointer.")
         confirm_state(records)
         require(file_digest(app / "config/update-trust-root-macos.json") == old_trust_hash,
                 "Candidate manual recovery changed the stable production Mac trust root.")
-        candidate_runtime = native_checks(app, CANDIDATE_VERSION, work, environment)
-        results.append("PASS: genuine v0.91.0 Mac manual recovery installation, state preservation, "
+        candidate_runtime = native_checks(app, candidate_version, work, environment)
+        results.append("PASS: genuine candidate Mac manual recovery installation, state preservation, "
                        f"KFA tokenizer/model-load, native libass/libx264 and exact API/web runtime health "
                        f"({candidate_runtime}).")
     except AcceptanceFailure as error:

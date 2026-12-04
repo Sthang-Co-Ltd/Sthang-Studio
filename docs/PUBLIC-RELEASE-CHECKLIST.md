@@ -5,6 +5,9 @@ and publication evidence. Historical checkmarks do not verify today's GitHub
 settings or authorize another release. Inspect current settings and repeat the
 relevant checks for each new release.
 
+Follow [Release Sthang Studio](RELEASING.md) for the signed Windows and Apple
+Silicon release sequence and portfolio handoff.
+
 The repository and the `v0.8.0` Public Beta release are public. Version `0.85.0`
 expanded curated distribution to Windows plus Apple Silicon macOS. Version
 `0.85.2` became the first deliberately promoted Windows public signed-OTA offer,
