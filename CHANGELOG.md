@@ -1,34 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.91.0 release preparation (2026-12-04)
 
-- Keep the playhead in view when zooming Fine timing. Use the arrow keys to seek
-  on the waveform or to pan its separate time-range slider.
-- Return directly to interrupted jobs in Activity and check whether a request
-  was accepted after losing its reply. Export retains an unfinished preset name
-  across appearance edits and preserves a custom bitrate when reselecting quality.
-  The missing-font action takes you to the font picker in Appearance.
-- When a project switch is blocked by unsaved edits, return to the edits from
-  Activity or the Correction inbox. Reloading a conflict opens the same project
-  so you can compare your draft with the saved captions.
-- After repairing caption setup, run System check to refresh the Generate captions
-  action. Studio offers a retry if it cannot confirm the repair.
-
-- Return to the same project in a large library and replay a saved correction at
-  its recorded time, including from History after the inbox is clear.
-- Review the scope of a profile import before replacing settings. After an
-  interrupted media replacement, check which source was saved before retrying.
-
-- Fix Studio setup and the restart after an update on Windows PCs that block running programs from the current folder.
-
-- Apply word highlights in one local pass from Appearance. Follow saved caption
-  edits after Apply, review remaining timing issues in Fine Timing, and undo the
-  last eligible Apply from Appearance.
-
-- Add source support for marked word timing. Native preview and styled exports can
-  color supported words and measured groups while unsupported words keep their
-  normal color. Caption Data v4 preserves this evidence for restore. Word-by-word
-  subtitles still require a separate usable interval for each word.
+- Choose English or Khmer (preview) for the interface on Home or in Settings -> Profile. Interface fonts are bundled with Studio, so opening it makes no external font requests.
+- Move between Captions, Review, Appearance and Export from the header stage rail. Review uses a clearer decision card, Compare offers Keep current or Use proposed with text-only and timing-only options, and guided setup on Home tests your API key.
+- Rename projects and restore removed projects from Recently deleted for seven days.
+- Export -> Captions file can create a transparent caption-layer MOV to place styled captions over your footage in a video editor. On Windows, captioned MP4 export picks hardware encoding more reliably, avoids unnecessary audio re-encoding and reuses unchanged video after small caption edits.
+- One-click Word highlighting checks all captions locally, highlights supported words and measured groups, and follows later saved edits. Caption preview streams frames as they render.
+- Large caption projects open, scroll, edit and approve more responsively. Fine Timing keeps the playhead in view while zooming, and Activity returns you to interrupted jobs and unsaved edits.
+- Fixes for draft, upload, playback and export recovery, timing and multi-track export sync, independent privacy-setting saves, and Windows setup and restarts on PCs that block programs in the current folder.
+- Candidate downloads and signed update offers require exact Windows and Apple Silicon acceptance and publication verification.
 
 ## 0.90.0 Public Beta (2026-11-10)
 

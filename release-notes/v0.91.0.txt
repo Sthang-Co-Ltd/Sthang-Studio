@@ -1,0 +1,32 @@
+Sthang Studio 0.91.0 - Public Beta
+
+Choose English or Khmer (preview) for the Studio interface on Home or in Settings -> Profile. Studio asks once when no
+language is set. Interface fonts are bundled locally, so opening Studio makes no external font requests. Guided setup on
+Home lets you enter and test your API key, and Watch with captions appears after a video's first captions finish.
+
+Move between Captions, Review, Appearance, and Export from the header stage rail. Review uses a clearer decision card with
+plain reasons, while Compare offers Keep current or Use proposed, with text-only and timing-only options. Rename projects,
+and restore removed projects from Recently deleted for seven days.
+
+Export -> Captions file can now create a transparent caption-layer MOV, so you can place Studio's styled Khmer captions over
+your original footage in a video editor. On Windows, captioned MP4 export chooses hardware encoding more reliably under Auto,
+avoids unnecessary audio re-encoding, and reuses unchanged video after small caption edits. One-click Word highlighting in
+Appearance checks all captions locally, highlights supported words and measured groups, and follows later saved edits.
+
+Caption preview streams frames as they render for smoother playback. Large caption projects open, scroll, edit, and approve
+more responsively, and Find preview results link to each caption. This release also hardens draft, upload, playback, and
+export recovery, fixes timing and multi-track export sync issues, and keeps privacy settings independent when you change one.
+
+Requirements: Windows 10 or 11 x64, or Apple Silicon macOS 12.3+, internet for initial setup and AI wording, and a
+Gemini Developer API key. The Mac installer provides a local Finder launcher.
+Studio requests store: false for Gemini interactions. Audio goes through the Gemini Files API, where Google controls
+retention for up to 48 hours. Word highlighting, caption preview, video and caption-layer export, and Recently deleted stay
+local. Contributor and analytics transfers each require explicit opt-in.
+
+Recovery assets, each with a matching SHA-256 file:
+- Sthang-Studio-Windows-v0.91.0.zip
+- Sthang-Studio-macOS-Apple-Silicon-v0.91.0.zip
+
+In Studio, choose Check for updates, then Download & verify and Install & restart. The manual installer is the recovery route
+and delivers stable-broker changes, including the Windows restart fix for PCs that block programs in the current folder.
+Existing Apple Silicon installations need the 0.85.6 or newer bootstrap for in-app updates.

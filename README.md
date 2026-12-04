@@ -36,6 +36,15 @@ available without crowding the main editing flow.
   separate optional product analytics; both require explicit consent before the
   corresponding Sthang cloud data flow is enabled.
 
+## Version 0.91 release preparation
+
+Source version `0.91.0` adds an English/Khmer (preview) interface option,
+a header stage rail with clearer Review and Compare, project rename and Recently
+deleted, transparent caption-layer MOV export, and reliability and performance improvements.
+The [0.91.0 release target](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.91.0)
+requires native acceptance and signed release verification before availability
+can be confirmed. The published 0.90.0 release is documented below.
+
 ## Version 0.90
 
 **v0.90.0** is available as a Public Beta for **Windows 10/11 x64** and

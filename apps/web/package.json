@@ -1,6 +1,6 @@
 {
   "name": "@kcs/web",
-  "version": "0.90.0",
+  "version": "0.91.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -13,7 +13,7 @@
   "dependencies": {
     "@fontsource-variable/noto-sans-khmer": "^5.3.0",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
-    "@kcs/shared": "0.90.0",
+    "@kcs/shared": "0.91.0",
     "lucide-react": "^1.51.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
