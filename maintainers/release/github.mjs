@@ -5,6 +5,14 @@ const apiVersion = 'X-GitHub-Api-Version: 2026-03-10';
 const repoEndpoint = `repos/${repository}`;
 const validId = (id) => Number.isSafeInteger(id) && id > 0;
 const present = (value) => value && typeof value === 'object';
+const provenanceStep = 'Record release dispatch inputs';
+
+function checkRelease(release) {
+  requireRelease(validId(release?.id) && typeof release.draft === 'boolean'
+    && release.prerelease === true && Array.isArray(release.assets),
+  'The matching GitHub release must be a prerelease with valid metadata.');
+  return release;
+}
 
 export function createGitHub(runner, cwd) {
   async function gh(args, label, timeout, directory = cwd) {
@@ -27,12 +35,14 @@ export function createGitHub(runner, cwd) {
       const releases = await list(`${repoEndpoint}/releases?per_page=100`, 'GitHub releases');
       const matches = releases.filter((release) => release?.tag_name === tag);
       requireRelease(matches.length <= 1, 'GitHub has duplicate releases for the requested tag.');
-      const [release] = matches;
-      if (!release) return null;
-      requireRelease(validId(release.id) && typeof release.draft === 'boolean'
-        && release.prerelease === true && Array.isArray(release.assets),
-      'The matching GitHub release must be a prerelease with valid metadata.');
-      return release;
+      return matches.length ? checkRelease(matches[0]) : null;
+    },
+    async releaseById(id) {
+      requireRelease(validId(id), 'GitHub release ID is invalid.');
+      const release = checkRelease(await api(`${repoEndpoint}/releases/${id}`, 'GitHub release by ID'));
+      requireRelease(release.id === id, 'GitHub returned a different release ID.');
+      const assets = await list(`${repoEndpoint}/releases/${id}/assets?per_page=100`, 'GitHub release assets by ID');
+      return { ...release, assets };
     },
     async candidateVersion(commit) {
       const file = await api(`${repoEndpoint}/contents/package.json?ref=${commit}`, 'Committed package.json');
@@ -54,9 +64,10 @@ export function createGitHub(runner, cwd) {
       return gh(['api', '--method', 'DELETE', '-H', apiVersion, `${repoEndpoint}/releases/assets/${id}`],
         'OTA-only draft asset removal');
     },
-    publish(tag, notesPath) {
-      return gh(['release', 'edit', tag, '--repo', repository, '--draft=false', '--prerelease', '--notes-file', notesPath],
-        'GitHub prerelease publication');
+    publish(id, body) {
+      requireRelease(validId(id), 'GitHub release ID is invalid.');
+      return api(`${repoEndpoint}/releases/${id}`, 'GitHub prerelease publication',
+        ['--method', 'PATCH', '-F', 'draft=false', '-F', 'prerelease=true', '-f', `body=${body}`]);
     },
     async runs(platform, since) {
       const created = encodeURIComponent(`>=${new Date(since).toISOString()}`);
@@ -70,6 +81,10 @@ export function createGitHub(runner, cwd) {
       requireRelease(validId(id), 'Acceptance run ID is invalid.');
       return api(`${repoEndpoint}/actions/runs/${id}`, 'Acceptance run');
     },
+    runAttempt(id, attempt) {
+      requireRelease(validId(id) && validId(attempt), 'Acceptance run or attempt ID is invalid.');
+      return api(`${repoEndpoint}/actions/runs/${id}/attempts/${attempt}`, 'Acceptance run attempt');
+    },
     async dispatch(platform, inputs) {
       const fields = Object.entries(inputs).flatMap(([name, value]) => ['-f', `inputs[${name}]=${value}`]);
       const run = await api(`${repoEndpoint}/actions/workflows/${platform.workflow}/dispatches`,
@@ -78,13 +93,13 @@ export function createGitHub(runner, cwd) {
       return run.workflow_run_id;
     },
     async runInputs(run, platform) {
-      if (!validId(run?.id) || !validId(run?.run_attempt)) return null;
+      requireRelease(validId(run?.id) && validId(run?.run_attempt), 'Acceptance log run or attempt ID is invalid.');
       try {
         const raw = await gh(['run', 'view', String(run.id), '--repo', repository,
           '--attempt', String(run.run_attempt), '--log'], 'Acceptance job log');
         return inputsFromLog(raw.toString('utf8'), platform);
       } catch (error) {
-        if (error instanceof ReleaseError) return null;
+        if (error instanceof ReleaseError) return { state: 'failed', reason: 'attempt log is unavailable' };
         throw error;
       }
     },
@@ -124,37 +139,46 @@ const envFields = {
 };
 
 export function inputsFromLog(log, platform) {
-  const blocks = [];
-  let block;
+  let firstStep;
+  let group;
+  let readingFields = false;
+  const fields = new Map();
+  const invalid = { state: 'failed', reason: 'invalid input-provenance step' };
   for (const line of log.split(/\r?\n/)) {
-    const entry = /^([^\t]+\t[^\t]+)\t\S+ (.*)$/.exec(line);
+    const entry = /^([^\t]+\t([^\t]+))\t\S+ (.*)$/.exec(line);
     if (!entry) continue;
-    const [, step, message] = entry;
+    const [, step, name, message] = entry;
+    if (name !== 'Set up job') firstStep ??= step;
+    if (name !== provenanceStep) { readingFields = false; continue; }
     const plain = message.replace(/\x1b\[[0-9;]*m/g, '');
-    if (plain === 'env:') {
-      block = { step, fields: new Map() };
-      blocks.push(block);
+    if (plain.startsWith('##[group]Run ')) {
+      if (group || step !== firstStep) return invalid;
+      group = { step, open: true, sawEnv: false };
+      continue;
+    }
+    if (group?.step !== step || !group.open) continue;
+    if (plain === '##[endgroup]') group.open = false;
+    if (plain === 'env:' && !group.sawEnv) {
+      group.sawEnv = readingFields = true;
       continue;
     }
     const field = /^ {2}([A-Z][A-Z0-9_]*): *(.*)$/.exec(plain);
-    if (!block || block.step !== step || !field) {
-      block = null;
+    if (!readingFields || !field) {
+      readingFields = false;
       continue;
     }
     const [, key, value] = field;
     if (Object.hasOwn(envFields, key)) {
-      if (block.fields.has(key)) return null;
-      block.fields.set(key, value);
+      if (fields.has(key)) return invalid;
+      fields.set(key, value);
     }
   }
+  if (!group) return { state: 'unverifiable', reason: 'workflow predates the input-provenance step' };
   const required = Object.keys(envFields).filter((field) => field !== 'STUDIO_CANDIDATE_TAG' || platform.suffix);
-  const evidence = blocks.filter(({ fields }) => required.some((field) => fields.has(field)));
-  if (!evidence.length || evidence.some(({ fields }) => !required.every((field) => fields.has(field)))) return null;
-  const fields = evidence[0].fields;
-  if (evidence.some((item) => required.some((field) => item.fields.get(field) !== fields.get(field)))) return null;
+  if (group.open || !required.every((field) => fields.has(field))) return invalid;
   const inputs = Object.fromEntries(required.map((field) => [envFields[field], fields.get(field)]));
   if (!/^[0-9a-f]{40}$/.test(inputs.candidate_commit) || !HEX_64.test(inputs.recovery_sha256)
     || !HEX_64.test(inputs.ota_sha256)
-    || (platform.suffix && (!inputs.candidate_tag.startsWith('v') || !versionPattern.test(inputs.candidate_tag.slice(1))))) return null;
-  return inputs;
+    || (platform.suffix && (!inputs.candidate_tag.startsWith('v') || !versionPattern.test(inputs.candidate_tag.slice(1))))) return invalid;
+  return { state: 'verified', inputs };
 }

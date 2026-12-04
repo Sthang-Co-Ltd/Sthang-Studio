@@ -16,6 +16,13 @@ function updateInternalDependencies(pkg, workspaces, oldVersion, nextVersion) {
 export async function prepareRelease(root, version, runner) {
   requireRelease(typeof version === 'string' && version.length <= 60 && versionPattern.test(version),
     'Provide the next numeric version as X.Y.Z.');
+  const branch = await runner.run('git', ['symbolic-ref', '--quiet', 'HEAD'],
+    { cwd: root, label: 'Release preparation branch', allowExit: [1] });
+  requireRelease(branch.code === 0 && branch.bytes.toString().trim().startsWith('refs/heads/'),
+    'Release preparation requires checking out a branch.');
+  const tracked = await runner.run('git', ['status', '--porcelain', '--untracked-files=no'],
+    { cwd: root, label: 'Release preparation tracked-tree cleanliness' });
+  requireRelease(!tracked.bytes.length, 'Release preparation requires a clean tracked tree. Commit or stash tracked changes first.');
   const notes = await fs.readFile(path.join(root, 'release-notes', `v${version}.txt`)).catch(() => null);
   requireRelease(notes, `Create release-notes/v${version}.txt before preparing this release.`);
   validateNotes(notes);

@@ -43,10 +43,17 @@ jobs:
       ORT_DISABLE_TELEMETRY: "1"
       HF_HUB_DISABLE_TELEMETRY: "1"
       DO_NOT_TRACK: "1"
-      STUDIO_CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
-      STUDIO_RECOVERY_SHA256: ${{ inputs.recovery_sha256 }}
-      STUDIO_OTA_SHA256: ${{ inputs.ota_sha256 }}
     steps:
+      - name: Record release dispatch inputs
+        shell: bash
+        env:
+          STUDIO_CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
+          STUDIO_RECOVERY_SHA256: ${{ inputs.recovery_sha256 }}
+          STUDIO_OTA_SHA256: ${{ inputs.ota_sha256 }}
+        run: |
+          printf 'candidate_commit=%s\nrecovery_sha256=%s\nota_sha256=%s\n' \
+            "$STUDIO_CANDIDATE_COMMIT" "$STUDIO_RECOVERY_SHA256" "$STUDIO_OTA_SHA256"
+
       - name: Check out reviewed native-acceptance harness read-only
         uses: actions/checkout@v4
         with:
@@ -74,6 +81,9 @@ jobs:
       - name: Install pinned Windows Python 3.12.15 and exercise native release
         shell: pwsh
         env:
+          STUDIO_CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
+          STUDIO_RECOVERY_SHA256: ${{ inputs.recovery_sha256 }}
+          STUDIO_OTA_SHA256: ${{ inputs.ota_sha256 }}
           # runner.temp is only used after the runner is assigned, in step scope.
           STUDIO_WINDOWS_RUNNER_TEMP: ${{ runner.temp }}
           # contents:write permits authenticated GETs of draft releases; this

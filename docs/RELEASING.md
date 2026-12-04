@@ -7,11 +7,9 @@ draft assets and Actions logs. Outward steps also need the corresponding
 GitHub and R2 permissions. The production signer accepts control comments from
 its registered GitHub operator.
 
-Use one operator for staging through promotion. Keep `main` on the release
-commit during build, draft, acceptance, staging, signing, publication, and
-promotion. If `main` moves, the command blocks the release. Resolve the
-interruption before qualifying more artifacts. If the signer has created
-immutable objects, prepare a new version.
+Use one operator for staging through promotion. Nobody may push to `main`
+from the start of `build` until both platform pointers have been promoted and
+verified. The acting commands require `main` to remain on the release commit.
 
 ## Prepare and merge
 
@@ -20,11 +18,15 @@ immutable objects, prepare a new version.
    `## X.Y.Z` section to `CHANGELOG.md`. Review the README release section
    and include the candidate tag link required by the Windows packager. Keep
    published download and availability claims tied to verified evidence.
-2. Run `npm run release:prepare -- X.Y.Z`. It updates the root and workspace
+2. Commit the tracked notes, changelog, and README changes on the preparation
+   branch. Run `npm run release:prepare -- X.Y.Z` from that branch with a clean
+   tracked tree. It updates the root and workspace
    versions, their lockfile entries and exact internal dependency pins, and
    the product manifest's source version. It builds from the bumped source
    and regenerates macOS build evidence last. Review all prepared files and
    run the checks in the [public release checklist](PUBLIC-RELEASE-CHECKLIST.md).
+   If preparation fails or is interrupted, run `git checkout -- .` from the
+   repository root to restore the tracked files from the index.
 3. Open the prep PR with the notes, CHANGELOG, README changes and generated
    evidence. After the authorized merge, use its exact commit from
    `origin/main` for the release. Check it out cleanly and install dependencies
@@ -55,12 +57,12 @@ through publication.
 | --- | --- |
 | `build` | Runs the current Windows, Windows OTA, and macOS packagers in a clean detached checkout of the accepted commit. Records the four ZIPs, four sidecars, and two unsigned manifests. |
 | `draft` | Creates the prerelease draft at the exact commit and verifies its ten assets. The draft is the input for both native acceptance workflows. |
-| `accept` | Dispatches the Windows and Apple Silicon workflows with the candidate commit and their exact recovery and OTA digests. Checks the returned run IDs, creation times, conclusions, and inputs recovered from the jobs' logged environments. A failed or unverifiable run requires operator review of the corresponding Actions run. |
+| `accept` | Dispatches the Windows and Apple Silicon workflows with the candidate commit and their exact recovery and OTA digests. Each workflow records those inputs in a dedicated first step before checkout. The tool binds a dispatched run to its attempt and checks the attempt's conclusion and pre-checkout input log. Later gates require success of the latest attempt of the newest matching run, completed before the command starts and before publication if already published. |
 | `stage` | Calls the reviewed staging scripts with the exact packages, expected SHA-256 values, and unsigned manifests. Verifies private R2 readback against acceptance and records it. |
 | `sign` | Finds or creates the single release issue. Immediately before each signing comment, reads that platform's private R2 ZIP with pinned Wrangler and verifies its size and digest. Verifies the published immutable signed manifest, attestation, OTA ZIP, and signer status. |
-| `publish` | Removes the six OTA-only draft assets and publishes the release notes and recovery guidance with prerelease status. Verifies the two public recovery ZIPs and their SHA-256 sidecars. |
-| `promote` | Verifies both signed packages against native acceptance before either control comment. Verifies the public latest pointer for each platform against the committed public trust root and the exact signed manifest and promotion status. |
-| `status` | Reads the requested tag's commit, or falls back to the build record and then `origin/main` before a tag exists. After publication it can recover the build identities from the public recovery assets and immutable signed OTA offers. It reports a complete gate only when its evidence verifies. Missing acceptance inputs are reported as unverifiable. |
+| `publish` | Removes the six OTA-only draft assets, rechecks the recovery asset IDs, names, sizes, and digests, and publishes the verified release ID with prerelease status. Downloads and verifies both public recovery ZIPs and their SHA-256 sidecars. |
+| `promote` | Verifies the exact published notes and both signed packages against native acceptance before either control comment. Verifies the public latest pointer for each platform against the selected commit's trust root and the exact signed manifest and promotion status. |
+| `status` | Reads the requested tag's commit, or falls back to the build record and then `origin/main` before a tag exists. After publication it can recover the build identities from the public recovery ZIPs, their sidecars, and verified signed OTA packages. Releases that predate the input-provenance step show acceptance as unverifiable. The command exits successfully for complete, verified superseded, or explicitly unverifiable gates. Missing, failed, or mismatched gates produce a nonzero exit. Notes differences are informational. Acting steps require verified acceptance. |
 
 Re-run a completed step to verify its evidence. If draft asset upload stops
 partway through, inspect the exact draft and reconcile its assets under release
@@ -72,14 +74,13 @@ authorizing another action.
 
 ### Signing readback window
 
-The signer command does not carry an expected digest. It signs the ZIP at the
-accepted commit's staging key. One operator should control staging during the
-small interval between the tool's readback and the signer's read. A replacement
-in that interval can produce an immutable signed manifest for different bytes.
-If either signed manifest's package size or hash differs from the accepted
-build, stop. That version must not be promoted. Prepare a new version.
-Adding an expected digest to the signer command could close this window and
-requires separate signer deployment approval.
+The signer resolves `main` when it handles the comment and reads the ZIP at
+that commit's staging key. One operator should control staging between the
+tool's readback and the signer's read. If `main` moves or either signed
+manifest's package size or hash differs from the accepted build, the post-sign
+checks stop promotion. Abandon that version and prepare a new one. A future
+expected-hash signer command could close the readback window and would require
+separate approval.
 
 For the signed update contract and incident recovery, see
 [OTA updates](OTA-UPDATES.md).

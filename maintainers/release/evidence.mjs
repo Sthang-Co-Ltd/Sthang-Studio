@@ -35,7 +35,7 @@ function verifyUnsigned(state, platform, bytes, ota, trust) {
 }
 
 export async function committedTrust(state, platform) {
-  const bytes = await state.git(['show', `HEAD:${platform.trust}`], 'Committed Studio trust root');
+  const bytes = await state.git(['show', `${state.commit}:${platform.trust}`], 'Committed Studio trust root');
   try {
     const trust = validateTrustRoot(parseJson(bytes, 'Committed Studio trust root'));
     requireRelease(trust.provisioned && trust.platform === platform.name, 'Trust root identity is invalid.');
@@ -136,7 +136,7 @@ export function acceptWindow(release, record) {
   requireRelease(available.length && available.every(Number.isFinite), 'GitHub asset timestamps are unavailable.');
   return {
     since: Math.max(record ? Date.parse(record.builtAt) : 0, ...available),
-    until: release.draft ? Infinity : Date.parse(release.published_at),
+    publishedAt: release.draft ? Infinity : Date.parse(release.published_at),
   };
 }
 
@@ -155,36 +155,50 @@ export function eligibleRun(state, platform, run, window) {
   return Number.isSafeInteger(run?.id) && run.id > 0 && run.event === 'workflow_dispatch'
     && run.head_branch === 'main' && run.head_sha === state.commit
     && [file, `${file}@main`, `${file}@refs/heads/main`].includes(run.path)
-    && created >= window.since && created <= window.until;
+    && created >= window.since;
 }
 
-export async function acceptanceResult(state, platform, run, expected) {
-  const inputs = await state.github.runInputs(run, platform);
-  if (!inputs) return { state: 'unverifiable', id: run.id };
-  if (!Object.entries(expected).every(([key, value]) => inputs[key] === value)) {
-    return { state: 'different', id: run.id };
+export async function acceptanceResult(state, platform, run, expected, window, before) {
+  const result = { id: run.id, attempt: run.run_attempt };
+  const attempt = await state.github.runAttempt(run.id, run.run_attempt);
+  requireRelease(attempt?.id === run.id && attempt.run_attempt === run.run_attempt && eligibleRun(state, platform, attempt, window),
+    `${platform.name} acceptance attempt does not bind the run, workflow, and release commit.`);
+  const provenance = await state.github.runInputs(attempt, platform);
+  const latest = await state.github.run(run.id);
+  if (latest?.id !== run.id || latest.run_attempt !== attempt.run_attempt) {
+    return { ...result, state: 'failed', reason: 'latest attempt changed during verification' };
   }
-  return { state: run.conclusion === 'success' ? 'complete' : 'failed', id: run.id };
+  if (provenance.state === 'verified'
+    && !Object.entries(expected).every(([key, value]) => provenance.inputs[key] === value)) {
+    return { ...result, state: 'different' };
+  }
+  if (attempt.status !== 'completed') return { ...result, state: 'pending' };
+  if (attempt.conclusion !== 'success') return { ...result, state: 'failed' };
+  const completedAt = Date.parse(attempt.updated_at ?? '');
+  if (!Number.isFinite(completedAt) || completedAt < Date.parse(attempt.created_at) || completedAt >= before) {
+    return { ...result, state: 'failed', reason: 'attempt completion before verification is unproven' };
+  }
+  if (completedAt >= window.publishedAt) {
+    return { ...result, state: 'failed', reason: 'attempt did not complete before publication' };
+  }
+  if (provenance.state !== 'verified') return { ...result, state: provenance.state, reason: provenance.reason };
+  return { ...result, state: 'complete' };
 }
 
 export async function acceptanceEvidence(state, platform, artifacts, window) {
   const listed = await state.github.runs(platform, window.since);
-  const eligible = listed.filter((run) => eligibleRun(state, platform, run, window));
+  const eligible = listed.filter((run) => eligibleRun(state, platform, run, window))
+    .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at) || right.id - left.id);
   const expected = acceptanceInputs(state, platform, artifacts);
-  let failed;
-  let unverifiable;
-  let pending;
-  for (const run of eligible) {
-    if (run.status !== 'completed') {
-      pending ??= { state: 'pending', id: run.id };
-      continue;
-    }
-    const result = await acceptanceResult(state, platform, run, expected);
-    if (result.state === 'complete') return result;
-    if (result.state === 'failed') failed ??= result;
-    if (result.state === 'unverifiable') unverifiable ??= result;
+  for (const { id } of eligible) {
+    const run = await state.github.run(id);
+    requireRelease(run?.id === id && eligibleRun(state, platform, run, window),
+      `${platform.name} acceptance run does not bind the workflow and release commit.`);
+    const result = await acceptanceResult(state, platform, run, expected, window, state.startedAt);
+    // Only a proven input mismatch permits looking past a newer run.
+    if (result.state !== 'different') return result;
   }
-  return failed ?? pending ?? unverifiable ?? { state: 'missing' };
+  return { state: 'missing' };
 }
 
 export async function signerStatus(state, platform, issue) {

@@ -63,7 +63,7 @@ export function parseReleaseArgs(args, localAppData) {
 
 function makeState(settings, runner, root, limits) {
   const state = {
-    ...settings, runner, root, limits, tag: `v${settings.version}`, platforms: platforms(settings.version),
+    ...settings, runner, root, limits, startedAt: runner.now(), tag: `v${settings.version}`, platforms: platforms(settings.version),
     github: createGitHub(runner, root),
     git: async (args, label, cwd = root) => (await runner.run('git', args, { cwd, label, timeout: 120_000 })).bytes,
   };
@@ -245,17 +245,18 @@ async function draft(state, release, artifacts) {
 }
 
 function acceptanceMessage(platform, result) {
-  return `${platform.name} acceptance ${result.state}${result.id ? ` (run ${result.id})` : ''}`;
+  const run = result.id ? ` (run ${result.id}${result.attempt > 1 ? `, attempt ${result.attempt}` : ''})` : '';
+  return `${platform.name} acceptance ${result.state}${run}${result.reason ? `: ${result.reason}` : ''}`;
 }
 
-async function waitForRun(state, platform, artifacts, window, id) {
+async function waitForRun(state, platform, artifacts, window, id, attempt) {
   const deadline = state.runner.now() + state.limits.acceptance;
   for (;;) {
     const run = await state.github.run(id);
-    requireRelease(run.id === id && eligibleRun(state, platform, run, window),
-      `${platform.name} acceptance run does not bind the workflow, release commit, and dispatch time.`);
+    requireRelease(run?.id === id && run.run_attempt === attempt && eligibleRun(state, platform, run, window),
+      `${platform.name} acceptance run or attempt does not bind the workflow, release commit, and dispatch time.`);
     if (run.status === 'completed') {
-      const result = await acceptanceResult(state, platform, run, acceptanceInputs(state, platform, artifacts));
+      const result = await acceptanceResult(state, platform, run, acceptanceInputs(state, platform, artifacts), window, state.runner.now());
       requireRelease(result.state === 'complete', `${acceptanceMessage(platform, result)}. Exact qualified inputs and success are required.`);
       return result;
     }
@@ -273,7 +274,7 @@ async function acceptance(state, release, record, artifacts, dispatch) {
     if (result.state === 'complete') continue;
     requireRelease(dispatch && release.draft && (result.state === 'missing' || result.state === 'pending'),
       `${acceptanceMessage(platform, result)}. Exact native acceptance evidence is required.`);
-    unfinished.push({ index, platform, id: result.id, window });
+    unfinished.push({ index, platform, id: result.id, attempt: result.attempt ?? 1, window });
   }
   for (const run of unfinished) {
     if (run.id) continue;
@@ -281,8 +282,8 @@ async function acceptance(state, release, record, artifacts, dispatch) {
     run.window = { ...window, since: Math.max(window.since, Math.floor(state.runner.now() / 1000) * 1000) };
     run.id = await state.github.dispatch(run.platform, acceptanceInputs(state, run.platform, artifacts));
   }
-  await Promise.all(unfinished.map(async ({ index, platform, id, window: bound }) => {
-    qualified[index] = await waitForRun(state, platform, artifacts, bound, id);
+  await Promise.all(unfinished.map(async ({ index, platform, id, attempt, window: bound }) => {
+    qualified[index] = await waitForRun(state, platform, artifacts, bound, id, attempt);
   }));
   await assertCurrent(state);
   return qualified.map((result, index) => acceptanceMessage(state.platforms[index], result)).join(', ');
@@ -325,7 +326,7 @@ async function waitForSigner(state, platform, issue, expected, promote) {
   }
 }
 
-async function signOrPromote(state, issue, artifacts, promote, draftOpen) {
+async function signOrPromote(state, issue, artifacts, promote, release) {
   const signed = await Promise.all(state.platforms.map((platform) => signedEvidence(state, platform, issue, artifacts[platform.ota])));
   const pending = [];
   for (const [index, platform] of state.platforms.entries()) {
@@ -337,12 +338,13 @@ async function signOrPromote(state, issue, artifacts, promote, draftOpen) {
         `${platform.name} signer reports promotion but its exact pointer is unavailable.`);
     } else {
       if (evidence) continue;
-      requireRelease(draftOpen, `${platform.name} published release is missing verified signed OTA evidence.`);
+      requireRelease(release.draft, `${platform.name} published release is missing verified signed OTA evidence.`);
       requireRelease(await stageRecorded(state, platform, artifacts[platform.ota]),
         `${platform.name} requires a matching staging readback record.`);
     }
     pending.push(platform);
   }
+  if (promote) checkPublishedBody(release, await releaseBody(state));
   if (!pending.length) return `${state.step} complete (verified existing evidence)`;
 
   const actor = await state.github.user();
@@ -371,13 +373,27 @@ async function signOrPromote(state, issue, artifacts, promote, draftOpen) {
   return `${state.step} complete (both platforms verified)`;
 }
 
+function checkPublishedBody(release, body) {
+  requireRelease(release.body === body, 'Published prerelease body differs from the committed notes and required recovery guidance.');
+}
+
+function checkRecoverySet(release, accepted, artifacts) {
+  requireRelease(release.assets.length === accepted.size && new Set(release.assets.map((asset) => asset?.name)).size === accepted.size
+    && release.assets.every((asset) => {
+      const expected = accepted.get(asset?.name);
+      return expected && asset.state === 'uploaded' && asset.id === expected.id && asset.size === expected.size
+        && asset.digest === expected.digest && asset.digest === `sha256:${artifacts[asset.name].sha256}`;
+    }), 'The exact recovery asset list changed during publication. Inspect GitHub before retrying.');
+}
+
 async function publish(state, release, artifacts, issue) {
   for (const platform of state.platforms) requireRelease(await signedEvidence(state, platform, issue, artifacts[platform.ota]),
     `${platform.name} signed evidence must verify before publication.`);
   const body = await releaseBody(state);
   if (release.draft) {
     const keep = state.platforms.flatMap(recoveryNames);
-    for (const asset of release.assets.filter((asset) => !keep.includes(asset.name))) {
+    const recovery = new Map(release.assets.filter((asset) => keep.includes(asset.name)).map((asset) => [asset.name, asset]));
+    for (const asset of release.assets.filter((asset) => !recovery.has(asset.name))) {
       const current = await state.github.release(state.tag);
       requireRelease(current?.draft && current.id === release.id && current.target_commitish === state.commit,
         'The exact release changed during publication. Inspect GitHub before retrying.');
@@ -386,18 +402,19 @@ async function publish(state, release, artifacts, issue) {
       await assertCurrent(state);
       await state.github.deleteAsset(asset.id);
     }
-    const cleaned = await state.github.release(state.tag);
-    requireRelease(cleaned?.draft && cleaned.id === release.id, 'The exact draft changed during publication.');
-    await verifyAssets(state, cleaned, artifacts, { removingOta: true });
-    requireRelease(cleaned.assets.length === keep.length, 'The draft still contains an OTA-only asset.');
-    await withReleaseNotes(state, body, (file) => state.github.publish(state.tag, file));
     await assertCurrent(state);
-    release = await state.github.release(state.tag);
-    requireRelease(release && !release.draft, 'GitHub prerelease publication could not be verified.');
+    const cleaned = await state.github.releaseById(release.id);
+    requireRelease(cleaned.draft && cleaned.tag_name === state.tag, 'The exact draft changed during publication.');
+    checkReleaseTarget(state, cleaned);
+    checkRecoverySet(cleaned, recovery, artifacts);
+    await state.github.publish(release.id, body);
+    await assertCurrent(state);
+    release = await state.github.releaseById(release.id);
+    requireRelease(!release.draft && release.tag_name === state.tag, 'GitHub prerelease publication could not be verified.');
+    checkRecoverySet(release, recovery, artifacts);
   }
-  requireRelease(typeof release.body === 'string' && release.body.replace(/\r\n/g, '\n').trimEnd() === body.trimEnd(),
-    'Published prerelease body differs from the committed notes and required recovery guidance.');
   await verifyAssets(state, release, artifacts);
+  checkPublishedBody(release, body);
   return 'publish complete (exact public recovery assets verified)';
 }
 
@@ -408,6 +425,16 @@ async function inspect(action) {
     if (!(error instanceof ReleaseError)) throw error;
     return { error: error.message };
   }
+}
+
+function statusAcceptance(state, results) {
+  if (results.every((item) => item.state === 'unverifiable' && item.reason === results[0].reason)) {
+    const runs = results.map((item, index) => `${state.platforms[index].name} (run ${item.id})`).join(' and ');
+    const manual = state.version === '0.91.0' && results[0].id === 47296846024 && results[1].id === 47296846737
+      ? '; manual acceptance is recorded in docs/V0.91-RELEASE.md' : '';
+    return `unverifiable for ${runs}: ${results[0].reason}${manual}`;
+  }
+  return results.map((item, index) => acceptanceMessage(state.platforms[index], item)).join(', ');
 }
 
 async function status(state, record, release) {
@@ -427,47 +454,48 @@ async function status(state, record, release) {
       : local.error ?? 'missing verified build evidence';
   const publish = published && assets ? 'complete (published prerelease and exact recovery assets)'
     : candidateRelease.error ?? 'missing verified publication evidence';
-  const details = [];
-  let acceptanceComplete = false;
-  let acceptanceByPlatform = [];
-  if (assets && candidateRelease.value) {
-    const found = await inspect(async () => {
+  const found = assets && candidateRelease.value
+    ? await inspect(async () => {
       const window = acceptWindow(release, record);
       return Promise.all(state.platforms.map((platform) => acceptanceEvidence(state, platform, assets, window)));
-    });
-    if (found.value) {
-      acceptanceByPlatform = found.value;
-      acceptanceComplete = found.value.every((item) => item.state === 'complete');
-      details.push(`accept: ${found.value.map((item, index) => acceptanceMessage(state.platforms[index], item)).join(', ')}`);
-    } else details.push(`accept: ${found.error}`);
-  } else details.push('accept: missing verified artifact identities or release metadata');
+    }) : {};
+  const accept = found.value ? statusAcceptance(state, found.value)
+    : found.error ?? 'missing verified artifact identities or release metadata';
+  const acceptanceComplete = found.value?.every((item) => item.state === 'complete');
+  const acceptanceAccountedFor = found.value?.every((item) => item.state === 'complete'
+    || (item.state === 'unverifiable' && item.reason));
 
-  const draft = published && assets && signedAll && acceptanceComplete ? 'superseded by verified publish'
+  const draft = published && assets && signedAll && acceptanceAccountedFor
+    ? acceptanceComplete ? 'superseded by verified publish' : 'unverifiable (original draft hashes require native acceptance provenance)'
     : release?.draft && candidateRelease.value && assets ? 'complete (exact draft assets verified)'
       : candidateRelease.error ?? 'missing verified draft evidence';
   const stages = await Promise.all(state.platforms.map(async (platform, index) => {
-    if (signed[index].value && assets?.[platform.ota] && acceptanceByPlatform[index]?.state === 'complete') {
+    if (signed[index].value && assets?.[platform.ota]) {
       return 'superseded by verified sign';
     }
     if (!assets?.[platform.ota]) return signed[index].error ?? 'missing verified artifact identity';
     const result = await inspect(() => stageRecorded(state, platform, assets[platform.ota]));
     return result.value ? 'complete (recorded readback)' : result.error ?? signed[index].error ?? 'no work-dir staging readback';
   }));
-  const pointers = await Promise.all(state.platforms.map((platform, index) => signed[index].value
+  const pointers = await Promise.all(state.platforms.map((platform, index) => signed[index].value && assets?.[platform.ota]
     ? inspect(() => pointerEvidence(state, platform, signed[index].value)) : {}));
+  const notes = release && !release.draft ? await inspect(() => releaseBody(state)) : {};
+  const notesMessage = notes.value && notes.value !== release.body ? 'published body differs from generated body' : notes.error;
   const combined = (items) => items.map((item, index) => `${state.platforms[index].name} ${item}`).join(', ');
   return {
-    ok: Boolean(assets && candidateRelease.value && published && acceptanceComplete && signedAll
+    ok: Boolean(assets && candidateRelease.value && published && acceptanceAccountedFor && signedAll
       && pointers.every((item) => item.value)),
     lines: [
       `Studio ${state.tag} at ${state.commit} (bound to ${state.source})`,
       `build: ${build}`,
       `draft: ${draft}`,
-      ...details,
+      `accept: ${accept}`,
       `stage: ${combined(stages)}`,
-      `sign: ${combined(signed.map((item) => item.value ? 'complete' : item.error ?? issue.error ?? 'missing verified signer evidence'))}`,
+      `sign: ${combined(signed.map((item, index) => item.value && assets?.[state.platforms[index].ota]
+        ? 'complete' : item.error ?? issue.error ?? 'missing verified signer or artifact evidence'))}`,
       `publish: ${publish}`,
       `promote: ${combined(pointers.map((item) => item.value ? 'complete' : item.error ?? 'missing verified pointer evidence'))}`,
+      ...(notesMessage ? [`notes: ${notesMessage}`] : []),
     ],
   };
 }
@@ -497,8 +525,8 @@ export async function runRelease(settings, { root, runner, limits = timing }) {
   if (step === 'accept') return { ok: true, lines: [accepted] };
   const issue = await state.github.issue(state.issueTitle);
   if (step === 'stage') return { ok: true, lines: [await stage(state, issue, artifacts, release.draft)] };
-  if (step === 'sign') return { ok: true, lines: [await signOrPromote(state, issue, artifacts, false, release.draft)] };
+  if (step === 'sign') return { ok: true, lines: [await signOrPromote(state, issue, artifacts, false, release)] };
   if (step === 'publish') return { ok: true, lines: [await publish(state, release, artifacts, issue)] };
   requireRelease(!release.draft, 'Publish the verified GitHub recovery prerelease before promotion.');
-  return { ok: true, lines: [await signOrPromote(state, issue, artifacts, true)] };
+  return { ok: true, lines: [await signOrPromote(state, issue, artifacts, true, release)] };
 }
