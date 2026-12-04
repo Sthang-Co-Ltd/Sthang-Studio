@@ -1,5 +1,8 @@
 # Signed Studio updates (Windows and Apple Silicon macOS)
 
+For the maintainer release sequence, see
+[Release Sthang Studio](https://github.com/Sthang-Co-Ltd/Sthang-Studio/blob/main/docs/RELEASING.md).
+
 This document describes the updater implemented in Studio. The `0.8.0` GitHub Release is the first updater-capable bootstrap, but it is **not evidence that OTA updates are publicly available** by itself. Version `0.85.2` became the first deliberately promoted public signed Windows OTA offer. Its signed immutable objects remain historical and must not be mutated.
 
 Version `0.85.6` introduced a separate installed Apple Silicon macOS bootstrap

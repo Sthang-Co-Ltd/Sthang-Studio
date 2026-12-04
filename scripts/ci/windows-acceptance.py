@@ -1,4 +1,4 @@
-"""Native Windows 0.85.6 -> 0.91.0 acceptance on a fresh GitHub Windows runner.
+"""Native Windows 0.85.6 to candidate acceptance on a fresh GitHub Windows runner.
 
 This prepublication gate never signs, publishes or promotes a production update.
 Application files, state and package downloads stay inside RUNNER_TEMP. KFA uses
@@ -24,7 +24,6 @@ import zipfile
 
 REPO = "Sthang-Co-Ltd/Sthang-Studio"
 BASELINE = "0.85.6"
-CANDIDATE = "0.91.0"
 BASELINE_SHA = "7df41f4fbc60d5d877ccef37a73e6dc871f012e83b3ba765df1af3744cb72a3c"
 HEX40 = re.compile(r"[a-f0-9]{40}\Z")
 HEX64 = re.compile(r"[a-f0-9]{64}\Z")
@@ -112,8 +111,8 @@ def release(releases: list[dict], tag: str) -> dict:
     return value
 
 
-def source_identity(info: dict, commit: str) -> None:
-    """Bind the exact draft source to freshly fetched accepted main, not the CI harness."""
+def source_identity(info: dict, commit: str, version: str) -> None:
+    """Bind the draft and tag to the exact accepted candidate source."""
     ref = info.get("target_commitish", "")
     if HEX40.fullmatch(ref):
         require(ref == commit, "The draft release targets a different source commit.")
@@ -123,11 +122,15 @@ def source_identity(info: dict, commit: str) -> None:
         line = git("ls-remote", "--heads", "origin", f"refs/heads/{ref}")
         require(line == f"{commit}\trefs/heads/{ref}",
                 "The draft release branch has drifted from the selected commit.")
-    tagged = git("ls-remote", "--tags", "--refs", "origin", f"refs/tags/v{CANDIDATE}")
+    tagged = git("ls-remote", "--tags", "--refs", "origin", f"refs/tags/v{version}")
     if tagged:
-        peeled = git("ls-remote", "--tags", "origin", f"refs/tags/v{CANDIDATE}^{{}}")
+        peeled = git("ls-remote", "--tags", "origin", f"refs/tags/v{version}^{{}}")
         tag_commit = peeled.split("\t")[0] if peeled else tagged.split("\t")[0]
         require(tag_commit == commit, "The candidate tag points to a different commit.")
+
+
+def accepted_version(commit: str) -> str:
+    """Check fresh main ancestry and read the candidate commit, even with a newer harness."""
     main_line = git("ls-remote", "--heads", "origin", "refs/heads/main")
     match = re.fullmatch(r"([a-f0-9]{40})\trefs/heads/main", main_line)
     require(match is not None, "Accepted origin/main must resolve to exactly one full commit.")
@@ -142,6 +145,11 @@ def source_identity(info: dict, commit: str) -> None:
     )
     require(ancestor.returncode == 0,
             "The exact candidate source commit is not an ancestor of freshly fetched origin/main.")
+
+    version = json.loads(git("show", f"{commit}:package.json")).get("version")
+    require(isinstance(version, str) and re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version),
+            "Candidate commit has an invalid package version.")
+    return version
 
 
 def asset_record(info: dict, name: str, expected: str | None = None) -> None:
@@ -260,17 +268,17 @@ def unpack(entries: dict[str, bytes], root: Path) -> None:
             writer.write(content)
 
 
-def candidate_manifest(file: Path, ota: Path, entries: dict[str, bytes]) -> dict:
+def candidate_manifest(file: Path, ota: Path, entries: dict[str, bytes], version: str) -> dict:
     manifest = json.loads(file.read_text("utf-8"))
     require(isinstance(manifest, dict) and "signature" not in manifest,
             "Only the genuine unsigned candidate manifest is allowed.")
     require(manifest.get("schemaVersion") == 1 and manifest.get("product") == "sthang-studio"
             and manifest.get("platform") == "windows-x64"
             and manifest.get("channel") == "preview"
-            and manifest.get("version") == CANDIDATE,
-            "Unsigned manifest does not describe Windows 0.91.0.")
+            and manifest.get("version") == version,
+            "Unsigned manifest does not describe the Windows candidate.")
     package = manifest.get("package", {})
-    require(package.get("url") == f"https://updates.sthang.app/studio/windows/v{CANDIDATE}/Sthang-Studio-OTA-v{CANDIDATE}.zip"
+    require(package.get("url") == f"https://updates.sthang.app/studio/windows/v{version}/Sthang-Studio-OTA-v{version}.zip"
             and package.get("sha256") == sha256(ota)
             and package.get("sizeBytes") == ota.stat().st_size
             and package.get("unpackedSizeBytes") == sum(len(item) for item in entries.values()),
@@ -516,15 +524,16 @@ def acceptance() -> None:
     work.mkdir()
     print("Selecting exact draft/source and immutable release checksums...", flush=True)
     releases = gh_json("api", "--method", "GET", f"repos/{REPO}/releases?per_page=100")
-    chosen = release(releases, f"v{CANDIDATE}")
-    source_identity(chosen, commit)
+    candidate_version = accepted_version(commit)
+    chosen = release(releases, f"v{candidate_version}")
+    source_identity(chosen, commit, candidate_version)
     print(f"PASS: reviewed native harness {harness_sha}, accepted release candidate {commit}; "
           "draft target and fresh origin/main ancestry verified.", flush=True)
     old = release(releases, f"v{BASELINE}")
     plans = [
         (old, BASELINE, f"Sthang-Studio-Windows-v{BASELINE}.zip", BASELINE_SHA, work / "baseline"),
-        (chosen, CANDIDATE, f"Sthang-Studio-Windows-v{CANDIDATE}.zip", recovery_sha, work / "candidate"),
-        (chosen, CANDIDATE, f"Sthang-Studio-OTA-v{CANDIDATE}.zip", ota_sha, work / "candidate"),
+        (chosen, candidate_version, f"Sthang-Studio-Windows-v{candidate_version}.zip", recovery_sha, work / "candidate"),
+        (chosen, candidate_version, f"Sthang-Studio-OTA-v{candidate_version}.zip", ota_sha, work / "candidate"),
     ]
     downloaded: dict[str, Path] = {}
     for metadata, version, name, digest, folder in plans:
@@ -535,21 +544,21 @@ def acceptance() -> None:
         require(sha256(file) == digest, "Downloaded asset digest did not match its exact approved input.")
         verify_sidecar(sidecar, name, digest)
         downloaded[name] = file
-    manifest_name = f"Sthang-Studio-OTA-v{CANDIDATE}.release.unsigned.json"
+    manifest_name = f"Sthang-Studio-OTA-v{candidate_version}.release.unsigned.json"
     asset_record(chosen, manifest_name)
-    unsigned_path = download_asset(f"v{CANDIDATE}", manifest_name, work / "candidate")
+    unsigned_path = download_asset(f"v{candidate_version}", manifest_name, work / "candidate")
     baseline_name = f"Sthang-Studio-Windows-v{BASELINE}.zip"
-    recovery_name = f"Sthang-Studio-Windows-v{CANDIDATE}.zip"
-    ota_name = f"Sthang-Studio-OTA-v{CANDIDATE}.zip"
+    recovery_name = f"Sthang-Studio-Windows-v{candidate_version}.zip"
+    ota_name = f"Sthang-Studio-OTA-v{candidate_version}.zip"
     baseline_files = zip_files(downloaded[baseline_name], windows_recovery=True)
     candidate_files = zip_files(downloaded[recovery_name], windows_recovery=True)
     ota_files = zip_files(downloaded[ota_name])
     original = assert_payload(baseline_files, BASELINE)
-    recovery = assert_payload(candidate_files, CANDIDATE)
+    recovery = assert_payload(candidate_files, candidate_version)
     require(ota_files and all(name in recovery and recovery[name] == data for name, data in ota_files.items()),
             "Recovery ZIP source bytes disagree with the selected OTA candidate.")
-    unsigned = candidate_manifest(unsigned_path, downloaded[ota_name], ota_files)
-    require(json.loads(ota_files["package.json"]).get("version") == CANDIDATE,
+    unsigned = candidate_manifest(unsigned_path, downloaded[ota_name], ota_files, candidate_version)
+    require(json.loads(ota_files["package.json"]).get("version") == candidate_version,
             "OTA package source version is wrong.")
     for relative in ("scripts/update-runtime.mjs", "scripts/update-protocol.mjs",
                      "config/update-trust-root.json"):
@@ -621,10 +630,11 @@ def acceptance() -> None:
         require(not os.path.lexists(desktop / name),
                 "Owned runner Desktop shortcuts were not cleaned after native shutdown.")
     print("PASS: runner Desktop shortcuts cleaned only after the native children stopped.", flush=True)
-    print("WINDOWS 0.85.6 -> 0.91.0 NATIVE FIXTURE ACCEPTANCE PASS; production signature/pointer not exercised.", flush=True)
+    print("WINDOWS 0.85.6 TO CANDIDATE NATIVE FIXTURE ACCEPTANCE PASS; production signature/pointer not exercised.", flush=True)
 
 
 def self_test(actual_recovery: Path | None = None) -> None:
+    version = json.loads((PROJECT / "package.json").read_text("utf-8")).get("version")
     assert HEX40.fullmatch("a" * 40) and HEX64.fullmatch(BASELINE_SHA)
     assert safe_name("apps/server/src/index.ts") == "apps/server/src/index.ts"
     sample_environment = {
@@ -638,14 +648,14 @@ def self_test(actual_recovery: Path | None = None) -> None:
     simulated_work = Path("runner-temp") / "sthang-windows-acceptance"
     simulated_install = simulated_work / "state" / "local" / "Sthang Studio" / "app"
     simulated_ota_work = simulated_work / "native-ota"
-    simulated_candidate = simulated_work / "candidate" / f"Sthang-Studio-OTA-v{CANDIDATE}.zip"
+    simulated_candidate = simulated_work / "candidate" / f"Sthang-Studio-OTA-v{version}.zip"
     assert (not simulated_install.is_relative_to(simulated_ota_work)
             and not simulated_ota_work.is_relative_to(simulated_install)
             and not simulated_candidate.is_relative_to(simulated_ota_work)
             and simulated_install.is_relative_to(simulated_work)
             and simulated_ota_work.is_relative_to(simulated_work))
     source_files = {"apps/server/src/index.ts": b"source",
-                    "package.json": b'{"version":"0.91.0"}'}
+                    "package.json": json.dumps({"version": version}).encode()}
     verify_git_source_projection(dict(source_files), source_files)
     # Repacked archives may have different compression and therefore different
     # whole-ZIP hashes while still containing identical reviewed source bytes.
@@ -671,14 +681,14 @@ def self_test(actual_recovery: Path | None = None) -> None:
             raise AssertionError("Git source projection accepted tampered, missing or extra file.")
     sample = [
         {"tag_name": "v0.85.6", "draft": False, "assets": []},
-        {"tag_name": "v0.91.0", "draft": True, "assets": []},
+        {"tag_name": f"v{version}", "draft": True, "assets": []},
     ]
-    assert release(sample, "v0.91.0") is sample[1]
+    assert release(sample, f"v{version}") is sample[1]
     assert release(sample, "v0.85.6") is sample[0]
     for records, tag in (
         (sample, "v0.89"),
-        (sample + [sample[1].copy()], "v0.91.0"),
-        ([{"tag_name": "v0.91.0", "draft": True}], "v0.91.0"),
+        (sample + [sample[1].copy()], f"v{version}"),
+        ([{"tag_name": f"v{version}", "draft": True}], f"v{version}"),
     ):
         try:
             release(records, tag)
@@ -701,13 +711,13 @@ def self_test(actual_recovery: Path | None = None) -> None:
         return stream
 
     genuine_windows_style = fixture(
-        r"Sthang Studio 0.91.0\Install Sthang Studio.bat",
-        r"Sthang Studio 0.91.0\Sthang Studio Files\scripts\update-runtime.mjs",
+        rf"Sthang Studio {version}\Install Sthang Studio.bat",
+        rf"Sthang Studio {version}\Sthang Studio Files\scripts\update-runtime.mjs",
     )
     files = zip_files(genuine_windows_style, windows_recovery=True)
     assert sorted(files) == [
-        "Sthang Studio 0.91.0/Install Sthang Studio.bat",
-        "Sthang Studio 0.91.0/Sthang Studio Files/scripts/update-runtime.mjs",
+        f"Sthang Studio {version}/Install Sthang Studio.bat",
+        f"Sthang Studio {version}/Sthang Studio Files/scripts/update-runtime.mjs",
     ]
     assert zip_files(fixture("source/scripts/update-runtime.mjs")) == {
         "source/scripts/update-runtime.mjs": b"fixture contents",
@@ -755,11 +765,11 @@ def self_test(actual_recovery: Path | None = None) -> None:
         raise AssertionError("Windows recovery ZIP symlink was accepted")
 
     if actual_recovery is not None:
-        require(actual_recovery.name == f"Sthang-Studio-Windows-v{CANDIDATE}.zip",
+        require(actual_recovery.name == f"Sthang-Studio-Windows-v{version}.zip",
                 "The real recovery self-test requires the reviewed candidate filename.")
         actual_files = zip_files(actual_recovery, windows_recovery=True)
-        assert_payload(actual_files, CANDIDATE)
-        print(f"PASS: real Windows v{CANDIDATE} recovery ZIP ({len(actual_files)} normalized file entries).")
+        assert_payload(actual_files, version)
+        print(f"PASS: real Windows v{version} recovery ZIP ({len(actual_files)} normalized file entries).")
     print("Windows acceptance helper static guards PASS (no native installation).")
 
 

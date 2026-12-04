@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { DoctorCheck, DoctorCheckStatus, SystemDoctorReport } from '@kcs/shared';
 import { config, rootDir } from '../config.js';
+import { APP_VERSION } from '../version.js';
 import { runCommand } from './media.js';
 import { resolveGeminiSettings } from './llm-settings.js';
 import { supportsComplexAssFilterHelp } from './caption-preview.js';
@@ -142,7 +143,7 @@ export async function runSystemDoctor(): Promise<SystemDoctorReport> {
 
   return {
     generatedAt: new Date().toISOString(),
-    engineVersion: '0.91.0',
+    engineVersion: APP_VERSION,
     overall,
     checks,
     environment: {
