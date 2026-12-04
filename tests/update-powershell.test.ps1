@@ -432,7 +432,8 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
 
   & {
     . (Join-Path $Root 'scripts\ota-staging-common.ps1')
-    $NodeExecutable = (Get-Command node.exe -CommandType Application).Source
+    # Hosted runners can expose more than one node.exe on PATH; use the first, as PATH resolution does.
+    $NodeExecutable = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
     function node {
       if ($args[0] -notin @('-p', '-e')) { throw 'Unexpected Node command in staging guard test.' }
       & $NodeExecutable @args
