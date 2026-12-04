@@ -113,16 +113,87 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Package Windows release candidate
-        if: runner.os == 'Windows'
-        run: npm run package:windows -- -SkipValidation
-
-      - name: Package unsigned OTA candidate
-        if: runner.os == 'Windows'
-        run: npm run package:ota -- -SkipValidation
-
       - name: Check local timing worker syntax
         run: python -m py_compile local-timing/worker.py
 
       - name: Local timing cache and provisioning regressions
         run: npm run test:timing-dependencies
+
+  release-packaging:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Package Windows recovery ZIP
+        run: npm run package:windows -- -SkipValidation
+
+      - name: Package unsigned Windows OTA ZIP
+        run: npm run package:ota -- -SkipValidation
+
+      - name: Generate macOS build evidence from archived source
+        run: |
+          # Match the packager's clean Git archive build, including line endings.
+          . ./scripts/windows-archive.ps1
+          $archive = Join-Path $env:RUNNER_TEMP 'sthang-build-source.zip'
+          $source = Join-Path $env:RUNNER_TEMP 'sthang-build-source'
+          git -c core.autocrlf=false -c core.eol=lf archive --format=zip "--output=$archive" HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-StudioArchive -LiteralPath $archive -DestinationPath $source
+
+          Push-Location -LiteralPath $source
+          try {
+            npm ci --include=dev --ignore-scripts=false --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            npm run build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+          # The macOS packager reads evidence from a clean, committed tree.
+          # Commit only refreshed evidence on the runner's detached HEAD.
+          git switch --detach
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $evidence = '.sthang/macos-release-build.json'
+          npm run update:macos-build-evidence -- "$source" "$evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c user.name='GitHub Actions' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' -c commit.gpgsign=false commit --allow-empty -m 'Refresh macOS build evidence for CI' -- $evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package macOS recovery and unsigned OTA ZIPs
+        run: npm run package:macos -- -SkipValidation
+
+      - name: Report ZIP sizes and hashes and enforce OTA ceiling
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $names = @(
+            "Sthang-Studio-Windows-v$version.zip"
+            "Sthang-Studio-OTA-v$version.zip"
+            "Sthang-Studio-macOS-Apple-Silicon-v$version.zip"
+            "Sthang-Studio-OTA-macOS-Apple-Silicon-v$version.zip"
+          )
+          $maxOtaBytes = 8 * 1024 * 1024
+          $oversized = foreach ($name in $names) {
+            $zip = Get-Item -LiteralPath (Join-Path release-artifacts $name)
+            $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "$name $($zip.Length) bytes SHA-256 $hash"
+            if ($name.StartsWith('Sthang-Studio-OTA-', [StringComparison]::Ordinal) -and $zip.Length -gt $maxOtaBytes) {
+              $name
+            }
+          }
+          if ($oversized) { throw "OTA ZIPs exceed $maxOtaBytes bytes: $($oversized -join ', ')" }
