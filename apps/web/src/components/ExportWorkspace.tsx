@@ -616,7 +616,8 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
     const footer = event.currentTarget.querySelector('.export-finalize');
     if (!footer || footer.contains(target)) return;
     requestAnimationFrame(() => {
-      if (document.activeElement !== target || !footer.isConnected) return;
+      // Scrolling a pressed control out from under the pointer can cancel its click.
+      if (document.activeElement !== target || !footer.isConnected || target.matches(':active')) return;
       const controlRect = target.getBoundingClientRect();
       const footerRect = footer.getBoundingClientRect();
       if (controlRect.top < footerRect.bottom && controlRect.bottom + 4 > footerRect.top) {
