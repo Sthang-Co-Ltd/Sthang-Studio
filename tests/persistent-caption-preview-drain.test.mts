@@ -1,4 +1,4 @@
-import test, { after, afterEach, type TestContext } from 'node:test';
+import test, { after, afterEach, beforeEach, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -21,29 +21,59 @@ const caps = { source: { displayWidth: 320, displayHeight: 180, rotation: 0 }, s
 const input = parseCaptionPreviewInput({ captions: [{ text: 'OK', startMs: 0, endMs: 900 }],
   timesMs: [250], resolution: 'source', appearance, focusIndices: [0] });
 const render = (projectId: string, signal?: AbortSignal, request = input) => renderCaptionPreview(request, caps, signal, { projectId, mediaIdentity: 'v1' });
+const canvas = (size: number) => ({ ...caps, source: { displayWidth: size, displayHeight: size, rotation: 0 } });
+const reference = (await renderCaptionPreview(input, caps)).frames[0];
+const replies = new Map([['320:180', reference.png]]);
+for (const size of [320, 1600]) {
+  const { frames } = await renderCaptionPreview({ ...input, captions: [], focusIndices: [], timesMs: [0] }, canvas(size));
+  replies.set(`${size}:${size}`, frames[0].png);
+}
+
+// The transport cooldown survives worker disposal. Advance the wall-clock
+// epoch between cases so a failure cannot route later cases around their worker.
+let epoch = 0;
+beforeEach((t) => {
+  const now = Date.now;
+  const offset = epoch++ * 61_000;
+  t.mock.method(Date, 'now', () => now() + offset);
+});
 afterEach(() => dispose());
 after(() => fs.rm(root, { recursive: true, force: true }));
 
-// Hold only the seed delivery. The real FFmpeg child, output streams, parser,
-// timers and process close still take the production path.
+// Drive the worker's pipe protocol with native PNGs. The pool, parser, timers,
+// ASS writes and subprocess close are real. The companion persistent preview
+// suites exercise the real FFmpeg pipe and the FFmpeg abort-to-reuse path.
+const seedResponder = `
+  const { createInterface } = require('node:readline');
+  createInterface({ input: process.stdin }).on('line', (line) => {
+    const { png, focus } = JSON.parse(line);
+    process.stdout.write(Buffer.from(png, 'base64'));
+    process.stderr.write('[showinfo@caption_end @ 01] n: 0\\n' +
+      (focus ? '[showinfo@focus_end @ 02] n: 0\\n' : ''));
+  });
+`;
 function holdSeeds(t: TestContext) {
   const events = new EventEmitter();
-  const seeds = on(events, 'seed');
+  const seeds = on(events, 'seed', { signal: t.signal });
   const spawn = childProcess.spawn;
   let live = 0;
   let peak = 0;
   const hook = t.mock.method(childProcess, 'spawn', (exe: string, args: string[], options: childProcess.SpawnOptions) => {
-    const child = spawn(exe, args, options);
-    if (args.includes('-reinit_filter')) {
-      live++;
-      peak = Math.max(live, peak);
-      child.once('close', () => live--);
-      const write = child.stdin!.write.bind(child.stdin);
-      child.stdin!.write = (packet: Buffer) => {
-        events.emit('seed', { child, send: () => write(packet) });
-        return true;
-      };
-    }
+    if (!args.includes('-reinit_filter')) return spawn(exe, args, options);
+    const filter = args[args.indexOf('-filter_complex') + 1];
+    const size = /scale=(\d+:\d+),/.exec(filter)?.[1];
+    const png = size && replies.get(size);
+    assert.ok(png, `Unexpected worker canvas: ${size}`);
+    const packet = JSON.stringify({ png, focus: filter.includes('showinfo@focus_end') }) + '\n';
+    const child = spawn(process.execPath, ['-e', seedResponder], options);
+    live++;
+    peak = Math.max(live, peak);
+    child.once('close', () => live--);
+    const write = child.stdin!.write.bind(child.stdin);
+    child.stdin!.write = () => {
+      events.emit('seed', { child, send: () => write(packet) });
+      return true;
+    };
     return child;
   });
   syncBuiltinESMExports();
@@ -135,8 +165,7 @@ test('a partial PNG expires at the drain ceiling and a fresh request immediately
 });
 
 test('a complete PNG with a missing focus end marker expires without transport fallback', { timeout: 15_000 }, async (t) => {
-  const reference = await renderCaptionPreview(input, caps);
-  const png = Buffer.from(reference.frames[0].png, 'base64');
+  const png = Buffer.from(reference.png, 'base64');
   const seeds = holdSeeds(t);
   const before = counters();
   const controller = new AbortController();
@@ -164,8 +193,7 @@ test('each seed gets a new watchdog with its own pixel-dependent timeout', { tim
   });
   t.mock.method(globalThis, 'clearTimeout', (handle) => { cleared.add(handle); clear(handle); });
   for (const [size, expected] of [[320, 5000], [1600, 10_000]]) {
-    const dimensions = { ...caps, source: { displayWidth: size, displayHeight: size, rotation: 0 } };
-    const rendering = renderCaptionPreview({ ...input, captions: [], focusIndices: [], timesMs: [0, 1] }, dimensions,
+    const rendering = renderCaptionPreview({ ...input, captions: [], focusIndices: [], timesMs: [0, 1] }, canvas(size),
       undefined, { projectId: 'watchdog', mediaIdentity: String(size) });
     const first = await seeds.next();
     const initial = timers.at(-1)!;
@@ -199,11 +227,15 @@ test('both ASS writes settle before the worker and its admission slot become reu
   const client = new AbortController();
   const changed = { ...input, captions: [{ ...input.captions[0], text: 'Changed' }] };
   const failed = assert.rejects(render('writes', client.signal, changed), /first write failed/);
-  await writing.promise;
-  client.abort();
-  await assert.rejects(render('writes'), /preview is busy/);
-  gate.resolve(); await failed;
-  hook.mock.restore();
+  try {
+    await writing.promise;
+    client.abort();
+    await assert.rejects(render('writes'), /preview is busy/);
+  } finally {
+    gate.resolve();
+    hook.mock.restore();
+  }
+  await failed;
   const next = render('writes', undefined, changed);
   (await seeds.next()).send(); held.send();
   await Promise.all([next, other]);

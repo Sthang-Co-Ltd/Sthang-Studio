@@ -537,9 +537,24 @@ test('negotiated streaming presents the opening word before the tail and covers 
   // bytes on the browser's ReadableStream clock, keeping the owned network
   // guard, real fetch negotiation, image decoder and video clock in the test.
   type Wire = { frames: number; done: boolean; cancelled: boolean; busyReplies: number };
+  type PaintClock = { tick: HTMLDivElement | null; before: number };
+  type StreamingFixture = { previewWires: Wire[]; previewPaintClock: PaintClock; primeNextWord?(): void };
   await page.addInitScript(() => {
     const wires: Wire[] = [];
-    (window as unknown as { previewWires: Wire[] }).previewWires = wires;
+    const paintClock: PaintClock = { tick: null, before: Number.NaN };
+    const fixture = { previewWires: wires, previewPaintClock: paintClock } as StreamingFixture;
+    (window as unknown as { previewStreamingFixture: StreamingFixture }).previewStreamingFixture = fixture;
+    // Register before the app so this clock read precedes the player's rAF.
+    // Changing the probe's size schedules a post-rAF, pre-paint observation.
+    const beforePaint = () => {
+      if (paintClock.tick) {
+        paintClock.before = Math.round(document.querySelector('video')!.currentTime * 1e6) / 1e3;
+        const { style } = paintClock.tick;
+        style.width = style.width === '1px' ? '2px' : '1px';
+      }
+      requestAnimationFrame(beforePaint);
+    };
+    requestAnimationFrame(beforePaint);
     const fetch = window.fetch;
     window.fetch = async function (input, init) {
       const response = await fetch.call(this, input, init);
@@ -554,21 +569,34 @@ test('negotiated streaming presents the opening word before the tail and covers 
       wires.push(wire);
       const encoder = new TextEncoder();
       let timer = 0;
+      const video = document.querySelector('video');
+      let startTail: () => void;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           const send = (line: string) => controller.enqueue(encoder.encode(line + '\n'));
           send(lines[0]);
-          const next = () => {
+          const sendFrame = () => {
             send(lines[++wire.frames]);
             if (wire.frames === lines.length - 2) {
               send(lines.at(-1)!);
               wire.done = true;
               controller.close();
-            } else timer = window.setTimeout(next, 45);
+            }
+            return !wire.done;
           };
-          timer = window.setTimeout(next, 250);
+          startTail = () => { timer = window.setTimeout(() => { if (sendFrame()) startTail(); }, 45); };
+          if (!sendFrame()) return;
+          if (wires.length === 1) {
+            fixture.primeNextWord = () => {
+              if (sendFrame()) video!.addEventListener('play', startTail, { once: true });
+            };
+          } else startTail();
         },
-        cancel() { wire.cancelled = true; clearTimeout(timer); },
+        cancel() {
+          wire.cancelled = true;
+          clearTimeout(timer);
+          video?.removeEventListener('play', startTail);
+        },
       });
       return new Response(body, { headers: response.headers });
     };
@@ -600,10 +628,23 @@ test('negotiated streaming presents the opening word before the tail and covers 
   await page.waitForFunction(() => document.querySelector('.native-caption-surface')?.getAttribute('data-preview-mode') === 'exact'
     && (document.querySelector('video')?.readyState ?? 0) >= 2);
 
+  const opening = await page.evaluate(() => {
+    const fixture = (window as unknown as { previewStreamingFixture: StreamingFixture }).previewStreamingFixture;
+    const opening = { ...fixture.previewWires[0] };
+    // Record the opening paint while the tail is withheld. Let the next word
+    // decode while paused so the first 110 ms interval does not budget startup.
+    fixture.primeNextWord!();
+    return opening;
+  });
+  await page.waitForFunction((src) => (window as unknown as { __continuousPreview: Probe }).__continuousPreview.decoded
+    .some((entry) => entry.src === src), `data:image/png;base64,${references.get(RED + ':' + paints[1].atMs)!.png}`);
+
   const pass = await page.evaluate(async (expected) => {
-    const wires = (window as unknown as { previewWires: Wire[] }).previewWires;
+    const { previewWires: wires, previewPaintClock: paintClock } = (window as unknown as {
+      previewStreamingFixture: StreamingFixture;
+    }).previewStreamingFixture;
     const probe = (window as unknown as { __continuousPreview: Probe }).__continuousPreview;
-    const opening = { ...wires[0] };
+    const tailStillPending = !wires[0].done;
     const video = document.querySelector('video')!;
     const observed = new Set<number>();
     const mismatches: number[] = [];
@@ -611,39 +652,47 @@ test('negotiated streaming presents the opening word before the tail and covers 
     const banner = () => { if (document.querySelector('.native-preview-status')?.textContent?.includes('Preparing caption preview')) preparing++; };
     const notices = new MutationObserver(banner);
     notices.observe(document.body, { childList: true, subtree: true, characterData: true });
+    const tick = document.createElement('div');
+    tick.style.cssText = 'position: fixed; visibility: hidden; width: 1px; height: 1px';
+    document.body.appendChild(tick);
+    const { promise: finished, resolve } = Promise.withResolvers<void>();
+    const paint = new ResizeObserver(() => {
+      const ms = Math.round(video.currentTime * 1e6) / 1e3;
+      const word = expected.find((p) => p.atMs <= paintClock.before && ms < p.endMs);
+      // A boundary can move between the player's clock read and this probe's
+      // read. Verify all paint opportunities wholly within a word, and require
+      // every word to be verified, including the ones following a short gap.
+      if (word) {
+        observed.add(word.atMs);
+        const surface = document.querySelector('.native-caption-surface');
+        if (surface?.getAttribute('data-preview-mode') !== 'exact' || surface.getAttribute('data-paint-key') !== word.key
+          || surface.querySelector('img')?.getAttribute('src') !== word.src) mismatches.push(ms);
+      }
+      if (ms >= expected.at(-1)!.endMs) resolve();
+    });
+    paint.observe(tick);
+    paintClock.tick = tick;
     probe.collecting = true;
     try {
       video.muted = true;
       await video.play();
-      // Registered after the player's play handler. Inspect the DOM on the
-      // first paint opportunity inside each word (and every subsequent one).
-      await new Promise<void>((resolve) => {
-        const sample = () => {
-          const ms = Math.round(video.currentTime * 1e6) / 1e3;
-          const word = expected.find((p) => p.atMs <= ms && ms < p.endMs);
-          if (word) {
-            observed.add(word.atMs);
-            const surface = document.querySelector('.native-caption-surface');
-            if (surface?.getAttribute('data-preview-mode') !== 'exact' || surface.getAttribute('data-paint-key') !== word.key
-              || surface.querySelector('img')?.getAttribute('src') !== word.src) mismatches.push(ms);
-          }
-          if (ms >= expected.at(-1)!.endMs) resolve();
-          else requestAnimationFrame(sample);
-        };
-        requestAnimationFrame(sample);
-      });
+      await finished;
     } finally {
+      paintClock.tick = null;
+      paint.disconnect();
+      tick.remove();
       notices.disconnect();
       probe.collecting = false;
       video.pause();
     }
-    return { opening, wires, observed: [...observed], mismatches, preparing,
+    return { tailStillPending, wires, observed: [...observed], mismatches, preparing,
       failures: probe.dispatches.filter((d) => d.abortWall !== undefined || d.status !== 200).map((d) => d.times) };
   }, paints.map((p) => ({ atMs: p.atMs, endMs: p.endMs, key: p.paintKey!, src: 'data:image/png;base64,' + references.get(RED + ':' + p.atMs)!.png })));
   expect(batches[0]).toEqual(paints.slice(0, 16).map((p) => p.atMs));
-  expect(pass.opening.frames).toBeGreaterThan(0);
-  expect(pass.opening.frames).toBeLessThan(16);
-  expect(pass.opening.done).toBe(false);
+  expect(opening.frames).toBeGreaterThan(0);
+  expect(opening.frames).toBeLessThan(16);
+  expect(opening.done).toBe(false);
+  expect(pass.tailStillPending).toBe(true);
   expect(pass.observed).toEqual(paints.map((p) => p.atMs));
   expect(pass.mismatches).toEqual([]);
   expect(pass.preparing).toBe(0);
@@ -710,8 +759,11 @@ test('a late static current survives consecutive short captions and catches up w
     }))];
   const { project, paints } = configure(fixture, captions, 'off');
   const references = await nativeReferences(project, paints);
-  await installProbe(page, 0);
-  await serveNativeReferences(page, references, 230, undefined, 'off');
+  // Hold the first real decode until several short captions have elapsed.
+  // Subsequent replies are ready immediately, so runner/IPC jitter on a second
+  // artificial delay cannot consume the catch-up request's entire target cue.
+  await installProbe(page, 0, { src: `data:image/png;base64,${references.get(RED + ':1000')!.png}`, releaseAtMs: 1350 });
+  await serveNativeReferences(page, references, 0, undefined, 'off');
   // Leave the opening exact and the next cue cold without interrupting Play.
   let playing = false;
   await page.route('**/api/video-export/landscape/preview', (route) => {
