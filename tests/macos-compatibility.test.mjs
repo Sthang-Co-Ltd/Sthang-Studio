@@ -522,16 +522,27 @@ test('macOS release packager builds derived output from an isolated captured com
 test('macOS derived-runtime verifier binds output to commit, tree, and exact package lock', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio macos derived runtime '));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const relative of ['apps/server/dist', 'apps/web/dist', 'packages/shared/dist', '.sthang']) {
+  const fontLicense = 'apps/web/dist/fonts/khmer-os-battambang/COPYING.txt';
+  const webFont = 'apps/web/dist/assets/interface.woff2';
+  const khmerFont = 'apps/web/dist/fonts/khmer-os-battambang/KhmerOS_battambang.ttf';
+  for (const relative of [
+    'apps/server/dist', path.dirname(webFont), path.dirname(khmerFont), 'packages/shared/dist', '.sthang',
+  ]) {
     fs.mkdirSync(path.join(dir, relative), { recursive: true });
   }
   fs.writeFileSync(path.join(dir, 'apps/server/dist/index.js'), 'console.log("server")\n');
   fs.writeFileSync(path.join(dir, 'apps/web/dist/index.html'), '<div id="root"></div>\n');
+  fs.writeFileSync(path.join(dir, webFont), Buffer.from('wOF2'));
+  fs.writeFileSync(path.join(dir, khmerFont), Buffer.from([0, 1, 0, 0]));
+  fs.writeFileSync(path.join(dir, fontLicense), 'Font license notice\n');
   fs.writeFileSync(path.join(dir, 'packages/shared/dist/index.js'), 'export {}\n');
   fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"lockfileVersion":3}\n');
   const lockSha = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, 'package-lock.json'))).digest('hex');
   const evidenceFiles = [
     'apps/server/dist/index.js',
+    webFont,
+    fontLicense,
+    khmerFont,
     'apps/web/dist/index.html',
     'packages/shared/dist/index.js',
   ].map((relative) => {
@@ -547,27 +558,34 @@ test('macOS derived-runtime verifier binds output to commit, tree, and exact pac
   const tree = '2'.repeat(40);
   const manifest = path.join(dir, '.sthang/macos-derived-runtime.json');
   const verifier = path.join(root, 'scripts/verify-macos-derived-runtime.mjs');
-  const result = spawnSync(process.execPath, [verifier, dir, manifest, commit, lockSha, tree], {
+  const verify = () => spawnSync(process.execPath, [verifier, dir, manifest, commit, lockSha, tree], {
     encoding: 'utf8', timeout: 30_000, windowsHide: true,
   });
-  success(result);
+  success(verify());
   const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
   assert.equal(parsed.schemaVersion, 2);
   assert.equal(parsed.sourceCommit, commit);
   assert.equal(parsed.sourceTree, tree);
   assert.equal(parsed.packageLockSha256, lockSha);
   assert.equal(parsed.buildEvidenceSha256, crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, '.sthang/macos-release-build.json'))).digest('hex'));
-  assert.equal(parsed.files.length, 3);
-  assert.deepEqual(parsed.files.map((entry) => entry.path), [
-    'apps/server/dist/index.js',
-    'apps/web/dist/index.html',
-    'packages/shared/dist/index.js',
-  ]);
+  assert.deepEqual(parsed.files, evidenceFiles);
+
+  const unexpected = path.join(dir, 'apps/web/dist/assets/unexpected.exe');
+  fs.writeFileSync(unexpected, 'unexpected extension fixture');
+  const rejectedExtension = verify();
+  assert.equal(rejectedExtension.status, 1, rejectedExtension.stdout + rejectedExtension.stderr);
+  assert.match(rejectedExtension.stderr, /Unexpected derived runtime file type: apps\/web\/dist\/assets\/unexpected\.exe/);
+  fs.unlinkSync(unexpected);
+
+  // Construct the test marker at runtime so the repository scanner sees no key marker.
+  fs.appendFileSync(path.join(dir, fontLicense), ['-----BEGIN', 'PRIVATE KEY-----'].join(' ') + '\n');
+  const rejectedSecret = verify();
+  assert.equal(rejectedSecret.status, 1, rejectedSecret.stdout + rejectedSecret.stderr);
+  assert.ok(rejectedSecret.stderr.includes(`private key pattern found in derived runtime: ${fontLicense}`));
+  fs.writeFileSync(path.join(dir, fontLicense), 'Font license notice\n');
 
   fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"lockfileVersion":3,"changed":true}\n');
-  const mismatch = spawnSync(process.execPath, [verifier, dir, manifest, commit, lockSha, tree], {
-    encoding: 'utf8', timeout: 30_000, windowsHide: true,
-  });
+  const mismatch = verify();
   assert.equal(mismatch.status, 1, mismatch.stdout + mismatch.stderr);
   assert.match(mismatch.stderr, /does not match the clean release-build lock/);
 });

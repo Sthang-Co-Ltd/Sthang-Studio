@@ -34,3 +34,7 @@ local-timing/locks/*.json text eol=lf
 # Preserve the pinned, licensed browser-test font bytes.
 tests/browser/fonts/PlusJakartaSans\[wght\].ttf -text
 tests/browser/fonts/OFL.txt text eol=lf
+
+# Preserve bundled public font and license bytes across checkouts.
+apps/web/public/fonts/**/*.ttf -text
+apps/web/public/fonts/**/*.txt text eol=lf
