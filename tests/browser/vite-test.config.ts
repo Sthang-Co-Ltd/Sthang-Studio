@@ -19,6 +19,9 @@ const namespacePlugin = {
     server.middlewares.use((request, response, next) => {
       const stripped = stripTestNamespace(request.url || '', cfg);
       if (stripped === null) { response.statusCode = 404; response.end('Unknown synthetic frontend namespace.'); return; }
+      // Playwright forwards through a Node keep-alive agent across navigations.
+      // Close each test response explicitly so reloads cannot reuse an idle Vite socket.
+      response.setHeader('Connection', 'close');
       // Test-only bytes are available only after the same capability namespace
       // check as every frontend request. Never proxy or fetch a hosted font.
       if (stripped === '/__interface-font/plus-jakarta-sans.ttf') {
