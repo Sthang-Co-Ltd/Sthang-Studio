@@ -70,6 +70,16 @@ async function openReadyVideoExport(page: Page) {
   await expect(page.getByText('Checking video export support…', { exact: true })).toHaveCount(0);
 }
 
+async function openExportWithFailedProfile(page: Page) {
+  await openProject(page);
+  state.profile.lastVideoExportSettings = structuredClone(lastUsed);
+  await page.route('**/api/profile', (route) => route.request().method() === 'GET'
+    ? route.fulfill({ status: 503, json: { error: 'Synthetic saved settings read failure' } })
+    : route.fallback());
+  await openReadyVideoExport(page);
+  await expect(page.getByRole('alert').filter({ hasText: 'Could not load saved video presets.' })).toBeVisible();
+}
+
 async function confirmRender(page: Page) {
   await renderButton(page).click();
   const confirmation = page.getByRole('alertdialog', { name: 'Render with review warnings?' });
@@ -129,26 +139,63 @@ test('explicit settings chosen while Last used is loading remain immediately ren
 });
 
 test('failed saved-settings read explains the limitation, allows current choices and can retry', async ({ page }) => {
-  await openProject(page);
-  state.profile.lastVideoExportSettings = structuredClone(lastUsed);
-  let fail = true;
-  await page.route('**/api/profile', (route) => route.request().method() === 'GET' && fail
-    ? route.fulfill({ status: 503, json: { error: 'Synthetic saved settings read failure' } })
-    : route.fallback());
-  await openReadyVideoExport(page);
-  await expect(page.getByRole('alert').filter({ hasText: 'Could not load saved video presets.' })).toBeVisible();
+  await openExportWithFailedProfile(page);
   await expect(renderButton(page)).toBeEnabled();
   await expect(checkLayout(page)).toBeEnabled();
   await expect(resolution(page)).toHaveValue('source');
   expect(jobRequests()).toHaveLength(0);
 
-  fail = false;
-  await page.getByRole('button', { name: 'Retry saved presets', exact: true }).click();
-  await expect(pendingSettings(page)).toHaveCount(0);
-  await expect(resolution(page)).toHaveValue(lastUsed.resolution);
-  await expect(frameRate(page)).toHaveValue(String(lastUsed.frameRate));
-  await expect(renderButton(page)).toBeEnabled();
-  expect(jobRequests()).toHaveLength(0);
+  const held = await holdExportProfile(page, structuredClone(state.profile));
+  try {
+    const retry = page.getByRole('button', { name: 'Retry saved presets', exact: true });
+    await expect(retry).toBeEnabled();
+    await retry.press('Enter');
+    await expect.poll(held.received).toBe(1);
+    await expect(pendingSettings(page)).toBeVisible();
+    held.release();
+    await expect(pendingSettings(page)).toHaveCount(0);
+    await expect(resolution(page)).toHaveValue(lastUsed.resolution);
+    await expect(frameRate(page)).toHaveValue(String(lastUsed.frameRate));
+    await expect(renderButton(page)).toBeEnabled();
+    expect(jobRequests()).toHaveLength(0);
+  } finally { await held.dispose(); }
+});
+
+test('a pointer press on Retry completes when the button is partly covered by the sticky footer', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openExportWithFailedProfile(page);
+  const retry = page.getByRole('button', { name: 'Retry saved presets', exact: true });
+  await expect(retry).toBeEnabled();
+  const held = await holdExportProfile(page, structuredClone(state.profile));
+  try {
+    const { x, y, partlyCovered, hit } = await retry.evaluate((button) => {
+      const inspector = button.closest<HTMLElement>('.inspector-content')!;
+      const footer = inspector.querySelector('.export-finalize')!;
+      // Cover the bottom of the button while leaving its upper half clickable.
+      inspector.scrollTop += button.getBoundingClientRect().bottom - footer.getBoundingClientRect().top - 8;
+      const rect = button.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 4;
+      return { x, y, partlyCovered: rect.bottom > footer.getBoundingClientRect().top,
+        hit: button.contains(document.elementFromPoint(x, y)) };
+    });
+    expect(partlyCovered).toBe(true);
+    expect(hit).toBe(true);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    try {
+      // Let the focus reveal's animation frame run before releasing the pointer.
+      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    } finally { await page.mouse.up(); }
+
+    await expect.poll(held.received).toBe(1);
+    await expect(pendingSettings(page)).toBeVisible();
+    held.release();
+    await expect(pendingSettings(page)).toHaveCount(0);
+    await expect(resolution(page)).toHaveValue(lastUsed.resolution);
+    await expect(frameRate(page)).toHaveValue(String(lastUsed.frameRate));
+    expect(jobRequests()).toHaveLength(0);
+  } finally { await held.dispose(); }
 });
 
 test('caption-file layout uses source resolution without waiting for saved video settings', async ({ page }) => {
