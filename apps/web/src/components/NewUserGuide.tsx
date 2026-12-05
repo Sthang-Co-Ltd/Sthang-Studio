@@ -177,7 +177,8 @@ export function NewUserGuide({
   const mac = navigator.platform.toLowerCase().includes('mac');
   const modifier = mac ? 'Command' : 'Ctrl';
   const editingShortcuts = [
-    [`${modifier}+S`, t('guide.shortcutSave')], [`${modifier}+F`, t('guide.shortcutFind')], ['Space', t('guide.shortcutPlay')],
+    [`${modifier}+S`, t('guide.shortcutSave')], [`${modifier}+F`, t('guide.shortcutFind')],
+    [`${modifier}+Z`, t('guide.shortcutStructureUndo')], ['Space', t('guide.shortcutPlay')],
     ['R', t('guide.shortcutReplay')], ['E', t('guide.shortcutEdit')], ['J', t('guide.shortcutJump')],
     [t('guide.shortcutNudgeKeys', { modifier: mac ? 'Option' : 'Alt' }), t('guide.shortcutNudge')],
   ];

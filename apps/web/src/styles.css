@@ -575,7 +575,7 @@ body{color:var(--text);caret-color:var(--accent)}
 .review-decision-actions .review-improve:hover{border-color:#738641;background:#1a230f;color:#ecffc0}
 .review-approve-next{min-width:148px;justify-content:center;box-shadow:0 0 0 1px #d7ff4f1c inset}
 .review-approve-next:disabled{box-shadow:none}
-.review-undo-toast{border-color:#5d7132!important;background:#151b10!important}
+:is(.review-undo-toast,.structure-undo-toast){border-color:#5d7132!important;background:#151b10!important}
 .toast-stack .toast>.toast-action{width:auto;min-width:46px;padding:0 9px;border:1px solid #667a38;background:#1b2411;color:#e4ff9b;font-weight:700;display:flex;align-items:center;justify-content:center;opacity:1}
 .toast-stack .toast>.toast-action:hover{background:#253115}
 .toast-stack .processing-notice>span{min-width:0;overflow-wrap:anywhere}

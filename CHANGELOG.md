@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Undo the latest caption deletion, split, or merge from its notice or with
+  Ctrl+Z or Command+Z while the offer is available.
+
 ## 0.91.0 Public Beta (2026-12-04)
 
 - Choose English or Khmer (preview) for the interface on Home or in Settings -> Profile. Interface fonts are bundled with Studio, so opening it makes no external font requests.
