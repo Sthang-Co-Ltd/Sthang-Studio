@@ -37,12 +37,17 @@ import type { InvalidTimestampDrafts } from './TimestampInput';
 import { CaptionRow, type CaptionRowEvent } from './CaptionRow';
 import { prepareCaptionTiming, planCaptionTimingEdit } from '../caption-timing-transaction';
 import { splitCaptionForEditing, mergeCaptionsForEditing } from '../caption-word-structure';
+import type { CaptionStructureEdit } from '../caption-structure-undo';
 import { planReviewScroll, survivingReviewAnchorShift, type ReviewViewportAnchor } from './review-scroll-policy';
 
 export interface CaptionEditorHandle {
   focusCaption(id: string): void;
   revealCaption(id: string): void;
   jumpToPlayhead(): void;
+  preserveUndoViewport(survivingIds: readonly string[], mutate: () => void): void;
+  focusAddCaption(): void;
+  preserveUndoRowFocus(survivingIds: readonly string[]): boolean;
+  restoreUndoFocus(): void;
 }
 
 export type DraftChangeReason = 'text' | 'timing' | 'structure' | 'metadata';
@@ -58,7 +63,7 @@ interface CaptionEditorProps {
   highlightEnabled?: boolean;
   onWordTiming?(id: string): void;
   onNotice?(message: string): void;
-  onChange(captions: CaptionSegment[], preferredSelectionId?: string, reason?: DraftChangeReason): void;
+  onChange(captions: CaptionSegment[], preferredSelectionId?: string, reason?: DraftChangeReason, edit?: CaptionStructureEdit): void;
   onSeek(ms: number): void;
   onSelect(id: string, extend: boolean, seekMs?: number): void;
   onTextCommit(): void;
@@ -426,6 +431,33 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     },
     revealCaption(id: string) { reveal(id, 'smooth', true); },
     jumpToPlayhead,
+    preserveUndoViewport(survivingIds, mutate) {
+      const surviving = new Set(survivingIds);
+      const container = list.current;
+      const viewport = container?.getBoundingClientRect();
+      const anchor = container && viewport && [...container.querySelectorAll<HTMLElement>('.caption-row')].find((row) => {
+        const id = row.dataset.captionId;
+        if (!id || rows.current[id] !== row || !row.isConnected || !surviving.has(id)) return false;
+        const bounds = row.getBoundingClientRect();
+        return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+      });
+      const id = anchor ? anchor.dataset.captionId : undefined;
+      if (id) preserveViewport(id, id, mutate);
+      else mutate();
+    },
+    focusAddCaption() { addButton.current?.focus({ preventScroll: true }); },
+    preserveUndoRowFocus(survivingIds) {
+      const row = document.activeElement?.closest<HTMLElement>('.caption-row');
+      const id = row?.dataset.captionId;
+      if (!row || !id || !list.current?.contains(row) || survivingIds.includes(id) || !addButton.current) return false;
+      addButton.current.focus({ preventScroll: true });
+      return document.activeElement === addButton.current;
+    },
+    restoreUndoFocus() {
+      if (document.activeElement !== addButton.current || selectedIds.length !== 1) return;
+      const trigger = rows.current[selectedIds[0]]?.querySelector<HTMLButtonElement>('.row-more');
+      if (trigger?.isConnected && trigger.getClientRects().length) trigger.focus({ preventScroll: true });
+    },
   }));
 
   useEffect(() => {
@@ -577,7 +609,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     const replacement = captions[index + 1] || captions[index - 1] || null;
     const preferredSelectionId = selected.has(caption.id) ? replacement?.id : undefined;
     preserveViewport(replacement?.id || caption.id, replacement?.id || null, () => {
-      onChange(captions.filter((_, i) => i !== index), preferredSelectionId, 'structure');
+      onChange(captions.filter((_, i) => i !== index), preferredSelectionId, 'structure', { kind: 'remove', index });
     });
   };
 
@@ -589,7 +621,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     if (!divided) { onNotice?.(t('editor.captions.tooShortToSplit')); return; }
     const [first, second] = divided;
     preserveViewport(caption.id, first.id, () => {
-      onChange([...captions.slice(0, index), first, second, ...captions.slice(index + 1)], selected.has(caption.id) ? first.id : undefined, 'structure');
+      onChange([...captions.slice(0, index), first, second, ...captions.slice(index + 1)], selected.has(caption.id) ? first.id : undefined, 'structure', { kind: 'split', index });
     });
   };
 
@@ -602,7 +634,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     const merged = mergeCaptionsForEditing(first, second, crypto.randomUUID());
     if (!merged) return;
     preserveViewport(first.id, merged.id, () => {
-      onChange([...captions.slice(0, index), merged, ...captions.slice(index + 2)], selected.has(first.id) || selected.has(second.id) ? merged.id : undefined, 'structure');
+      onChange([...captions.slice(0, index), merged, ...captions.slice(index + 2)], selected.has(first.id) || selected.has(second.id) ? merged.id : undefined, 'structure', { kind: 'merge', index });
     });
   };
 

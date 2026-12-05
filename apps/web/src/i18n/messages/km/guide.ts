@@ -5,6 +5,7 @@ export const guideMessages: KhmerMessages<EnglishMessages['guide']> = {
   issues: "{count} ឃ្លាត្រូវពិនិត្យ។",
   shortcutSave: "រក្សាទុកការកែសម្រួល",
   shortcutFind: "កែគ្រប់កន្លែង",
+  shortcutStructureUndo: "ត្រឡប់ការលុប បំបែក ឬបញ្ចូលឃ្លាអក្សររត់ចុងក្រោយវិញ ខណៈសារជូនដំណឹងនៅបើក",
   shortcutPlay: "ចាក់ / ផ្អាក",
   shortcutReplay: "ចាក់ឃ្លាដែលបានជ្រើសម្ដងទៀត",
   shortcutEdit: "កែអក្សររត់ដែលបានជ្រើស",

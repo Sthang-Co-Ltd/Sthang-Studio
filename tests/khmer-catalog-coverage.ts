@@ -5,7 +5,7 @@ type Catalog = { readonly [key: string]: string | Catalog };
 
 export const khmerKeyboardTokens = [
   'Enter', 'A', 'R', 'S', 'E', 'J', 'Alt', 'Ctrl', 'Shift', 'Esc', 'Tab', 'Space',
-  'Home', 'End', 'Command', 'Option', 'F',
+  'Home', 'End', 'Command', 'Option', 'F', 'Z',
 ] as const;
 
 export function catalogValues(catalog: Catalog): string[] {
