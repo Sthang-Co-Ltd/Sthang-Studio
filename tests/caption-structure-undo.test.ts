@@ -147,6 +147,12 @@ test('refuses restored ID collisions and duplicate participating or anchor IDs',
   assert.equal(create(previous, [current[0], current[1], current[1], ...current.slice(3)], { kind: 'split', index: 1 }), null);
 });
 
+test('refuses an offer when unrelated legacy rows have duplicate ids', () => {
+  const previous = [...seeded(), caption('d', 2100)];
+  const current = previous.slice(1);
+  assert.equal(create(previous, current, { kind: 'remove', index: 0 }), null);
+});
+
 test('rejects a different project ticket, replacement generation or conflict', () => {
   const { current, offer } = replacement('merge');
   for (const change of [{ ticket: { ...ticket } }, { generation: 5 }, { conflict: true }]) {

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test as base, expect, type Page } from '@playwright/test';
 import { hydrateCaptionWordTimings, type CaptionProject, type CaptionSegment, type ProcessingJob, type ProjectHistoryEntry, type RegenerationProposal } from '@kcs/shared';
-import { cleanFixtures, expandAppearanceSection, installFixture, openProject, prepareFixtures, seek, type FixtureState } from './fixtures.mjs';
+import { cleanFixtures, expandAppearanceSection, fixtureMedia, installFixture, openProject, prepareFixtures, seek, type FixtureState } from './fixtures.mjs';
 import { closeOwnedBrowserContext, installBrowserNetworkGuard } from './owned-browser-routes.mjs';
 import { prepareOwnedStateRoot, requireHarnessConfig, verifyOwnedStateRoot } from './harness-config.mjs';
 import { cleanupOwnedApiClients, startOwnedApi, stopOwnedApi } from './owned-api-harness.mjs';
@@ -119,6 +119,32 @@ test.describe('Caption structure Undo with fixture routes', () => {
     });
   }
 
+  test('autosave resumes after cancelling a media reset confirmation past the Undo deadline', async ({ page }) => {
+    await openProject(page);
+    await edit(page, 'c1', 'Delete caption');
+    await expect(undo(page)).toBeVisible();
+    await page.clock.runFor(4000);
+    await tools(page).click();
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('menuitem', { name: /^Replace media/ }).click();
+    await (await chooser).setFiles({ name: 'replacement.mp4', mimeType: 'video/mp4', buffer: fixtureMedia() });
+    const replace = page.getByRole('dialog', { name: 'Replace media', exact: true });
+    await replace.getByRole('radio', { name: /^Start over/ }).check();
+    await replace.getByRole('button', { name: 'Continue', exact: true }).click();
+    const confirm = page.getByRole('alertdialog', { name: 'Start over with this media?', exact: true });
+    await expect(confirm).toBeVisible();
+    await page.clock.runFor(6500);
+    await expect(undo(page)).toHaveCount(0);
+    expect(writes()).toHaveLength(0);
+
+    await confirm.getByRole('button', { name: 'Keep current project', exact: true }).click();
+    await expect(confirm).toHaveCount(0);
+    await page.clock.runFor(500);
+    await expect.poll(savedIds).toEqual(['c2', 'c3']);
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0].body.source).toBe('autosave');
+  });
+
   test('the original deadline survives a toast gap and retires only the focused action', async ({ page }) => {
     state.profile.preferences.autosaveDelayMs = 5000;
     await openProject(page);
@@ -163,6 +189,43 @@ test.describe('Caption structure Undo with fixture routes', () => {
     await expect(selected(page)).toHaveAttribute('data-caption-id', 'c3');
     await expect(row(page, 'c3').locator('.row-more')).toBeFocused();
     await expect(row(page, 'c1')).toBeVisible();
+  });
+
+  test('Ctrl+Z from Dismiss restores selection and focus to the deleted caption', async ({ page }) => {
+    await openProject(page);
+    await edit(page, 'c3', 'Delete caption');
+    await row(page, 'c2').locator('.row-more').focus();
+    await expect(selected(page)).toHaveAttribute('data-caption-id', 'c2');
+    const dismissButton = toast(page).getByRole('button', { name: 'Dismiss caption edit notice' });
+    await dismissButton.focus();
+    await expect(dismissButton).toBeFocused();
+
+    await page.keyboard.press('Control+z');
+    await expect(toast(page)).toHaveCount(0);
+    await expect(row(page, 'c3')).toBeVisible();
+    await expect(selected(page)).toHaveAttribute('data-caption-id', 'c3');
+    await expect(row(page, 'c3').locator('.row-more')).toBeFocused();
+  });
+
+  test('Delete and Undo restore selection and focus outside the initial virtualized window', async ({ page }) => {
+    project().captions = Array.from({ length: 60 }, (_, index) => ({
+      id: 'virtual-' + (index + 1), text: 'Caption ' + (index + 1), startMs: index * 65, endMs: (index + 1) * 65,
+    }));
+    await openProject(page);
+    const target = row(page, 'virtual-60');
+    await expect(rows(page).first()).toBeVisible();
+    await expect(target).toHaveCount(0);
+    await page.locator('.caption-list').evaluate((list) => { list.scrollTop = list.scrollHeight; });
+    await expect(target).toBeInViewport();
+    await edit(page, 'virtual-60', 'Delete caption');
+    await expect(target).toHaveCount(0);
+    await expect(selected(page)).toHaveAttribute('data-caption-id', 'virtual-59');
+
+    await undo(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(target).toBeInViewport();
+    await expect(selected(page)).toHaveAttribute('data-caption-id', 'virtual-60');
+    await expect(target.locator('.row-more')).toBeFocused();
   });
 
   test('a stale Undo leaves rows, playback and selection as they were at invocation', async ({ page }) => {
@@ -308,22 +371,30 @@ test.describe('Caption structure Undo with fixture routes', () => {
       label: 'Before manual save', source: 'manual-save', captionCount: 3, approvedCount: 0, textLockedCount: 0, timingLockedCount: 0 };
     const earlier = structuredClone(project().captions);
     await page.route('**/api/projects/landscape/history', (route) => route.fulfill({ json: [checkpoint] }));
-    let restored = false;
-    await page.route(`**/api/projects/landscape/history/${checkpoint.id}/restore`, (route) => {
-      restored = true;
+    const restore = deferredHighlight();
+    let pending = false;
+    await page.route(`**/api/projects/landscape/history/${checkpoint.id}/restore`, async (route) => {
+      pending = true;
+      await restore.promise;
       project().captions = earlier;
-      return route.fulfill({ json: project() });
+      await route.fulfill({ json: project() });
     });
-    await openProject(page);
-    await edit(page, 'c1', 'Delete caption');
-    await tools(page).click();
-    const history = page.getByRole('dialog', { name: 'Project history', exact: true });
-    await page.getByRole('menuitem', { name: /Restore an earlier checkpoint/ }).click();
-    await history.getByRole('button', { name: /^Restore / }).click();
-    await page.getByRole('button', { name: 'Restore checkpoint', exact: true }).click();
-    await expect(toast(page)).toHaveCount(0);
-    await expect(row(page, 'c1')).toBeVisible();
-    expect(restored).toBe(true);
+    try {
+      await openProject(page);
+      await edit(page, 'c1', 'Delete caption');
+      await expect(undo(page)).toBeVisible();
+      await tools(page).click();
+      const history = page.getByRole('dialog', { name: 'Project history', exact: true });
+      await page.getByRole('menuitem', { name: /Restore an earlier checkpoint/ }).click();
+      await history.getByRole('button', { name: /^Restore / }).click();
+      await expect(undo(page)).toBeVisible();
+      await page.getByRole('button', { name: 'Restore checkpoint', exact: true }).click();
+      await expect.poll(() => pending).toBe(true);
+      await expect(toast(page)).toHaveCount(0);
+      await expect(row(page, 'c1')).toHaveCount(0);
+      restore.release();
+      await expect(row(page, 'c1')).toBeVisible();
+    } finally { restore.release(); }
   });
 
   test('proposal acceptance retires the offer before the caption mutation', async ({ page }) => {
@@ -415,6 +486,54 @@ test.describe('Caption structure Undo with fixture routes', () => {
     } finally { hold.release(); }
   });
 
+  test('a highlight publication retry retires an offer created during receipt checks', async ({ page }) => {
+    const target = project();
+    target.transcript = null;
+    target.captions = target.captions.map((caption, index) => ({
+      ...caption, text: 'Caption ' + (index + 1), wordTiming: undefined, timingLocked: index === 2,
+    }));
+    target.captionAppearance = { ...target.captionAppearance!, highlightMode: 'word' };
+    const routes = await stubHighlightRoutes(page, target);
+    routes.terminal.add('c2');
+    const receipts = deferredHighlight();
+    const retry = deferredHighlight();
+    const publicationIds: string[] = [];
+    const checkedIds: string[] = [];
+    await page.route('**/api/projects/landscape/caption-word-timing/batch-apply', async (route) => {
+      publicationIds.push(route.request().postDataJSON().requestId);
+      if (publicationIds.length === 1) return route.fulfill({ status: 503, json: { error: 'Synthetic publication failure' } });
+      await retry.promise;
+      await route.fallback();
+    });
+    await page.route('**/api/projects/landscape/caption-word-timing/publication/**', async (route) => {
+      checkedIds.push(new URL(route.request().url()).pathname.split('/').at(-1)!);
+      await receipts.promise;
+      await route.fulfill({ json: { committed: false } });
+    });
+    try {
+      await openProject(page);
+      await page.locator('.stage-rail').getByRole('button', { name: 'Appearance', exact: true }).click();
+      await expandAppearanceSection(page, 'words');
+      await page.getByRole('button', { name: 'Apply to all captions', exact: true }).click();
+      await expect.poll(() => checkedIds.length).toBe(1);
+      await edit(page, 'c2', 'Delete caption');
+      await expect(undo(page)).toBeVisible();
+      expect(publicationIds).toHaveLength(1);
+
+      receipts.release();
+      await expect.poll(() => publicationIds.length).toBe(2);
+      expect(publicationIds[1]).toBe(publicationIds[0]);
+      expect(checkedIds).toEqual([publicationIds[0], publicationIds[0], publicationIds[0]]);
+      await expect(toast(page)).toHaveCount(0, { timeout: 1500 });
+      await expect(row(page, 'c2')).toHaveCount(0);
+      retry.release();
+      await expect.poll(() => routes.committed.length).toBe(1);
+    } finally {
+      receipts.release();
+      retry.release();
+    }
+  });
+
   test('native text Undo and composition keys never invoke the structure offer', async ({ page }) => {
     await openProject(page);
     await edit(page, 'c1', 'Delete caption');
@@ -495,6 +614,24 @@ test.describe('Caption structure Undo with fixture routes', () => {
     await page.locator('video').evaluate((video: HTMLVideoElement) => video.play());
     await expect.poll(async () => (await media(page)).time).toBeGreaterThan(1.3);
     expect(events).toEqual(['play']);
+  });
+
+  test('an active Undo toast keeps its language after a switch in Settings', async ({ page }) => {
+    await openProject(page);
+    await edit(page, 'c1', 'Delete caption');
+    await expect(toast(page).locator('span')).toHaveText('Caption 1 deleted.');
+    await tools(page).click();
+    await page.getByRole('menuitem', { name: /^Settings/ }).click();
+    const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+    await settings.getByRole('button', { name: 'Profile', exact: true }).click();
+    await settings.getByRole('button', { name: 'ខ្មែរ', exact: true }).click();
+
+    await expect(page.locator('html')).toHaveAttribute('lang', 'km');
+    await expect(toast(page).locator('span')).toHaveText('Caption 1 deleted.', { timeout: 1500 });
+    await expect(toast(page)).toHaveAttribute('lang', 'en');
+    await expect(undo(page)).toHaveText('Undo');
+    await expect(undo(page)).toHaveAccessibleName('Undo caption deletion');
+    await expect(toast(page).getByRole('button', { name: 'Dismiss caption edit notice' })).toHaveCount(1);
   });
 
   test('the Khmer offer has localized copy and accessible actions and responds to Command+Z', async ({ page }) => {

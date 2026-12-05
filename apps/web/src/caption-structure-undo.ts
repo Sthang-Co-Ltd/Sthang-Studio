@@ -66,7 +66,8 @@ export function createStructureUndoOffer({
   const right = rowAnchor(previous[index + beforeCount], 'list-end');
   const previousIndices = indexRows(previous);
   const currentIndices = indexRows(current);
-  if (before.some(({ id }) => previousIndices.get(id) === null || currentIndices.has(id))
+  if (currentIndices.size !== current.length
+    || before.some(({ id }) => previousIndices.get(id) === null || currentIndices.has(id))
     || after.some(({ id }) => currentIndices.get(id) === null || previousIndices.has(id))
     || ![left, right].every((anchor) => typeof anchor === 'string'
       || (previousIndices.get(anchor.id) !== null && currentIndices.get(anchor.id) != null))) return null;

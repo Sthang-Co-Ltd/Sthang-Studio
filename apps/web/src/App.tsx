@@ -672,10 +672,19 @@ export default function App() {
   const [correctionReadError, setCorrectionReadError] = useState<{ id: string; message: string; serverText: boolean } | null>(null);
   const [reviewUndo, setReviewUndo] = useState<ReviewUndoState | null>(null);
   const reviewUndoAction = useRef<HTMLButtonElement>(null);
-  const [structureUndoToast, setStructureUndoToast] = useState<{ offer: StructureUndoOffer; expired: boolean } | null>(null);
+  const [structureUndoToast, setStructureUndoToast] = useState<{
+    offer: StructureUndoOffer;
+    expired: boolean;
+    locale: Locale;
+    message: string;
+    action: string;
+    actionLabel: string;
+    dismissLabel: string;
+  } | null>(null);
   const structureUndo = useRef<typeof structureUndoToast>(null);
   const structureUndoDeadline = useRef<number | null>(null);
   const structureUndoGeneration = useRef(0);
+  const structureUndoToastElement = useRef<HTMLDivElement>(null);
   const structureUndoAction = useRef<HTMLButtonElement>(null);
   const structureUndoFocus = useRef<ProjectTicket | null>(null);
   const { confirm: confirmInStudio, confirmationDialog } = useStudioConfirm();
@@ -1062,9 +1071,10 @@ export default function App() {
   function retireStructureUndo(ticket: ProjectTicket, reason: 'write' | 'clear' | 'deadline' = 'write') {
     const toast = structureUndo.current;
     if (!toast || toast.offer.ticket !== ticket || (toast.expired && reason !== 'clear')) return false;
-    const ownedFocus = Boolean(structureUndoAction.current?.contains(document.activeElement));
+    const focusOwner = reason === 'deadline' ? structureUndoAction.current : structureUndoToastElement.current;
+    const ownedFocus = Boolean(focusOwner?.contains(document.activeElement));
     if (ownedFocus) editor.current?.focusAddCaption();
-    structureUndo.current = reason === 'deadline' ? { offer: toast.offer, expired: true } : null;
+    structureUndo.current = reason === 'deadline' ? { ...toast, expired: true } : null;
     setStructureUndoToast(structureUndo.current);
     return ownedFocus;
   }
@@ -1670,7 +1680,15 @@ export default function App() {
     });
     if (!offer) return;
     structureUndoDeadline.current = structureUndoHoldDeadline(structureUndoDeadline.current, { type: 'offer', now });
-    structureUndo.current = { offer, expired: false };
+    structureUndo.current = {
+      offer,
+      expired: false,
+      locale: interfaceLanguage,
+      message: t(`editor.structureUndo.${offer.kind}.message`, { number: offer.index + 1, next: offer.index + 2 }),
+      action: t('editor.structureUndo.action'),
+      actionLabel: t(`editor.structureUndo.${offer.kind}.action`),
+      dismissLabel: t('editor.structureUndo.dismiss'),
+    };
     setStructureUndoToast(structureUndo.current);
   }
   function undoCaptionStructure(id?: number) {
@@ -2005,7 +2023,7 @@ export default function App() {
       void saveDraft(true, 'autosave', false);
     }, Math.ceil(delay));
     return () => window.clearTimeout(timer);
-  }, [draft, dirty, autosaveDeferred, busy, wordBatch.status, viewTicket, project?.id, profile?.preferences.autosaveDelayMs, structureUndoHeld]);
+  }, [draft, dirty, autosaveDeferred, busy, wordBatch.status, mediaMutationStatus, viewTicket, project?.id, profile?.preferences.autosaveDelayMs, structureUndoHeld]);
 
   const syncCaptionWords = async (caption: CaptionSegment, signal?: AbortSignal) => {
     if (!project || busy || currentProjectActiveJob || caption.timingLocked) return null;
@@ -2167,7 +2185,10 @@ export default function App() {
             if (wordBatchMutation.current === token) wordBatchMutation.current = null;
           }
         })),
-        publish: (epoch, keys, requestId) => api.publishPreparedWordHighlights(target.id, expectedMedia, intent, epoch, keys, requestId, AbortSignal.timeout(20_000)),
+        publish: (epoch, keys, requestId) => {
+          retireStructureUndo(ticket);
+          return api.publishPreparedWordHighlights(target.id, expectedMedia, intent, epoch, keys, requestId, AbortSignal.timeout(20_000));
+        },
         readReceipt: (id) => api.readWordHighlightPublication(target.id, expectedMedia, id, AbortSignal.timeout(4_000)),
         readProject: () => api.get(target.id, AbortSignal.timeout(4_000)),
         onProgress: changeProgress,
@@ -4990,13 +5011,14 @@ export default function App() {
     {mediaUndoNotice?.key === mediaKey && <div className="toast notice replacement-edit-recovery" role="status"><span>{t('notices.media.savedForRecovery')}</span><button className="toast-action" disabled={Boolean(busy || mediaMutationStatus)} onClick={openMediaBackups}>{t('notices.media.undoReplacement')}</button><button aria-label={t('notices.media.dismissRecovery')} onClick={() => setMediaUndoNotice(null)}><X size={14}/></button></div>}
     {replacementEditRecoveries.map((recovery) => <div key={recovery.id} className="toast notice replacement-edit-recovery" role="status"><span>{tr('notices.media.editsBelongToPrevious', { filename: recovery.sourceMedia.originalName }, {})}</span><button className="toast-action" onClick={() => void copyReplacementEdits(recovery)}>{t('notices.media.copyRecovery')}</button><button aria-label={t('notices.media.dismissFileRecovery', { filename: recovery.sourceMedia.originalName })} onClick={() => setReplacementEditRecoveries((current) => current.filter((item) => item.id !== recovery.id))}><X size={14}/></button></div>)}
     {reviewUndo && <div className="toast notice review-undo-toast" data-toast-timer="review-undo"><span>{reviewUndo.message}</span><button ref={reviewUndoAction} className="toast-action" onClick={undoReviewApproval}>{t('review.undo.action')}</button><button aria-label={t('review.undo.dismiss')} onClick={() => setReviewUndo(null)}><X size={14}/></button></div>}
-    {structureUndoToast && !saveConflict && structureUndoToast.offer.ticket === viewTicket && <div key="structure-undo" className="toast notice structure-undo-toast" data-toast-timer="structure-undo">
-      <span>{t(`editor.structureUndo.${structureUndoToast.offer.kind}.message`, { number: structureUndoToast.offer.index + 1, next: structureUndoToast.offer.index + 2 })}</span>
+    {structureUndoToast && !saveConflict && structureUndoToast.offer.ticket === viewTicket && <div key="structure-undo" ref={structureUndoToastElement} lang={structureUndoToast.locale}
+      className="toast notice structure-undo-toast" data-toast-timer="structure-undo">
+      <span>{structureUndoToast.message}</span>
       {!structureUndoToast.expired && <button ref={structureUndoAction} type="button" className="toast-action"
-        aria-label={t(`editor.structureUndo.${structureUndoToast.offer.kind}.action`)}
+        aria-label={structureUndoToast.actionLabel}
         aria-disabled={Boolean(busy || textComposing || wordBatchMutation.current || mediaMutationInFlight.current) || undefined}
-        onClick={() => undoCaptionStructure(structureUndoToast.offer.id)}>{t('editor.structureUndo.action')}</button>}
-      <button type="button" aria-label={t('editor.structureUndo.dismiss')} onClick={() => retireStructureUndo(viewTicket, 'clear')}><X size={14}/></button>
+        onClick={() => undoCaptionStructure(structureUndoToast.offer.id)}>{structureUndoToast.action}</button>}
+      <button type="button" aria-label={structureUndoToast.dismissLabel} onClick={() => retireStructureUndo(viewTicket, 'clear')}><X size={14}/></button>
     </div>}
     {notice && <div className="toast notice" role="status" data-toast-timer="notice"><span data-server-text={noticeServerText || undefined}>{notice}</span><button aria-label={t('common.toast.dismissNotice')} onClick={() => setNotice('')}><X size={14}/></button></div>}
   </ToastStack>;
