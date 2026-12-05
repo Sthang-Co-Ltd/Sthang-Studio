@@ -84,8 +84,14 @@ test.describe('Caption structure Undo with fixture routes', () => {
         await page.keyboard.press('Enter');
         await expect(row(page, 'c1').locator('.row-more')).toBeFocused();
       } else {
-        await selected(page).locator('.row-more').focus();
+        const focusedTrigger = selected(page).locator('.row-more');
+        const focusedId = await selected(page).getAttribute('data-caption-id');
+        expect(focusedId).not.toBeNull();
+        await focusedTrigger.focus();
         await page.keyboard.press('Control+z');
+        // Delete keeps its replacement row; split and merge remove the
+        // focused replacement and return focus to the restored original.
+        await expect(row(page, scenario.menu === 'Delete caption' ? focusedId! : 'c1').locator('.row-more')).toBeFocused();
       }
       await expect(notice(page)).toHaveText(scenario.restored);
       await expect(toast(page)).toHaveCount(0);
@@ -347,7 +353,8 @@ test.describe('Caption structure Undo with fixture routes', () => {
       await edit(page, 'c1', 'Delete caption');
       await undo(page).click();
       await expect(row(page, 'c1')).toBeVisible();
-      await page.clock.runFor(1600);
+      // A later edit can still offer local Undo after the original hold would expire.
+      await page.clock.runFor(10_500);
       await expect(failure(page)).toBeVisible();
       expect(attempts).toBe(1);
       if (retryWithOffer) {
@@ -586,6 +593,11 @@ test.describe('Caption structure Undo with fixture routes', () => {
     expect(await bodyUndo()).toBe(true);
     await page.keyboard.press('Escape');
     await page.locator('.stage-rail').getByRole('button', { name: 'Appearance', exact: true }).click();
+    expect(await bodyUndo()).toBe(true);
+    await undo(page).focus();
+    await expect(undo(page)).toBeFocused();
+    await page.keyboard.press('Control+z');
+    await expect(row(page, 'c1')).toHaveCount(0);
     const close = page.locator('.workspace-inspector [data-workspace-close]');
     await close.focus();
     await page.keyboard.press('Control+z');

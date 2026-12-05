@@ -927,8 +927,9 @@ Review leaves the playhead where it is.
 
 Autosave waits while the offer is active, up to ten seconds from the first held
 edit. The message keeps its remaining reading time after the action expires.
-A browser-process crash during the hold can lose word timings or approvals on
-freshly split or merged rows. The recovery copy retains text, cue edges and
+Leaving before the edit is saved, such as a browser-process crash or confirming
+a reload during the hold, can lose word timings or approvals on freshly split or
+merged rows. The recovery copy retains text, cue edges and
 locks. Restoring approved captions can increment opt-in approval analytics when
 the restored IDs are saved.
 

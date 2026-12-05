@@ -46,6 +46,7 @@ export interface CaptionEditorHandle {
   jumpToPlayhead(): void;
   preserveUndoViewport(survivingIds: readonly string[], mutate: () => void): void;
   focusAddCaption(): void;
+  preserveUndoRowFocus(survivingIds: readonly string[]): boolean;
   restoreUndoFocus(): void;
 }
 
@@ -445,6 +446,13 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
       else mutate();
     },
     focusAddCaption() { addButton.current?.focus({ preventScroll: true }); },
+    preserveUndoRowFocus(survivingIds) {
+      const row = document.activeElement?.closest<HTMLElement>('.caption-row');
+      const id = row?.dataset.captionId;
+      if (!row || !id || !list.current?.contains(row) || survivingIds.includes(id) || !addButton.current) return false;
+      addButton.current.focus({ preventScroll: true });
+      return document.activeElement === addButton.current;
+    },
     restoreUndoFocus() {
       if (document.activeElement !== addButton.current || selectedIds.length !== 1) return;
       const trigger = rows.current[selectedIds[0]]?.querySelector<HTMLButtonElement>('.row-more');

@@ -1472,7 +1472,7 @@ export default function App() {
     rememberSavedCaptions(next, ownsCaptions && !needsComparison);
     next = retainAccuracyContext(next);
     if (!draftWasDirty && draftEditRevision.current === editRevision) {
-      if (wordTimingOnly) applyProject(next, true, { preserveSelection: true, preservePlayback: true, wordTimingOnly: true });
+      if (wordTimingOnly) applyProject(next, true, { preserveSelection: wordTimingOnly, preservePlayback: wordTimingOnly, wordTimingOnly });
       else applyProject(next);
       return 'applied';
     }
@@ -1668,7 +1668,10 @@ export default function App() {
     const ticket = projectScope.current.capture();
     const now = performance.now();
     if (!projectScope.current.isCurrent(viewTicket)) return;
-    if (structureUndoDeadline.current !== null && now >= structureUndoDeadline.current) {
+    // Failed autosave is already paused until Retry, so local Undo has its
+    // usual toast lifetime without starting or reusing a save hold.
+    const localOnly = autosaveState === 'failed';
+    if (!localOnly && structureUndoDeadline.current !== null && now >= structureUndoDeadline.current) {
       retireStructureUndo(ticket, 'deadline');
       return;
     }
@@ -1682,7 +1685,8 @@ export default function App() {
         : reconcileCaptionSelection(draftRef.current, { anchor: selectionAnchor, end: selectionEnd }, playheadMs),
     });
     if (!offer) return;
-    structureUndoDeadline.current = structureUndoHoldDeadline(structureUndoDeadline.current, { type: 'offer', now });
+    structureUndoDeadline.current = localOnly ? null
+      : structureUndoHoldDeadline(structureUndoDeadline.current, { type: 'offer', now });
     structureUndo.current = {
       offer,
       expired: false,
@@ -1712,10 +1716,13 @@ export default function App() {
       setNotice(t('editor.structureUndo.stale'));
       return true;
     }
-    if (ownedFocus) structureUndoFocus.current = ticket;
+    const survivingIds = reviewMode ? nextQueue : plan.next.map(({ id }) => id);
+    // A keyboard Undo can remove the focused split/merged row. Keep focus
+    // on a stable control until the restored selection is mounted.
+    if (ownedFocus || editor.current?.preserveUndoRowFocus(survivingIds)) structureUndoFocus.current = ticket;
     cancelPlayback();
     const apply = () => updateDraft(plan.next, plan.preferred, 'structure');
-    if (editor.current) editor.current.preserveUndoViewport(reviewMode ? nextQueue : plan.next.map(({ id }) => id), apply);
+    if (editor.current) editor.current.preserveUndoViewport(survivingIds, apply);
     else apply();
     const message = t(`editor.structureUndo.${offer.kind}.restored`);
     setNotice(reviewMode && !nextQueue.includes(plan.restoreId)
@@ -2738,7 +2745,7 @@ export default function App() {
       }
       const offer = structureUndo.current;
       if (command && event.key.toLowerCase() === 'z' && offer && !offer.expired && !event.repeat
-        && workspaceTool !== 'timeline' && !proposal && !typing && target instanceof Element
+        && workspaceTool !== 'timeline' && workspaceTool !== 'appearance' && !proposal && !typing && target instanceof Element
         && (target === document.body || target.closest('.caption-panel, [data-toast-timer="structure-undo"]'))
         && !target.closest('input, textarea, select, [contenteditable="true"], video, audio, [data-media-preview-focus]')
         && !Array.from(document.querySelectorAll('[role="menu"]')).some((menu) => menu.getClientRects().length
