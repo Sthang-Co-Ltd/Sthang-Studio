@@ -191,6 +191,20 @@ test.describe('Caption structure Undo with fixture routes', () => {
     await expect(row(page, 'c1')).toBeVisible();
   });
 
+  test('Dismiss returns keyboard focus to the row it came from', async ({ page }) => {
+    await openProject(page);
+    await edit(page, 'c3', 'Delete caption');
+    await row(page, 'c2').locator('.row-more').focus();
+    await expect(selected(page)).toHaveAttribute('data-caption-id', 'c2');
+    const dismissButton = toast(page).getByRole('button', { name: 'Dismiss caption edit notice' });
+    await dismissButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(toast(page)).toHaveCount(0);
+    await expect(row(page, 'c2').locator('.row-more')).toBeFocused();
+    await expect(selected(page)).toHaveAttribute('data-caption-id', 'c2');
+    await expect(row(page, 'c3')).toHaveCount(0);
+  });
+
   test('Ctrl+Z from Dismiss restores selection and focus to the deleted caption', async ({ page }) => {
     await openProject(page);
     await edit(page, 'c3', 'Delete caption');

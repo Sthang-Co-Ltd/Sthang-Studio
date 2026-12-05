@@ -1068,10 +1068,13 @@ export default function App() {
         : normalized;
     }
   }
-  function retireStructureUndo(ticket: ProjectTicket, reason: 'write' | 'clear' | 'deadline' = 'write') {
+  function retireStructureUndo(ticket: ProjectTicket, reason: 'write' | 'clear' | 'deadline' | 'dismiss' = 'write') {
     const toast = structureUndo.current;
-    if (!toast || toast.offer.ticket !== ticket || (toast.expired && reason !== 'clear')) return false;
-    const focusOwner = reason === 'deadline' ? structureUndoAction.current : structureUndoToastElement.current;
+    if (!toast || toast.offer.ticket !== ticket || (toast.expired && reason !== 'clear' && reason !== 'dismiss')) return false;
+    // Explicit Dismiss keeps the shared toast focus return; only Undo-owned
+    // retirement must move focus before ToastSlot can reselect a stale row.
+    const focusOwner = reason === 'dismiss' ? null
+      : reason === 'deadline' ? structureUndoAction.current : structureUndoToastElement.current;
     const ownedFocus = Boolean(focusOwner?.contains(document.activeElement));
     if (ownedFocus) editor.current?.focusAddCaption();
     structureUndo.current = reason === 'deadline' ? { ...toast, expired: true } : null;
@@ -5018,7 +5021,7 @@ export default function App() {
         aria-label={structureUndoToast.actionLabel}
         aria-disabled={Boolean(busy || textComposing || wordBatchMutation.current || mediaMutationInFlight.current) || undefined}
         onClick={() => undoCaptionStructure(structureUndoToast.offer.id)}>{structureUndoToast.action}</button>}
-      <button type="button" aria-label={structureUndoToast.dismissLabel} onClick={() => retireStructureUndo(viewTicket, 'clear')}><X size={14}/></button>
+      <button type="button" aria-label={structureUndoToast.dismissLabel} onClick={() => retireStructureUndo(viewTicket, 'dismiss')}><X size={14}/></button>
     </div>}
     {notice && <div className="toast notice" role="status" data-toast-timer="notice"><span data-server-text={noticeServerText || undefined}>{notice}</span><button aria-label={t('common.toast.dismissNotice')} onClick={() => setNotice('')}><X size={14}/></button></div>}
   </ToastStack>;
