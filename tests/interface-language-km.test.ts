@@ -52,12 +52,12 @@ test('the pending allowlist contains complete English values only and disappears
   assert.deepEqual(pendingEnglishValues([]), new Set());
 });
 
-test('coverage keyboard tokens match the glossary, plus F for Ctrl+F and Command+F', () => {
+test('coverage keyboard tokens match the glossary, plus F for Ctrl+F/Command+F and Z for Ctrl+Z/Command+Z', () => {
   const glossary = readFileSync('docs/KHMER-UI-GLOSSARY.md', 'utf8');
   const keyboardRule = glossary.split(/\r?\n/).find((line) => line.includes('Keyboard keys and symbols:'));
   assert.ok(keyboardRule, 'The glossary lists the keyboard keys and symbols');
   const glossaryKeys = [...keyboardRule.matchAll(/`([A-Za-z]+)`/g)].map(([, key]) => key);
-  assert.deepEqual([...khmerKeyboardTokens], [...glossaryKeys, 'F']);
+  assert.deepEqual([...khmerKeyboardTokens], [...glossaryKeys, 'F', 'Z']);
 });
 
 test('every non-pending English namespace has a complete Khmer catalog', async (t) => {

@@ -918,6 +918,21 @@ reserve layout space, or change the video/caption viewport. Reduced Motion remov
 notification movement and hint fades. These local changes do not imply a public
 release or alter the upload → generate → review → export workflow.
 
+### Caption structure Undo (source-only)
+
+The latest caption deletion, split, or merge offers Undo in the shared toast
+stack. While the offer is active, Ctrl+Z or Command+Z works in the caption list
+and the Undo toast. Text fields and Fine timing retain their own Undo. Undo in
+Review leaves the playhead where it is.
+
+Autosave waits while the offer is active, up to ten seconds from the first held
+edit. The message keeps its remaining reading time after the action expires.
+Leaving before the edit is saved, such as a browser-process crash or confirming
+a reload during the hold, can lose word timings or approvals on freshly split or
+merged rows. The recovery copy retains text, cue edges and
+locks. Restoring approved captions can increment opt-in approval analytics when
+the restored IDs are saved.
+
 ### Names, prerequisites and correction previews (source-only)
 
 The project title opens a compact nonmodal **Project details** view containing the

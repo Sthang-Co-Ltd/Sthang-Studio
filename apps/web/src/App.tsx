@@ -97,6 +97,7 @@ import { reconcileDraftCaptionRows } from './caption-selection';
 import { captionTextForEditing, distributePreviewText } from './caption-text';
 import { useCaptionSelection } from './hooks/useCaptionSelection';
 import { reconcileCaptionSelection } from './caption-selection-validity';
+import { createStructureUndoOffer, planStructureUndo, structureUndoHoldDeadline, type CaptionStructureEdit, type StructureUndoOffer } from './caption-structure-undo';
 import { deferWorkspace } from './components/DeferredWorkspace';
 import { retryWorkspace } from './retry-workspace';
 import { ProjectIdentity } from './components/ProjectIdentity';
@@ -671,6 +672,21 @@ export default function App() {
   const [correctionReadError, setCorrectionReadError] = useState<{ id: string; message: string; serverText: boolean } | null>(null);
   const [reviewUndo, setReviewUndo] = useState<ReviewUndoState | null>(null);
   const reviewUndoAction = useRef<HTMLButtonElement>(null);
+  const [structureUndoToast, setStructureUndoToast] = useState<{
+    offer: StructureUndoOffer;
+    expired: boolean;
+    locale: Locale;
+    message: string;
+    action: string;
+    actionLabel: string;
+    dismissLabel: string;
+  } | null>(null);
+  const structureUndo = useRef<typeof structureUndoToast>(null);
+  const structureUndoDeadline = useRef<number | null>(null);
+  const structureUndoGeneration = useRef(0);
+  const structureUndoToastElement = useRef<HTMLDivElement>(null);
+  const structureUndoAction = useRef<HTMLButtonElement>(null);
+  const structureUndoFocus = useRef<ProjectTicket | null>(null);
   const { confirm: confirmInStudio, confirmationDialog } = useStudioConfirm();
 
   const media = useRef<HTMLMediaElement | null>(null);
@@ -1052,8 +1068,28 @@ export default function App() {
         : normalized;
     }
   }
+  function retireStructureUndo(ticket: ProjectTicket, reason: 'write' | 'clear' | 'deadline' | 'dismiss' = 'write') {
+    const toast = structureUndo.current;
+    if (!toast || toast.offer.ticket !== ticket || (toast.expired && reason !== 'clear' && reason !== 'dismiss')) return false;
+    // Explicit Dismiss keeps the shared toast focus return; only Undo-owned
+    // retirement must move focus before ToastSlot can reselect a stale row.
+    const focusOwner = reason === 'dismiss' ? null
+      : reason === 'deadline' ? structureUndoAction.current : structureUndoToastElement.current;
+    const ownedFocus = Boolean(focusOwner?.contains(document.activeElement));
+    if (ownedFocus) editor.current?.focusAddCaption();
+    structureUndo.current = reason === 'deadline' ? { ...toast, expired: true } : null;
+    setStructureUndoToast(structureUndo.current);
+    return ownedFocus;
+  }
+  function replaceStructureUndoScope(ticket: ProjectTicket) {
+    if (!projectScope.current.isCurrent(ticket)) return;
+    structureUndoGeneration.current += 1;
+    structureUndoFocus.current = null;
+    retireStructureUndo(ticket, 'clear');
+  }
   function protectSaveConflict(reason: unknown, ticket: ProjectTicket) {
     if (!(reason instanceof ApiRequestError) || reason.status !== 409 || !projectScope.current.isCurrent(ticket)) return;
+    replaceStructureUndoScope(ticket);
     const basis = restoredRecovery.current?.key === ticket.key ? restoredRecovery.current.basis : ordinarySaveBasis.current;
     if (basis && projectMediaKey(basis) === ticket.key && !conflictedSave.current) {
       conflictedSave.current = { key: ticket.key, basis: structuredClone(basis) };
@@ -1071,6 +1107,7 @@ export default function App() {
     // Cancel actions waiting to submit now. Their prerequisite save responses
     // still own the current project until navigation has safely drained them.
     operationRevision.current += 1;
+    retireStructureUndo(projectScope.current.capture(), 'clear');
     return captureOperationIntent();
   }
   function openActivityFromNotice(id: string | null = null) {
@@ -1091,6 +1128,7 @@ export default function App() {
   }
   function beginNavigation() {
     operationRevision.current += 1;
+    replaceStructureUndoScope(projectScope.current.capture());
     cancelUnfinishedRecovery();
     captureUnfinishedRecovery();
     closeHistory();
@@ -1153,6 +1191,7 @@ export default function App() {
       setProjectLibraryView((view) => ({ ...view, page }));
     }
     beginNavigation();
+    structureUndoDeadline.current = structureUndoHoldDeadline(structureUndoDeadline.current, { type: 'project-switch' });
     projectScope.current.select(null);
     setProject(null);
     savedProject.current = null;
@@ -1232,6 +1271,11 @@ export default function App() {
 
   useToastTimeout('notice', notice, 4200, () => setNotice(''));
   useToastTimeout('review-undo', reviewUndo, 6500, () => setReviewUndo(null));
+  useToastTimeout('structure-undo', structureUndoToast?.offer.id, 6500, () => {
+    if (structureUndoToast && structureUndoToast.offer.id === structureUndo.current?.offer.id) {
+      retireStructureUndo(structureUndoToast.offer.ticket, 'clear');
+    }
+  });
   const latestProjectUndo = projectBin.undo.at(-1) ?? null;
   useToastTimeout('project-undo', latestProjectUndo?.instanceId, 6500, () => { if (latestProjectUndo) projectBin.dismissUndo(latestProjectUndo.instanceId); });
 
@@ -1331,13 +1375,16 @@ export default function App() {
     });
   }, [proposal?.id, mediaKey]);
 
-  const applyProject = (next: CaptionProject, replaceDraft = true, options: { preserveSelection?: boolean; reuseUnchangedDraft?: boolean; preservePlayback?: boolean } = {}) => {
+  const applyProject = (next: CaptionProject, replaceDraft = true, options: { preserveSelection?: boolean; reuseUnchangedDraft?: boolean; preservePlayback?: boolean; wordTimingOnly?: boolean } = {}) => {
     if (projectTitleAck.current?.id !== next.id) projectTitleAck.current = null;
     next = retainProjectTitle(withCaptionWordTimings(next));
     projectOpen.current?.abort();
     projectOpen.current = null;
     setOpeningProjectId(null);
     const changedMedia = projectScope.current.capture().key !== projectMediaKey(next);
+    if (changedMedia || (replaceDraft && !options.reuseUnchangedDraft && !options.wordTimingOnly)) {
+      replaceStructureUndoScope(projectScope.current.capture());
+    }
     // An owned save may acknowledge the exact normalized draft. Preserve its
     // row identities without mutating the response or discarding canonical data.
     if (replaceDraft && options.reuseUnchangedDraft && !changedMedia
@@ -1345,6 +1392,9 @@ export default function App() {
       next = { ...next, captions: draftRef.current };
     }
     if (changedMedia) {
+      if (savedProject.current?.id !== next.id) {
+        structureUndoDeadline.current = structureUndoHoldDeadline(structureUndoDeadline.current, { type: 'project-switch' });
+      }
       generationModelAck.current = null;
       closeHistory();
       ordinarySaveBasis.current = next;
@@ -1413,6 +1463,7 @@ export default function App() {
         && !matchesCaptionSaveBasis(priorBasis, next)
         && JSON.stringify(next.captions) !== JSON.stringify(draftRef.current));
     if (needsComparison) {
+      replaceStructureUndoScope(ticket);
       if (priorBasis && projectMediaKey(priorBasis) === ticket.key && conflictedSave.current?.key !== ticket.key) {
         conflictedSave.current = { key: ticket.key, basis: structuredClone(priorBasis) };
       }
@@ -1421,10 +1472,11 @@ export default function App() {
     rememberSavedCaptions(next, ownsCaptions && !needsComparison);
     next = retainAccuracyContext(next);
     if (!draftWasDirty && draftEditRevision.current === editRevision) {
-      if (wordTimingOnly) applyProject(next, true, { preserveSelection: wordTimingOnly, preservePlayback: wordTimingOnly });
+      if (wordTimingOnly) applyProject(next, true, { preserveSelection: wordTimingOnly, preservePlayback: wordTimingOnly, wordTimingOnly });
       else applyProject(next);
       return 'applied';
     }
+    if (ownsCaptions && !wordTimingOnly && !needsComparison) replaceStructureUndoScope(ticket);
 
     const merged: CaptionProject = {
       ...next,
@@ -1543,10 +1595,11 @@ export default function App() {
     return true;
   };
 
-  const updateDraft = (next: CaptionSegment[], preferredSelectionId?: string, reason: DraftChangeReason = 'metadata') => {
+  const updateDraft = (next: CaptionSegment[], preferredSelectionId?: string, reason: DraftChangeReason = 'metadata', edit?: CaptionStructureEdit) => {
     stopEffectReplay();
     if (workspaceTool === 'timeline') cancelPlayback();
-    next = reconcileDraftCaptionRows(draftRef.current, next, reason === 'structure');
+    const previous = draftRef.current;
+    next = reconcileDraftCaptionRows(previous, next, reason === 'structure');
     // Export and review consume array order. Keep moved captions chronological.
     if (reason === 'timing') next = [...next].sort((left, right) => left.startMs - right.startMs || left.endMs - right.endMs);
     setDraft(next);
@@ -1556,12 +1609,17 @@ export default function App() {
     setDirty(true);
     dirtyRef.current = true;
     setAutosaveState((state) => state === 'failed' ? state : 'pending');
-    captureUnfinishedRecovery();
+    const recoveryStored = captureUnfinishedRecovery();
     lastChangeReason.current = reason;
+    if (edit && reviewMode) {
+      const queue = structureReviewQueue(next);
+      if (queue.length && (!preferredSelectionId || !queue.includes(preferredSelectionId))) preferredSelectionId = queue[0];
+    }
     if (preferredSelectionId && next.some((caption) => caption.id === preferredSelectionId)) {
       setSelectionAnchor(preferredSelectionId);
       setSelectionEnd(preferredSelectionId);
     }
+    if (edit) offerStructureUndo(edit, previous, recoveryStored, preferredSelectionId);
   };
 
   const vocabularyLines = useMemo(
@@ -1602,6 +1660,80 @@ export default function App() {
 
   const playheadMs = normalizeMediaTimeMs(time);
   const { active, selection } = useCaptionSelection(draft, selectionAnchor, selectionEnd, playheadMs);
+  function structureReviewQueue(rows: CaptionSegment[]) {
+    const flagged = new Set(analyzeCaptions(rows, vocabularyLines, qaSettings, mediaDurationMs).map(({ captionId }) => captionId));
+    return rows.filter((caption) => !caption.approved && flagged.has(caption.id)).map(({ id }) => id);
+  }
+  function offerStructureUndo(edit: CaptionStructureEdit, previous: CaptionSegment[], recoveryStored: boolean, preferred?: string) {
+    const ticket = projectScope.current.capture();
+    const now = performance.now();
+    if (!projectScope.current.isCurrent(viewTicket)) return;
+    // Failed autosave is already paused until Retry, so local Undo has its
+    // usual toast lifetime without starting or reusing a save hold.
+    const localOnly = autosaveState === 'failed';
+    if (!localOnly && structureUndoDeadline.current !== null && now >= structureUndoDeadline.current) {
+      retireStructureUndo(ticket, 'deadline');
+      return;
+    }
+    retireStructureUndo(ticket, 'clear');
+    const saved = savedProject.current;
+    const offer = createStructureUndoOffer({
+      id: draftVersion.current, edit, previous, current: draftRef.current, ticket, generation: structureUndoGeneration.current,
+      recoveryStored, conflict: saveConflict || conflictedSave.current?.key === ticket.key,
+      serverDurationMs: saved?.pipelineCache?.normalizedAudioDurationMs ?? saved?.transcript?.timing?.audioDurationMs,
+      selectionAfter: preferred ? { anchor: preferred, end: preferred }
+        : reconcileCaptionSelection(draftRef.current, { anchor: selectionAnchor, end: selectionEnd }, playheadMs),
+    });
+    if (!offer) return;
+    structureUndoDeadline.current = localOnly ? null
+      : structureUndoHoldDeadline(structureUndoDeadline.current, { type: 'offer', now });
+    structureUndo.current = {
+      offer,
+      expired: false,
+      locale: interfaceLanguage,
+      message: t(`editor.structureUndo.${offer.kind}.message`, { number: offer.index + 1, next: offer.index + 2 }),
+      action: t('editor.structureUndo.action'),
+      actionLabel: t(`editor.structureUndo.${offer.kind}.action`),
+      dismissLabel: t('editor.structureUndo.dismiss'),
+    };
+    setStructureUndoToast(structureUndo.current);
+  }
+  function undoCaptionStructure(id?: number) {
+    const toast = structureUndo.current;
+    if (!toast || toast.expired || (id !== undefined && toast.offer.id !== id) || busy || compositionInProgress.current
+      || wordBatchMutation.current || mediaMutationInFlight.current || saveConflict
+      || (structureUndoDeadline.current !== null && performance.now() >= structureUndoDeadline.current)) return false;
+    const ticket = projectScope.current.capture();
+    const { offer } = toast;
+    if (conflictedSave.current?.key === ticket.key) return false;
+    let nextQueue: string[] = [];
+    const plan = planStructureUndo(draftRef.current, offer, {
+      ticket, generation: structureUndoGeneration.current, conflict: false, selection: { anchor: selectionAnchor, end: selectionEnd },
+      reviewQueue: reviewMode ? (rows) => (nextQueue = structureReviewQueue(rows)) : undefined,
+    });
+    const ownedFocus = retireStructureUndo(offer.ticket, 'clear');
+    if (!plan.ok) {
+      setNotice(t('editor.structureUndo.stale'));
+      return true;
+    }
+    const survivingIds = reviewMode ? nextQueue : plan.next.map(({ id }) => id);
+    // A keyboard Undo can remove the focused split/merged row. Keep focus
+    // on a stable control until the restored selection is mounted.
+    if (ownedFocus || editor.current?.preserveUndoRowFocus(survivingIds)) structureUndoFocus.current = ticket;
+    cancelPlayback();
+    const apply = () => updateDraft(plan.next, plan.preferred, 'structure');
+    if (editor.current) editor.current.preserveUndoViewport(survivingIds, apply);
+    else apply();
+    const message = t(`editor.structureUndo.${offer.kind}.restored`);
+    setNotice(reviewMode && !nextQueue.includes(plan.restoreId)
+      ? `${message} ${t('editor.structureUndo.showAll')}` : message);
+    return true;
+  }
+  useLayoutEffect(() => {
+    const ticket = structureUndoFocus.current;
+    structureUndoFocus.current = null;
+    if (ticket && projectScope.current.isCurrent(ticket)) editor.current?.restoreUndoFocus();
+  }, [draft]);
   const selectedReviewReasons = issueMap.get(selection.captions[0]?.id)?.reasons;
   const selectionIntent = useRef({ ids: [] as string[], startMs: 0, endMs: 0 });
   selectionIntent.current = { ids: [...selection.ids], startMs: selection.startMs, endMs: selection.endMs };
@@ -1792,6 +1924,7 @@ export default function App() {
     if (!project || !dirtyRef.current || compositionInProgress.current || wordBatchMutation.current || (mediaMutationInFlight.current && !forMediaReplacement)) return Promise.resolve(null);
     const targetProject = project;
     const ticket = projectScope.current.capture();
+    retireStructureUndo(ticket);
     const snapshot = draftRef.current;
     const version = draftVersion.current;
     const recovery = restoredRecovery.current?.key === ticket.key ? restoredRecovery.current : null;
@@ -1800,6 +1933,7 @@ export default function App() {
     // weakening a later request to record correction evidence.
     return captionSaveRequests.run({ ticket, snapshot, version, recovery,
       recordCorrections: !recovery && recordCorrections }, () => {
+      structureUndoDeadline.current = structureUndoHoldDeadline(structureUndoDeadline.current, { type: 'save-enqueued' });
       const capturedBasis = ordinarySaveBasis.current;
       let submitted = false;
       trackCaptionWrite(ticket.key, 1);
@@ -1817,6 +1951,9 @@ export default function App() {
             // Restored drafts still carry recovery-only learning semantics, but a
             // safe Appearance/context write may have advanced the saved revision.
             const expectedUpdatedAt = checkedSaveRevision(recovery?.basis ?? basis, await api.get(targetProject.id), 'captions');
+            // An older queued save can reach its PUT after a newer local edit
+            // offered Undo. Retire that offer at the write boundary as well.
+            retireStructureUndo(ticket);
             submitted = true;
             return api.saveCaptions(
               targetProject.id, snapshot,
@@ -1875,12 +2012,28 @@ export default function App() {
     });
   };
 
+  const structureUndoHeld = Boolean(structureUndoToast && !structureUndoToast.expired && structureUndoToast.offer.ticket === viewTicket);
+  const autosaveDeferred = textEditing || textComposing || autosaveState === 'failed' || autosaveState === 'saving' || groupingApplying;
+  const autosaveDeferredRef = useRef(autosaveDeferred);
+  useLayoutEffect(() => { autosaveDeferredRef.current = autosaveDeferred; }, [autosaveDeferred]);
   useEffect(() => {
-    if (!project || !dirty || textEditing || textComposing || autosaveState === 'failed' || autosaveState === 'saving' || groupingApplying || wordBatchMutation.current || mediaMutationInFlight.current) return;
-    const delay = profile?.preferences.autosaveDelayMs ?? 2200;
-    const timer = window.setTimeout(() => { void saveDraft(true, 'autosave', false); }, delay);
+    if (!project || !dirty) return;
+    const deadline = structureUndoDeadline.current;
+    const remaining = deadline === null ? Infinity : Math.max(0, deadline - performance.now());
+    const deferred = autosaveDeferred || wordBatchMutation.current || mediaMutationInFlight.current;
+    if (deferred && (deadline === null || (remaining === 0 && !structureUndoHeld))) return;
+    const delay = structureUndoHeld || deferred ? remaining : Math.min(profile?.preferences.autosaveDelayMs ?? 2200, remaining);
+    const timer = window.setTimeout(() => {
+      if (!projectScope.current.isCurrent(viewTicket) || !dirtyRef.current || deadline !== structureUndoDeadline.current) return;
+      const held = structureUndo.current;
+      if (deadline !== null && performance.now() >= deadline) retireStructureUndo(viewTicket, 'deadline');
+      else if (held?.offer.ticket === viewTicket && !held.expired) return;
+      if (autosaveDeferredRef.current || compositionInProgress.current || groupingInFlight.current
+        || wordBatchMutation.current || mediaMutationInFlight.current) return;
+      void saveDraft(true, 'autosave', false);
+    }, Math.ceil(delay));
     return () => window.clearTimeout(timer);
-  }, [draft, dirty, textEditing, textComposing, autosaveState, groupingApplying, busy, wordBatch.status, project?.id, profile?.preferences.autosaveDelayMs]);
+  }, [draft, dirty, autosaveDeferred, busy, wordBatch.status, mediaMutationStatus, viewTicket, project?.id, profile?.preferences.autosaveDelayMs, structureUndoHeld]);
 
   const syncCaptionWords = async (caption: CaptionSegment, signal?: AbortSignal) => {
     if (!project || busy || currentProjectActiveJob || caption.timingLocked) return null;
@@ -1958,6 +2111,7 @@ export default function App() {
     if (!project || wordBatchRunning.current || wordBatchRevoke.current || signal?.aborted) return;
     const target = project;
     const ticket = projectScope.current.capture();
+    if (intent === 'apply' || retry) retireStructureUndo(ticket);
     const expectedMedia = { filename: target.media.filename, size: target.media.size };
     const controller = new AbortController();
     const abort = () => controller.abort(signal?.reason);
@@ -2012,6 +2166,7 @@ export default function App() {
         candidates: (chunk, fetchSignal) => api.checkWordHighlightCandidates(target.id, expectedMedia, chunk, fetchSignal),
         inPublicationLane: async (operation) => Boolean(await queueSameMediaMutation(ticket, async () => {
           if (controller.signal.aborted || !highlightSavedWhenClean(ticket)) return false;
+          retireStructureUndo(ticket);
           const token = Symbol('word-highlight-publication');
           wordBatchMutation.current = token;
           const editRevision = draftEditRevision.current;
@@ -2040,7 +2195,10 @@ export default function App() {
             if (wordBatchMutation.current === token) wordBatchMutation.current = null;
           }
         })),
-        publish: (epoch, keys, requestId) => api.publishPreparedWordHighlights(target.id, expectedMedia, intent, epoch, keys, requestId, AbortSignal.timeout(20_000)),
+        publish: (epoch, keys, requestId) => {
+          retireStructureUndo(ticket);
+          return api.publishPreparedWordHighlights(target.id, expectedMedia, intent, epoch, keys, requestId, AbortSignal.timeout(20_000));
+        },
         readReceipt: (id) => api.readWordHighlightPublication(target.id, expectedMedia, id, AbortSignal.timeout(4_000)),
         readProject: () => api.get(target.id, AbortSignal.timeout(4_000)),
         onProgress: changeProgress,
@@ -2119,12 +2277,14 @@ export default function App() {
     if (!project || !wordBatchUndo || !highlightSavedWhenClean(wordBatchUndo.ticket) || wordBatchRevoke.current) return;
     revokeWordHighlights();
     const { ticket, applied } = wordBatchUndo;
+    retireStructureUndo(ticket);
     const target = project;
     const token = Symbol('word-highlight-undo');
     setBusy('notices.busy.undoWordHighlights');
     try {
       await queueSameMediaMutation(ticket, async () => {
         if (dirtyRef.current || compositionInProgress.current) return;
+        retireStructureUndo(ticket);
         wordBatchMutation.current = token;
         const editRevision = draftEditRevision.current;
         const reverse = applied.map(({ before, after }) => ({ before: after, after: before }));
@@ -2210,6 +2370,7 @@ export default function App() {
     pendingJobActionIds.current.add(id);
     appliedJobRead.current = ++jobReadGeneration.current;
     if (action === 'resume') {
+      if (requestedJob.projectId === project?.id) retireStructureUndo(projectScope.current.capture());
       trackedJobIds.current.add(id);
       // Resume retains the job's original input, not the current comparison draft.
       proposalJobRevisions.current.delete(id);
@@ -2581,6 +2742,17 @@ export default function App() {
       }
       if (command && event.key.toLowerCase() === 'f' && project) {
         event.preventDefault(); setShowFindReplace(true); return;
+      }
+      const offer = structureUndo.current;
+      if (command && event.key.toLowerCase() === 'z' && offer && !offer.expired && !event.repeat
+        && workspaceTool !== 'timeline' && workspaceTool !== 'appearance' && !proposal && !typing && target instanceof Element
+        && (target === document.body || target.closest('.caption-panel, [data-toast-timer="structure-undo"]'))
+        && !target.closest('input, textarea, select, [contenteditable="true"], video, audio, [data-media-preview-focus]')
+        && !Array.from(document.querySelectorAll('[role="menu"]')).some((menu) => menu.getClientRects().length
+          && getComputedStyle(menu).visibility === 'visible' && !menu.closest('[inert],[hidden],[aria-hidden="true"]'))
+        && !(CSS.supports('selector(:popover-open)') && document.querySelector(':popover-open'))) {
+        if (undoCaptionStructure()) event.preventDefault();
+        return;
       }
       // Native player controls retarget their keyboard events to the media host.
       // Keep their playback, volume and dismissal keys out of caption shortcuts.
@@ -3040,6 +3212,7 @@ export default function App() {
         || editRevision !== accepted.editRevision || contextRevision !== accepted.contextRevision)) {
         throw new Error(t('notices.media.savedProjectChangedAfterCheck'));
       }
+      replaceStructureUndoScope(ticket);
       projectScope.current.invalidate();
       ticket = projectScope.current.capture();
       setPendingMediaReplacement({ ...pending, ticket, audioConfirmation: undefined });
@@ -3101,6 +3274,7 @@ export default function App() {
       const ready = await mediaMutationBasis(target, ticket);
       editRevision = ready.editRevision;
       contextRevision = ready.contextRevision;
+      replaceStructureUndoScope(ticket);
       projectScope.current.invalidate();
       ticket = projectScope.current.capture();
       wordBatchController.current?.abort();
@@ -3203,11 +3377,17 @@ export default function App() {
       const fullDuration = targetProject.transcript?.timing?.audioDurationMs;
       if (legacy) {
         const { filename, size } = targetProject.media;
-        await startJob(intent, () => api.startTimingRebuild(targetProject.id, (saved ?? targetProject).updatedAt, { filename, size }), t('editor.generation.rebuildQueued'));
+        await startJob(intent, () => {
+          retireStructureUndo(intent.ticket);
+          return api.startTimingRebuild(targetProject.id, (saved ?? targetProject).updatedAt, { filename, size });
+        }, t('editor.generation.rebuildQueued'));
       } else if (hasHybrid && fullDuration) {
         await startJob(intent, () => api.startRegenerationJob(targetProject.id, 0, fullDuration, requestContext, { filename: targetProject.media.filename, size: targetProject.media.size }, targetProject.generationModel ?? 'automatic'), t('editor.generation.regenerationQueued'));
       } else {
-        await startJob(intent, () => api.startTranscribeJob(targetProject.id, requestContext, { filename: targetProject.media.filename, size: targetProject.media.size }, Boolean(targetProject.transcript), targetProject.generationModel ?? 'automatic'), t('editor.generation.generationQueued'));
+        await startJob(intent, () => {
+          retireStructureUndo(intent.ticket);
+          return api.startTranscribeJob(targetProject.id, requestContext, { filename: targetProject.media.filename, size: targetProject.media.size }, Boolean(targetProject.transcript), targetProject.generationModel ?? 'automatic');
+        }, t('editor.generation.generationQueued'));
       }
     } finally {
       generationPreparation.current = false;
@@ -3291,6 +3471,7 @@ export default function App() {
       return false;
     }
     const ticket = projectScope.current.capture();
+    if (dirtyRef.current) retireStructureUndo(ticket);
     const captionRevision = draftEditRevision.current;
     const contextRevision = accuracyDraft.current.editRevision;
     const appearanceRevision = currentAppearanceSave().revision;
@@ -3530,9 +3711,11 @@ export default function App() {
       if (!isCurrentOperation(intent) || (hadEdits && !saved)) return;
       if (dirtyRef.current) { setNotice(t('notices.grouping.newerEditsUnsaved')); return; }
       const version = draftVersion.current;
+      retireStructureUndo(ticket);
       // Share the save queue: a later edit-save cannot be overtaken by regrouping.
       const task = saveQueue.current.then(async () => {
         if (!isCurrentOperation(intent) || conflictedSave.current?.key === ticket.key) return;
+        retireStructureUndo(ticket);
         const result = await api.resegment(
           targetProject.id,
           mode,
@@ -3543,6 +3726,7 @@ export default function App() {
         if (!projectScope.current.isCurrent(ticket) || projectMediaKey(result) !== ticket.key) return;
         if (version !== draftVersion.current) {
           // The retained draft still descends from the pre-grouping captions.
+          replaceStructureUndoScope(ticket);
           rememberSavedCaptions(result, false);
           captureUnfinishedRecovery();
           setNotice(t('notices.grouping.savedWithNewerEdits'));
@@ -3645,6 +3829,7 @@ export default function App() {
     const ticket = projectScope.current.capture();
     const editRevision = draftEditRevision.current;
     const draftWasDirty = dirtyRef.current;
+    if (mode !== 'reject') retireStructureUndo(ticket);
     setBusy(mode === 'reject' ? 'notices.busy.discardingProposal' : 'notices.busy.applyingRegeneration');
     setError('');
     try {
@@ -3652,6 +3837,7 @@ export default function App() {
         ticket,
         async () => {
           const observation = accuracyDraft.current.capture(ticket);
+          if (mode !== 'reject') retireStructureUndo(ticket);
           const next = await api.applyRegenerationProposal(project.id, proposal.id, mode, editedText);
           publishContextProject(next, observation, false, mode !== 'reject');
           return next;
@@ -3687,12 +3873,14 @@ export default function App() {
       if (!isCurrentOperation(intent) || (hadUnsavedEdits && !saved)) return;
       if (dirtyRef.current) { setNotice(t('notices.grouping.spacingUnsaved')); return; }
       const editRevision = draftEditRevision.current;
+      retireStructureUndo(ticket);
       const result = await queueSameMediaMutation(ticket, () => withCaptionAppearanceBarrier(targetProject.id, async () => {
         if (!isCurrentOperation(intent)) return null;
         const basis = ordinarySaveBasis.current;
         const latest = await api.get(targetProject.id);
         if (!isCurrentOperation(intent)) return null;
         const expectedUpdatedAt = checkedSaveRevision(basis, latest, 'captions');
+        retireStructureUndo(ticket);
         return api.normalizeKhmerSpacing(targetProject.id, {
           filename: targetProject.media.filename, size: targetProject.media.size,
         }, expectedUpdatedAt);
@@ -3738,12 +3926,14 @@ export default function App() {
       if (!isCurrentOperation(intent) || (hadUnsavedEdits && !saved)) return;
       if (dirtyRef.current) { setNotice(t('notices.timing.cleanupUnsaved')); return; }
       const editRevision = draftEditRevision.current;
+      retireStructureUndo(ticket);
       const result = await queueSameMediaMutation(ticket, () => withCaptionAppearanceBarrier(targetProject.id, async () => {
         if (!isCurrentOperation(intent)) return null;
         const basis = ordinarySaveBasis.current;
         const latest = await api.get(targetProject.id);
         if (!isCurrentOperation(intent)) return null;
         const expectedUpdatedAt = checkedSaveRevision(basis, latest, 'captions');
+        retireStructureUndo(ticket);
         return api.postprocessTiming(targetProject.id, qaSettings, {
           filename: targetProject.media.filename, size: targetProject.media.size,
         }, expectedUpdatedAt);
@@ -3951,11 +4141,13 @@ export default function App() {
     handoffRequest.current = controller;
     setCaptionHandoffWorking(true);
     setError('');
+    retireStructureUndo(pending.ticket);
     try {
       // Reuse the History/save acknowledgement lane. Once a replacement has been
       // submitted, finish reconciling it even if the preview is dismissed.
       await queueSameMediaMutation(pending.ticket, async () => {
         if (!valid() || controller.signal.aborted) return;
+        retireStructureUndo(pending.ticket);
         const result = await captionHandoffApi.restore(target.id, pending.data, pending.basis, pending.preview.candidateDigest);
         const published = publishSameMediaMutation(result, pending.ticket, pending.editRevision, false,
           t('notices.transfer.restoredWithNewerEdits'));
@@ -4304,8 +4496,10 @@ export default function App() {
       if (!projectScope.current.isCurrent(ticket) || (hadUnsavedEdits && !saved)) return;
       if (dirtyRef.current) { setNotice(t('notices.history.newerEditsUnsaved')); return; }
       const editRevision = draftEditRevision.current;
+      retireStructureUndo(ticket);
       const result = await queueSameMediaMutation(ticket, async () => {
         const observation = accuracyDraft.current.capture(ticket);
+        retireStructureUndo(ticket);
         const restored = await api.restoreHistory(targetProject.id, historyId, { filename: targetProject.media.filename, size: targetProject.media.size });
         publishContextProject(restored, observation, false, true);
         return restored;
@@ -4336,9 +4530,13 @@ export default function App() {
   const reviewCaptionNumber = useMemo(() => stage === 'review'
     ? draft.findIndex(({ id }) => id === selection.ids[0]) + 1 : 0, [stage, draft, selection.ids]);
   const usesReviewFooter = stage === 'review' && riskyIds.length > 0;
+  const lastRevealedReviewUndo = useRef<typeof reviewUndo>(null);
+  const structureUndoActionId = structureUndoHeld ? structureUndoToast?.offer.id : undefined;
   useLayoutEffect(() => {
-    if (!reviewUndo || !usesReviewFooter || !window.matchMedia('(max-width: 1199px)').matches) return;
-    const button = reviewUndoAction.current;
+    const approvalChanged = lastRevealedReviewUndo.current !== reviewUndo;
+    lastRevealedReviewUndo.current = reviewUndo;
+    if ((!reviewUndo && !structureUndoActionId) || !usesReviewFooter || !window.matchMedia('(max-width: 1199px)').matches) return;
+    const button = (approvalChanged && reviewUndo ? reviewUndoAction.current : structureUndoAction.current) ?? reviewUndoAction.current;
     const stack = button?.closest<HTMLElement>('.toast-stack');
     if (!button || !stack) return;
     // A new Undo must be reachable while its short timer runs. Scroll only
@@ -4371,7 +4569,7 @@ export default function App() {
     }
     timeout = window.setTimeout(stop, 250);
     return stop;
-  }, [reviewUndo, usesReviewFooter]);
+  }, [reviewUndo, structureUndoActionId, usesReviewFooter]);
   const previousFirstWatchTool = useRef(workspaceTool);
   useEffect(() => {
     const toolChanged = previousFirstWatchTool.current !== workspaceTool;
@@ -4823,6 +5021,15 @@ export default function App() {
     {mediaUndoNotice?.key === mediaKey && <div className="toast notice replacement-edit-recovery" role="status"><span>{t('notices.media.savedForRecovery')}</span><button className="toast-action" disabled={Boolean(busy || mediaMutationStatus)} onClick={openMediaBackups}>{t('notices.media.undoReplacement')}</button><button aria-label={t('notices.media.dismissRecovery')} onClick={() => setMediaUndoNotice(null)}><X size={14}/></button></div>}
     {replacementEditRecoveries.map((recovery) => <div key={recovery.id} className="toast notice replacement-edit-recovery" role="status"><span>{tr('notices.media.editsBelongToPrevious', { filename: recovery.sourceMedia.originalName }, {})}</span><button className="toast-action" onClick={() => void copyReplacementEdits(recovery)}>{t('notices.media.copyRecovery')}</button><button aria-label={t('notices.media.dismissFileRecovery', { filename: recovery.sourceMedia.originalName })} onClick={() => setReplacementEditRecoveries((current) => current.filter((item) => item.id !== recovery.id))}><X size={14}/></button></div>)}
     {reviewUndo && <div className="toast notice review-undo-toast" data-toast-timer="review-undo"><span>{reviewUndo.message}</span><button ref={reviewUndoAction} className="toast-action" onClick={undoReviewApproval}>{t('review.undo.action')}</button><button aria-label={t('review.undo.dismiss')} onClick={() => setReviewUndo(null)}><X size={14}/></button></div>}
+    {structureUndoToast && !saveConflict && structureUndoToast.offer.ticket === viewTicket && <div key="structure-undo" ref={structureUndoToastElement} lang={structureUndoToast.locale}
+      className="toast notice structure-undo-toast" data-toast-timer="structure-undo">
+      <span>{structureUndoToast.message}</span>
+      {!structureUndoToast.expired && <button ref={structureUndoAction} type="button" className="toast-action"
+        aria-label={structureUndoToast.actionLabel}
+        aria-disabled={Boolean(busy || textComposing || wordBatchMutation.current || mediaMutationInFlight.current) || undefined}
+        onClick={() => undoCaptionStructure(structureUndoToast.offer.id)}>{structureUndoToast.action}</button>}
+      <button type="button" aria-label={structureUndoToast.dismissLabel} onClick={() => retireStructureUndo(viewTicket, 'dismiss')}><X size={14}/></button>
+    </div>}
     {notice && <div className="toast notice" role="status" data-toast-timer="notice"><span data-server-text={noticeServerText || undefined}>{notice}</span><button aria-label={t('common.toast.dismissNotice')} onClick={() => setNotice('')}><X size={14}/></button></div>}
   </ToastStack>;
 

@@ -1,4 +1,25 @@
 export const editor = {
+  structureUndo: {
+    action: "Undo",
+    dismiss: "Dismiss caption edit notice",
+    stale: "Those captions changed, so this edit can't be undone. Your newer edits were kept. Check History for an earlier version.",
+    showAll: "Show all captions to view it.",
+    remove: {
+      message: "Caption {number} deleted.",
+      action: "Undo caption deletion",
+      restored: "Caption restored.",
+    },
+    split: {
+      message: "Caption {number} split into 2 captions.",
+      action: "Undo caption split",
+      restored: "Split undone.",
+    },
+    merge: {
+      message: "Merged captions {number} and {next}.",
+      action: "Undo caption merge",
+      restored: "Merge undone.",
+    },
+  },
   tools: {
     activeJobs: "{count} active",
     open: "Open project tools",

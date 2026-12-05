@@ -3,6 +3,7 @@ export const guideMessages = {
   issues: '{count} to check.',
   shortcutSave: 'Save edits',
   shortcutFind: 'Correct everywhere',
+  shortcutStructureUndo: 'Undo the latest caption deletion, split, or merge while its notice is open',
   shortcutPlay: 'Play / pause',
   shortcutReplay: 'Replay selection',
   shortcutEdit: 'Edit selected caption',

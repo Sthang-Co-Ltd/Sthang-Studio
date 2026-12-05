@@ -179,8 +179,8 @@
   }
   .review-footer-time{margin-inline-start:auto}
   .review-position-footer + .toast-stack>.toast-slot:only-child{margin-block:auto}
-  .review-position-footer + .toast-stack .review-undo-toast{padding-block:4px}
-  .review-position-footer + .toast-stack .review-undo-toast>button{min-height:44px;min-width:44px}
+  .review-position-footer + .toast-stack :is(.review-undo-toast,.structure-undo-toast){padding-block:4px}
+  .review-position-footer + .toast-stack :is(.review-undo-toast,.structure-undo-toast)>button{min-height:44px;min-width:44px}
   .workspace.refined-workspace.has-persistent-recovery .stage-column .media-stage{height:clamp(120px,24dvh,240px)}
   .workspace.refined-workspace.has-persistent-recovery :is(.inspector-content :is(button,input,textarea,select,summary,canvas),[data-workspace-close]){scroll-margin-top:calc(clamp(120px,24dvh,240px) + 112px)}
   /* Native keyboard focus must account for evidence that covers the outer
