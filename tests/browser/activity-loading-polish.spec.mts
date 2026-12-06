@@ -137,6 +137,7 @@ for (const [label, module, loaded] of [
     const loading = page.locator('.workspace-loading');
     await expect(loading.getByText(`Opening ${label}…`, { exact: true })).toBeVisible();
     await expect(loading).toHaveAttribute('role', 'status');
+    expect(await loading.evaluate((node) => getComputedStyle(node).animationName)).not.toMatch(/studio-workspace-/);
     await expect(loading.locator('button,input,[tabindex]')).toHaveCount(0);
     await expect(loading.locator('.workspace-loading-shape')).toHaveAttribute('aria-hidden', 'true');
     expect(await loading.evaluate((node) => Boolean(node.closest('.inspector-content')))).toBe(true);
@@ -155,6 +156,8 @@ for (const [label, module, loaded] of [
     await page.screenshot({ path: info.outputPath(`loading-${module}.png`) });
     gate.resolve();
     await expect(page.locator(loaded)).toBeVisible(); await expect(loading).toHaveCount(0);
+    const animatedPanel = label === 'Fine timing' ? page.locator('.waveform-card.fine-timing') : page.locator(loaded);
+    await expect(animatedPanel).toHaveCSS('animation-name', label === 'Fine timing' ? 'studio-workspace-fade' : 'studio-workspace-open');
     if (label !== 'Fine timing') expect(await media.boundingBox()).toEqual(during);
     expect(await page.evaluate(() => (window as any).__loadingEvidence.every((node: Element, i: number) => node === document.querySelector(i ? '.caption-panel' : 'video')))).toBe(true);
     await page.getByRole('button', { name: 'Close tool', exact: true }).click();

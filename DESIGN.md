@@ -703,7 +703,8 @@ Escape cannot close it; leaving that field clears stale composition ownership.
 - Respect `prefers-reduced-motion` while preserving state feedback.
 - A newly opened workspace panel enters once from the side of the control the
   user moved toward (captions tools, then Review, Appearance, Export), or rises
-  when no workspace was open. Fine timing only fades, because its handles must
+  when no workspace was open. Lazy-loading placeholders stay still, and slides
+  stay inside the narrow workbench gutter. Fine timing only fades, because its handles must
   stay where they look. Never animate height, the media canvas, or the caption
   list, and never leave a transform on a settled panel.
 - Text contrast should meet WCAG AA wherever practical.
