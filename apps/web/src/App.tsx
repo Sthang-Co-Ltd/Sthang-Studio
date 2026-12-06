@@ -190,7 +190,8 @@ function withCaptionWordTimings(project: CaptionProject): CaptionProject {
   return hydrateCaptionWordTimings(project);
 }
 
-type WorkspaceTool = 'review' | 'timeline' | 'accuracy' | 'rhythm' | 'appearance' | 'details' | 'export' | null;
+const workspaceToolOrder = ['timeline', 'accuracy', 'rhythm', 'details', 'review', 'appearance', 'export'] as const;
+type WorkspaceTool = (typeof workspaceToolOrder)[number] | null;
 type Stage = 'captions' | 'review' | 'appearance' | 'export';
 
 interface PendingCaptionImport {
@@ -530,6 +531,16 @@ export default function App() {
   const proposalJobRevisions = useRef(new Map<string, number>());
   const [showGuide, setShowGuide] = useState(false);
   const [workspaceTool, setWorkspaceTool] = useState<WorkspaceTool>(null);
+  const lastWorkspaceEntry = useRef<{ tool: WorkspaceTool; direction: 'open' | 'forward' | 'back' }>({ tool: null, direction: 'open' });
+  const previousTool = lastWorkspaceEntry.current.tool;
+  let workspaceEnter = lastWorkspaceEntry.current.direction;
+  if (workspaceTool !== previousTool) {
+    if (!workspaceTool || !previousTool) workspaceEnter = 'open';
+    else workspaceEnter = workspaceToolOrder.indexOf(workspaceTool) > workspaceToolOrder.indexOf(previousTool) ? 'forward' : 'back';
+  }
+  useLayoutEffect(() => {
+    lastWorkspaceEntry.current = { tool: workspaceTool, direction: workspaceEnter };
+  }, [workspaceTool, workspaceEnter]);
   const editorLayout = useRef<EditorLayoutHandle>(null);
   const [arrangeSupported] = useState(() => editorReorderSupported() && editorPopoverAvailable());
   const [mediaShape, setMediaShape] = useState<{ key: string; landscape: boolean } | null>(null);
@@ -5147,6 +5158,7 @@ export default function App() {
 
     <EditorLayout
       tool={proposal ? 'proposal' : workspaceTool}
+      workspaceEnter={workspaceTool && !proposal ? workspaceEnter : undefined}
       title={proposal ? t('workspace.compare') : workspaceTool ? t(({ review: 'editor.header.review', timeline: 'workspace.fineTiming', accuracy: 'workspace.accuracy', rhythm: 'grouping.title', appearance: 'editor.header.appearance', details: 'editor.tools.technical', export: 'editor.header.export' } as const)[workspaceTool]) : exportRepair ? t('export.repair.label') : t('editor.generation.generate')}
       open={Boolean(proposal || workspaceTool || !hasHybrid || exportRepair && projectScope.current.isCurrent(exportRepair.ticket))}
       onClose={proposal ? () => { closeComparison(); setNotice(t('notices.compare.closed')); } : workspaceTool ? () => chooseWorkspaceTool(workspaceTool) : exportRepair ? () => setExportRepair(null) : undefined}
