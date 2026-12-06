@@ -36,15 +36,16 @@
   [data-workspace-enter="forward"] { --workspace-entry: studio-workspace-forward; }
   [data-workspace-enter="back"] { --workspace-entry: studio-workspace-back; }
   [data-workspace-enter="open"] { --workspace-entry: studio-workspace-open; }
-  [data-workspace-enter] > :is(.review-card.review-active, .muted-copy, .caption-appearance-workspace, .export-workspace, .accuracy-card, .controls-card, .timing-card) {
-    animation: var(--workspace-entry) var(--studio-motion-in) var(--studio-motion-ease);
+  [data-workspace-enter] { --workspace-entry-duration: 300ms; --workspace-entry-ease: cubic-bezier(.22,1,.36,1); }
+  [data-workspace-enter] > :is(.review-card.review-active, .muted-copy, .caption-appearance-workspace, .export-workspace, .accuracy-card, .controls-card, .timing-card, .workspace-loading) {
+    animation: var(--workspace-entry) var(--workspace-entry-duration) var(--workspace-entry-ease);
   }
   [data-workspace-enter] > .waveform-card.fine-timing {
-    animation: studio-workspace-fade var(--studio-motion-in) var(--studio-motion-ease);
+    animation: studio-workspace-fade var(--workspace-entry-duration) var(--workspace-entry-ease);
   }
-  @keyframes studio-workspace-forward { from { opacity: 0; transform: translateX(12px); } }
-  @keyframes studio-workspace-back { from { opacity: 0; transform: translateX(-12px); } }
-  @keyframes studio-workspace-open { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes studio-workspace-forward { from { opacity: 0; transform: translateX(32px); } }
+  @keyframes studio-workspace-back { from { opacity: 0; transform: translateX(-32px); } }
+  @keyframes studio-workspace-open { from { opacity: 0; transform: translateY(12px); } }
   @keyframes studio-workspace-fade { from { opacity: 0; } }
 }
 
