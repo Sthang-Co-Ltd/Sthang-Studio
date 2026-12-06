@@ -201,3 +201,24 @@ test('background text-commit saving stays quiet', async ({ page }) => {
   await expect(save(page)).toContainText('Saved');
   await expect(save(page)).not.toHaveAttribute('data-save-confirmed');
 });
+
+test('forward workspace entry does not expand the narrow workbench horizontally', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 390, height: 1000 });
+  await openProject(page);
+  await page.addStyleTag({ content: '.inspector-content[data-workspace-enter] { --workspace-entry-duration: 10s !important; }' });
+  await page.getByRole('button', { name: 'Accuracy', exact: true }).click();
+  await page.getByRole('button', { name: 'Caption grouping', exact: true }).evaluate((button: HTMLElement) => button.click());
+  const widths = await page.locator('.inspector-content > .controls-card').evaluate((panel) => {
+    const motion = panel.getAnimations().find((animation) =>
+      animation instanceof CSSAnimation && animation.animationName === 'studio-workspace-forward');
+    if (!motion) throw new Error('Expected the forward workspace entrance');
+    const workbench = panel.closest('.editor-workbench')!;
+    motion.pause();
+    motion.currentTime = 0;
+    const entering = workbench.scrollWidth;
+    motion.finish();
+    return { entering, settled: workbench.scrollWidth };
+  });
+  expect(widths.entering).toBe(widths.settled);
+});
