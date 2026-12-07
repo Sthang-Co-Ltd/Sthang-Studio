@@ -11,6 +11,7 @@ import {
   buildCaptionWordTiming,
   createUntimedCaptionWordTiming,
   editCaptionWord,
+  preserveManualCaptionWords,
   reconcileCaptionWordTiming,
   repairSmallWordTimingBoundaries,
   resolveCaptionWordTiming,
@@ -75,6 +76,21 @@ test('repair respects manual anchors and leaves uncertain, large, or proportiona
   assert.equal(tryRepair(manual, { ...last, startMs: 1_330, endMs: 1_390 }), undefined);
   assert.equal(tryRepair(manual, { ...last, startMs: 1_337, source: 'manual' }), undefined);
   assert.equal(tryRepair({ ...first, startMs: 999, source: 'estimated' }), undefined);
+});
+
+test('remeasured word timing preserves an existing manual anchor', () => {
+  const cue = caption({ approved: true });
+  const [first, second] = sourceTokens();
+  const measured = buildCaptionWordTiming(cue, [first, second]);
+  const prior = buildCaptionWordTiming(cue, [first, { ...second, timingSource: 'interpolated', alignmentScore: 0 }]);
+  assert.ok(measured && prior);
+  const anchor = { ...prior.words[0], id: 'manual-anchor', source: 'manual' as const, startMs: first.startMs + 20 };
+  cue.wordTiming = { ...prior, words: [anchor, prior.words[1]] };
+
+  const wordTiming = preserveManualCaptionWords(cue, measured);
+  assert.deepEqual(wordTiming?.words, [anchor, measured.words[1]]);
+  assert.equal(resolveCaptionWordTiming({ ...cue, wordTiming }).state, 'ready');
+  assert.equal(resolveCaptionWordTiming(cue).state, 'partial');
 });
 
 test('builds exact grapheme-safe UTF-16 offsets and requires exact contiguous token text', () => {

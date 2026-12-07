@@ -88,6 +88,29 @@ test('a run-level 503 pauses without contacting candidates or publishing', async
   assert.deepEqual(pass.publications, []);
 });
 
+for (const [failure, reason, error] of [
+  ['connection loss', 'connection', new TypeError('Private transport detail')],
+  ['missing project', 'project-changed', new ApiRequestError('Private response detail', 404)],
+  ['stale project', 'project-changed', new ApiRequestError('Private response detail', 409)],
+  ['missing source precondition', 'project-changed', new ApiRequestError('Private response detail', 428)],
+] as const) {
+  test('the bulk pass stops before publication on ' + failure, async () => {
+    const pass = setup(Array.from({ length: 65 }, (_, index) => cue(String(index), index * 300)));
+    const prepareCandidates = pass.options.candidates;
+    let requests = 0;
+    pass.options.candidates = (ids, signal) => {
+      if (++requests === 2) throw error;
+      return prepareCandidates(ids, signal);
+    };
+
+    assert.equal(await pass.run(), undefined);
+    assert.equal(requests, 2);
+    assert.deepEqual(pass.states.at(-1), { status: 'paused', total: 65, completed: 32, pauseReason: reason });
+    assert.deepEqual(pass.publications, []);
+    assert.deepEqual(pass.adopted, []);
+  });
+}
+
 test('a busy job pauses and retries the blocked call once', async () => {
   const pass = setup();
   let prepares = 0;
