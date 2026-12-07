@@ -37,10 +37,10 @@
   [data-workspace-enter="back"] { --workspace-entry: studio-workspace-back; }
   [data-workspace-enter="open"] { --workspace-entry: studio-workspace-open; }
   [data-workspace-enter] { --workspace-entry-shift: 32px; --workspace-entry-duration: 300ms; --workspace-entry-ease: cubic-bezier(.22,1,.36,1); }
-  /* Narrow layouts scroll the whole workbench; keep the slide within its gutter. */
+  /* Keep narrow-layout touch targets stationary throughout every entrance. */
   @media (max-width: 1199px) {
-    [data-workspace-enter] { --workspace-entry-shift: 12px; }
-    /* Keep touch targets stationary when opening a tool from the closed state. */
+    [data-workspace-enter="forward"],
+    [data-workspace-enter="back"],
     [data-workspace-enter="open"] { --workspace-entry: studio-workspace-fade; }
   }
   [data-workspace-enter] > :is(.review-card.review-active, .muted-copy, .caption-appearance-workspace, .export-workspace, .accuracy-card, .controls-card, .timing-card) {
