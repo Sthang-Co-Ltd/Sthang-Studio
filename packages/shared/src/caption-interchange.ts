@@ -1,7 +1,7 @@
 import { captionRenderTime, DEFAULT_CAPTION_APPEARANCE, type CaptionAppearance } from './caption-settings.js';
 import type { CaptionSegment, TimingQuality, TimingSource } from './index.js';
 import {
-  CAPTION_DATA_LIMITS, compileHighlightPlan, hasWordTimingEvidence, resolveCaptionWordTiming,
+  CAPTION_DATA_LIMITS, hasWordTimingEvidence, resolveCaptionWordTiming,
   resolveWordExport, validateMarkedWordTiming,
   type CaptionDataWord, type CaptionDataWordTiming, type CaptionWordSource, type CaptionWordTiming,
 } from './word-timing.js';
@@ -34,24 +34,6 @@ export interface CaptionSerializationResult {
   mimeType: string;
   extension: string;
   warnings: CaptionInterchangeWarning[];
-}
-
-export interface CaptionInterchangeIssue {
-  captionIndex: number;
-  code: 'invalid-cue' | 'empty-text' | 'word-timing-missing' | 'word-timing-partial' | 'word-timing-stale';
-  severity: 'error' | 'warning';
-  message: string;
-}
-
-export interface CaptionInterchangeAnalysis {
-  captionCount: number;
-  nonemptyCaptionCount: number;
-  readyWordCaptionCount: number;
-  partialWordCaptionCount: number;
-  missingWordCaptionCount: number;
-  staleWordCaptionCount: number;
-  totalWordCount: number;
-  issues: CaptionInterchangeIssue[];
 }
 
 export interface CaptionDataCue {
@@ -669,52 +651,6 @@ export function captionFileBlockers(input: CaptionInterchangeInput, format: Capt
     catch (error) { add(null, 'data', error); }
   }
   return issues;
-}
-
-export function analyzeCaptionInterchange(captions: CaptionSegment[]): CaptionInterchangeAnalysis {
-  const issues: CaptionInterchangeIssue[] = [];
-  let nonemptyCaptionCount = 0;
-  let readyWordCaptionCount = 0;
-  let partialWordCaptionCount = 0;
-  let missingWordCaptionCount = 0;
-  let staleWordCaptionCount = 0;
-  let totalWordCount = 0;
-  captions.forEach((caption, index) => {
-    if (typeof caption.text === 'string' && caption.text.trim()) nonemptyCaptionCount += 1;
-    else issues.push({ captionIndex: index, code: 'empty-text', severity: 'error', message: 'Caption has no text.' });
-    if (!validMs(caption.startMs) || !validMs(caption.endMs) || caption.endMs <= caption.startMs) issues.push({ captionIndex: index, code: 'invalid-cue', severity: 'error', message: 'Caption timing is invalid.' });
-    if (hasWordTimingEvidence(caption.wordTiming)) {
-      const plan = compileHighlightPlan(caption, 'measured-and-manual');
-      const wordExport = resolveWordExport(caption);
-      totalWordCount += plan.spokenUnits;
-      if (wordExport.ready) readyWordCaptionCount += 1;
-      else if (plan.issues.some((issue) => issue.code === 'stale')) {
-        staleWordCaptionCount += 1;
-        issues.push({ captionIndex: index, code: 'word-timing-stale', severity: 'error', message: wordExport.reason });
-      } else if (plan.coverage === 'none') {
-        missingWordCaptionCount += 1;
-        issues.push({ captionIndex: index, code: 'word-timing-missing', severity: 'warning', message: wordExport.reason });
-      } else {
-        partialWordCaptionCount += 1;
-        issues.push({ captionIndex: index, code: 'word-timing-partial', severity: 'warning', message: wordExport.reason });
-      }
-      return;
-    }
-    const resolved = resolveCaptionWordTiming(caption);
-    totalWordCount += resolved.words.length;
-    if (resolved.state === 'ready') readyWordCaptionCount += 1;
-    else if (resolved.state === 'partial') {
-      partialWordCaptionCount += 1;
-      issues.push({ captionIndex: index, code: 'word-timing-partial', severity: 'warning', message: resolved.reason || 'Word timing needs review.' });
-    } else if (resolved.state === 'missing') {
-      missingWordCaptionCount += 1;
-      issues.push({ captionIndex: index, code: 'word-timing-missing', severity: 'warning', message: 'Word timing is not available.' });
-    } else {
-      staleWordCaptionCount += 1;
-      issues.push({ captionIndex: index, code: 'word-timing-stale', severity: 'error', message: resolved.reason || 'Word timing is stale or malformed.' });
-    }
-  });
-  return { captionCount: captions.length, nonemptyCaptionCount, readyWordCaptionCount, partialWordCaptionCount, missingWordCaptionCount, staleWordCaptionCount, totalWordCount, issues };
 }
 
 export function serializeCaptionFile(input: CaptionInterchangeInput, format: SharedCaptionFileFormat): CaptionSerializationResult {

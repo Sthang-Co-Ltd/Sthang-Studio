@@ -156,10 +156,6 @@ function portableSnapshot(project: CaptionProject, durationMs?: number) {
   return createCaptionData(interchangeInput(hydrateCaptionWordTimings(project), durationMs));
 }
 
-export function captionHandoffCaptionDigest(captions: CaptionSegment[]) {
-  return sha256(createCaptionData({ captions }).captions);
-}
-
 export function captionHandoffRevision(project: CaptionProject, durationMs = captionFileDurationMs(project)) {
   const snapshot = portableSnapshot(project, durationMs);
   return sha256({

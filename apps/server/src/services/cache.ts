@@ -185,15 +185,6 @@ export async function readStageCache<T>(projectId: string, name: 'gemini' | 'tim
   }
 }
 
-export async function cacheDuration(projectId: string) {
-  const filePath = path.join(projectCacheDir(projectId), 'normalized.wav');
-  try {
-    return (await waveDurationMs(filePath)) ?? await probeDurationMs(filePath);
-  } catch {
-    return null;
-  }
-}
-
 export async function invalidateProjectCache(projectId: string) {
   const { invalidateVideoExportCapabilityCache } = await import('./video-export.js');
   invalidateVideoExportCapabilityCache();

@@ -3,7 +3,6 @@ import { deleteProject } from './project-bin.js';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { nanoid } from 'nanoid';
 import { serializeSrt, hasWordTimingEvidence, reconcileCaptionWordTiming, resolveCaptionWordTiming, validateMarkedWordTiming,
   type CaptionProject, type CaptionSegment, type CaptionMode, type CaptionWord, type QaProfileSettings, type RegenerationApplyMode } from '@kcs/shared';
 import { config } from '../config.js';
@@ -37,7 +36,7 @@ import { jobAdmission, JobAdmissionError } from '../services/job-admission.js';
 import { jobStore } from '../services/job-store.js';
 import { isCaptionGenerationModel } from '../services/generation-settings.js';
 import { MediaCompatibilityError } from '../services/media-compatibility.js';
-import { assertRetainedTimingCanBeDerived, MediaAlignmentUnverifiedError } from '../services/media-alignment.js';
+import { MediaAlignmentUnverifiedError } from '../services/media-alignment.js';
 import {
   replaceProjectMedia, restoreProjectMedia, listMediaReplacements, discardMediaReplacement,
   MediaReplacementError, type MediaReplacementMode,
