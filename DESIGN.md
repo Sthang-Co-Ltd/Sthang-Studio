@@ -701,6 +701,13 @@ Escape cannot close it; leaving that field clears stale composition ownership.
 - Every interactive control needs a visible `:focus-visible` state.
 - Never communicate state through color alone; pair color with copy, icon, or `aria-pressed`.
 - Respect `prefers-reduced-motion` while preserving state feedback.
+- A newly opened workspace panel enters once from the side of the control the
+  user moved toward (captions tools, then Review, Appearance, Export). When no
+  workspace was open, the panel rises on wide layouts and fades in place on
+  narrow layouts so touch targets stay stationary. Lazy-loading placeholders
+  stay still, and slides stay inside the narrow workbench gutter. Fine timing
+  only fades so its handles stay where they look. Never animate height, the
+  media canvas, or the caption list, or leave a transform on a settled panel.
 - Text contrast should meet WCAG AA wherever practical.
 
 ## Overlays and messages

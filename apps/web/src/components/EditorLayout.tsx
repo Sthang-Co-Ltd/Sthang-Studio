@@ -19,6 +19,7 @@ export interface EditorLayoutHandle { openArrangement(anchor: HTMLElement): void
 interface Props {
   preview: ReactNode; toolbar: ReactNode; captions: ReactNode; children: ReactNode;
   tool: string | null; title: string; open: boolean; onClose?: () => void;
+  workspaceEnter?: 'open' | 'forward' | 'back';
   getCloseFocusTarget?: (fallback: HTMLButtonElement | null) => HTMLElement | null;
   mode: EditorLayoutMode; enlargeAvailable: boolean; arrangeSupported: boolean; ref?: Ref<EditorLayoutHandle>;
 }
@@ -28,7 +29,7 @@ interface ResizeGesture {
 }
 
 /** Content never changes parent or DOM position. Grid and reading flow own the arrangement. */
-export function EditorLayout({ preview, toolbar, captions, children, tool, title, open, onClose, getCloseFocusTarget, mode, enlargeAvailable, arrangeSupported, ref }: Props) {
+export function EditorLayout({ preview, toolbar, captions, children, tool, workspaceEnter, title, open, onClose, getCloseFocusTarget, mode, enlargeAvailable, arrangeSupported, ref }: Props) {
   const { t } = useI18n();
   const workbench = useRef<HTMLDivElement | null>(null);
   const [captionListFocused, setCaptionListFocused] = useState(false);
@@ -241,7 +242,7 @@ export function EditorLayout({ preview, toolbar, captions, children, tool, title
               if (target?.isConnected) target.focus();
             });
           }}><X size={14}/>{t('workspace.close')}</button>}</div>
-          <div className="inspector-content">{children}</div>
+          <div className="inspector-content" data-workspace-enter={workspaceEnter}>{children}</div>
         </aside>
         <div ref={setDock} className="editor-timing-dock" hidden={!docked} role="region" aria-label={t('workspace.audioTiming')}/>
         <div className="editor-panel-placeholder" hidden={!headerDrag.lifted} aria-hidden="true"><span>{headerDrag.lifted && t(PANE_LABELS[headerDrag.lifted])}</span></div>
