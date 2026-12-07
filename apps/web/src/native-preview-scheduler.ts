@@ -1,9 +1,16 @@
 import type { CaptionRenderState } from '@kcs/shared';
+import { captionPreviewMode } from './caption-preview-motion.js';
 import { captionPreviewLookahead, captionPreviewPaintKey } from './caption-preview-plan.js';
 
 export interface NativePreviewBatch {
   kind: 'current' | 'prefetch' | 'catchup';
   states: CaptionRenderState[];
+}
+
+export function leadingNativePreviewModeBatch(batch: NativePreviewBatch): NativePreviewBatch {
+  const mode = captionPreviewMode(batch.states[0]);
+  const nextMode = batch.states.findIndex((state) => captionPreviewMode(state) !== mode);
+  return nextMode === -1 ? batch : { ...batch, states: batch.states.slice(0, nextMode) };
 }
 
 // Bound the searched window as well as each HTTP batch. Otherwise, after an
