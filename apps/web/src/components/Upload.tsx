@@ -214,6 +214,9 @@ export function Upload({ onUpload, onCheckAttempt, onOpenRecovered, busy, disabl
         if (target instanceof Node || !dragDepth.current) clearDrag();
       }}
       onDrop={event=>{event.preventDefault();accept(Array.from(event.dataTransfer.files));}}>
+      <svg className="upload-drag-rim" aria-hidden="true" focusable="false">
+        <rect width="100%" height="100%" rx="19" vectorEffect="non-scaling-stroke"/>
+      </svg>
       {!reviewingUpload && <FileUp className="upload-file-icon" size={34}/>}
       <strong>{busy ? t('home.upload.uploading') : reviewingUpload ? t('home.upload.finishReviewing') : drag ? t('home.upload.drop') : t('home.upload.choose')}</strong>
       {busy && attempt?.file && <bdi className="upload-active-filename">{attempt.details.name}</bdi>}

@@ -1,12 +1,13 @@
-import { test, expect, type Page } from '@playwright/test';
-import { cleanFixtures, fixtureMedia, installFixture, prepareFixtures } from './fixtures.mjs';
+import { test, expect, type Locator, type Page } from '@playwright/test';
+import { cleanFixtures, fixtureMedia, installFixture, prepareFixtures, project, type FixtureState } from './fixtures.mjs';
 
 test.beforeAll(prepareFixtures);
 test.afterAll(cleanFixtures);
 let uploads = 0;
 let hold: Promise<void> | undefined;
+let state: FixtureState;
 test.beforeEach(async ({ page }) => {
-  const state = await installFixture(page);
+  state = await installFixture(page);
   state.projects = [];
   uploads = 0;
   hold = undefined;
@@ -21,6 +22,11 @@ test.beforeEach(async ({ page }) => {
 });
 
 const dropzone = (page: Page) => page.getByRole('button', { name: 'Choose a video or audio file', exact: true });
+const rim = (zone: Locator) => zone.locator('.upload-drag-rim');
+const expectRimHidden = async (zone: Locator) => {
+  await expect(rim(zone)).toBeHidden();
+  await expect.poll(() => zone.evaluate((node) => node.getAnimations({ subtree: true }).length)).toBe(0);
+};
 const input = (page: Page) => page.locator('.empty-stage input[type=file]');
 const validation = (page: Page) => page.locator('.upload-validation');
 const video = () => ({ name: 'synthetic.mp4', mimeType: 'video/mp4', buffer: fixtureMedia() });
@@ -35,9 +41,26 @@ test('nested file dragging stays highlighted until the real exit and document cl
   try {
     const zone = dropzone(page);
     const label = zone.locator('strong');
+    const rect = rim(zone).locator('rect');
+    await expectRimHidden(zone);
+    await zone.hover();
+    await expectRimHidden(zone);
+    await zone.focus();
+    await expectRimHidden(zone);
+    const idleBox = await zone.boundingBox();
     await zone.dispatchEvent('dragenter', { dataTransfer: data });
     await expect(zone).toHaveClass(/\bdrag\b/);
     await expect(label).toHaveText('Drop to import');
+    await expect(rim(zone)).toBeVisible();
+    await expect(zone).toHaveAccessibleName('Choose a video or audio file');
+    expect(await zone.boundingBox()).toEqual(idleBox);
+    expect(await rect.evaluate((node) => node.getAnimations().map((animation) => ({
+      name: animation instanceof CSSAnimation ? animation.animationName : '',
+      state: animation.playState,
+    })))).toEqual([{ name: 'upload-drag-dashes', state: 'running' }]);
+    const dashOffset = () => rect.evaluate((node) => getComputedStyle(node).strokeDashoffset);
+    const initialOffset = await dashOffset();
+    await expect.poll(dashOffset).not.toBe(initialOffset);
     // Some browsers omit relatedTarget when entering a child from the body.
     await page.evaluate(() => document.body.dispatchEvent(new DragEvent('dragleave', { bubbles: true, clientX: 200, clientY: 200 })));
     await expect(zone).toHaveClass(/\bdrag\b/);
@@ -48,18 +71,23 @@ test('nested file dragging stays highlighted until the real exit and document cl
     const helper = await zone.locator('span').elementHandle();
     await label.dispatchEvent('dragleave', { dataTransfer: data, relatedTarget: helper });
     await expect(zone).toHaveClass(/\bdrag\b/);
+    await expect(rim(zone)).toBeVisible();
     const outside = await page.locator('body').elementHandle();
     await zone.dispatchEvent('dragleave', { dataTransfer: data, relatedTarget: outside });
     await expect(zone).not.toHaveClass(/\bdrag\b/);
+    await expectRimHidden(zone);
     await zone.dispatchEvent('dragenter', { dataTransfer: data });
     await page.evaluate((dataTransfer) => document.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true })), data);
     await expect(zone).not.toHaveClass(/\bdrag\b/);
+    await expectRimHidden(zone);
     await zone.dispatchEvent('dragenter', { dataTransfer: data });
     await page.evaluate(() => document.dispatchEvent(new DragEvent('dragend', { bubbles: true })));
     await expect(zone).not.toHaveClass(/\bdrag\b/);
+    await expectRimHidden(zone);
     await zone.dispatchEvent('dragenter', { dataTransfer: data });
     await page.evaluate(() => document.documentElement.dispatchEvent(new DragEvent('dragleave', { bubbles: true, clientX: 0, clientY: 0 })));
     await expect(zone).not.toHaveClass(/\bdrag\b/);
+    await expectRimHidden(zone);
     expect(uploads).toBe(0);
   } finally { await data.dispose(); }
 });
@@ -68,7 +96,11 @@ test('multiple files and recognizable non-media report one local validation mess
   const multiple = await transfer(page, [{ name: 'one.mp4', type: 'video/mp4' }, { name: 'two.wav', type: 'audio/wav' }]);
   const document = await transfer(page, [{ name: 'notes.pdf', type: 'application/pdf' }]);
   try {
-    await dropzone(page).dispatchEvent('drop', { dataTransfer: multiple });
+    const zone = dropzone(page);
+    await zone.dispatchEvent('dragenter', { dataTransfer: multiple });
+    await expect(rim(zone)).toBeVisible();
+    await zone.dispatchEvent('drop', { dataTransfer: multiple });
+    await expectRimHidden(zone);
     await expect(validation(page)).toHaveText('Choose one video or audio file at a time.');
     await expect(validation(page)).toHaveAttribute('role', 'status');
     await expect(dropzone(page)).toHaveAttribute('aria-describedby', await validation(page).getAttribute('id') as string);
@@ -108,15 +140,19 @@ test('busy upload rejects further drop and input admission until the request set
     await expect(transferStatus).toHaveRole('status');
     await expect(transferStatus).toBeEmpty();
     const name = 'ការកែសម្រួល-' + 'scene-0916-'.repeat(6) + '.mp4';
+    await dropzone(page).dispatchEvent('dragenter', { dataTransfer: data });
+    await expect(rim(dropzone(page))).toBeVisible();
     await input(page).setInputFiles({ ...video(), name });
     await expect.poll(() => uploads).toBe(1);
     await expect(dropzone(page)).toBeDisabled();
+    await expectRimHidden(dropzone(page));
     await expect(dropzone(page).locator('bdi')).toHaveText(name);
     await expect(transferStatus).toContainText(name);
     expect(await dropzone(page).evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await dropzone(page).screenshot({ path: info.outputPath('upload-filename-320.png') });
     await expect(input(page)).toBeDisabled();
     await dropzone(page).dispatchEvent('dragenter', { dataTransfer: data });
+    await expectRimHidden(dropzone(page));
     await dropzone(page).dispatchEvent('drop', { dataTransfer: data });
     await input(page).evaluate((node: HTMLInputElement) => {
       const files = new DataTransfer(); files.items.add(new File(['Synthetic'], 'another.wav', { type: 'audio/wav' }));
@@ -166,9 +202,35 @@ for (const width of [1440, 390]) test(`drop feedback fits at ${width}px and resp
   try {
     await dropzone(page).dispatchEvent('dragenter', { dataTransfer: data });
     await expect(dropzone(page).locator('strong')).toHaveText('Drop to import');
+    await expect(rim(dropzone(page))).toBeVisible();
     expect(await dropzone(page).evaluate((node) => node.getAnimations({ subtree: true }).length)).toBe(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await expect(page.getByRole('heading', { name: 'Create Khmer captions', exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath(`drop-${width}.png`) });
   } finally { await data.dispose(); }
 });
+
+for (const viewport of [{ width: 1920, height: 1080 }, { width: 801, height: 900 }, { width: 390, height: 844 }]) {
+  test(`the returning Home drag rim follows the upload border at ${viewport.width}px`, async ({ page }, info) => {
+    state.projects = [project()];
+    await page.setViewportSize(viewport);
+    await page.reload();
+    await expect(page.locator('.returning-launcher')).toBeVisible();
+    const zone = dropzone(page);
+    const idleBox = await zone.boundingBox();
+    const data = await transfer(page, [{ name: 'synthetic.mp4', type: 'video/mp4' }]);
+    try {
+      await zone.dispatchEvent('dragenter', { dataTransfer: data });
+      await expect(rim(zone)).toBeVisible();
+      expect(await zone.boundingBox()).toEqual(idleBox);
+      const edgeGaps = await rim(zone).locator('rect').evaluate((rect) => {
+        const stroke = rect.getBoundingClientRect();
+        const button = rect.closest('button')!.getBoundingClientRect();
+        return [stroke.left - button.left, stroke.top - button.top, button.right - stroke.right, button.bottom - stroke.bottom];
+      });
+      for (const gap of edgeGaps) expect(gap).toBeCloseTo(1, 1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      if (viewport.width === 1920) await page.screenshot({ path: info.outputPath('upload-drag-rim-1920x1080.png') });
+    } finally { await data.dispose(); }
+  });
+}
