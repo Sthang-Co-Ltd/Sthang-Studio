@@ -29,6 +29,8 @@ to requested states, including overlaps and remapped focus indices.
 
 ## Motion playback compositing
 
+This section describes the source implementation.
+
 During playback, the browser can composite Fade, Rise, and Soft Pop for a single
 caption from its settled native image, including the current spoken-word color.
 The video clock samples the shared motion states. The image carries the opacity

@@ -52,8 +52,8 @@ controls. **Cancel preparation** stops a pending replay before it starts;
 because you selected a Look. New appearance/caption edits, changes to the selected
 range, project/media changes, or leaving the workspace cancel pending replay work.
 Seeking with the source player's controls ends replay ownership and preserves your
-chosen position and playback. During playback, the browser can composite a
-single caption's Fade, Rise, or Soft Pop from the settled native image.
+chosen position and playback. In the source implementation, the browser can
+composite a single caption's Fade, Rise, or Soft Pop from the settled native image.
 Whole-image opacity and raster scaling can differ slightly from export during
 the 80–400 ms transitions. Settled frames, paused seeks, and overlaps use exact
 native pixels. Overflow checks still include the authored motion.
