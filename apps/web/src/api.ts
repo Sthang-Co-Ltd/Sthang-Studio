@@ -309,7 +309,6 @@ export const api = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
   }),
   forgetLlmKey: () => request<LlmSettingsStatus>('/api/system/llm-settings/key', { method: 'DELETE' }),
-  list: () => request<CaptionProject[]>('/api/projects'),
   listSummaries: (signal?: AbortSignal) => request<CaptionProjectSummary[]>('/api/projects?summary=1', { signal }),
   listProjectBin: (signal?: AbortSignal) => request<{ items: BinnedProject[] }>('/api/project-bin', { signal, cache: 'no-store' }),
   moveProjectToBin: (projectId: string) => request<ProjectBinReceipt>('/api/project-bin', {

@@ -2,7 +2,6 @@ import type { CaptionSegment } from '@kcs/shared';
 import { reconcileCaptionWordTiming } from '@kcs/shared';
 
 export type TimingEditKind = 'start' | 'end' | 'move';
-export interface TimingEdit { before: CaptionSegment; after: CaptionSegment }
 export const MIN_CAPTION_MS = 40;
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 

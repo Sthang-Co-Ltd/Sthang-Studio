@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { playbackFailureMessage, recoveryPosition, restoredPosition, watchPlaybackProgress } from '../apps/web/src/media-playback-recovery.js';
+import { translate } from '../apps/web/src/i18n/translate.js';
+import { playbackFailureKey, recoveryPosition, restoredPosition, watchPlaybackProgress } from '../apps/web/src/media-playback-recovery.js';
 
 test('recovery preserves the healthy playhead and avoids a failed decoder reset', () => {
   assert.equal(recoveryPosition({ error: null, currentTime: 81.4 }, 80), 81.4);
@@ -16,6 +17,7 @@ test('restoration clamps only to a finite media timeline', () => {
 });
 
 test('failure text distinguishes safe browser categories without raw decoder diagnostics', () => {
+  const playbackFailureMessage = (code?: number) => translate('en', playbackFailureKey(code));
   assert.match(playbackFailureMessage(2), /could not read/);
   assert.match(playbackFailureMessage(3), /could not decode/);
   assert.match(playbackFailureMessage(4), /could not open/);

@@ -15,7 +15,7 @@ import {
   type VideoQualityPreset,
   type VideoResolutionPreset,
 } from '@kcs/shared';
-import { Download, FileText, Film, HardDrive, LoaderCircle, Palette, RefreshCw, Save, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react';
+import { FileText, Film, HardDrive, LoaderCircle, Palette, RefreshCw, Save, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react';
 import { api } from '../api';
 import { ExportHistory, useExportHistory } from './ExportHistory';
 import type { AppearanceReconciliation } from '../caption-appearance-reconciliation';

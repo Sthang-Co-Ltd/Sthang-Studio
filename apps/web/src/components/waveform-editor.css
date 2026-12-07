@@ -117,15 +117,6 @@
 }
 .word-timing-empty { color: #c6cfda; font-size: 13px; padding: 8px 0; }
 :is(.fine-timing, .timing-waveform-surface) .timing-options-controls input[type='checkbox'] { width: 16px; height: 16px; accent-color: #d7ff4f; }
-.fine-timing-active .media-stage { height: min(25vh, 240px); min-height: 170px; flex: none; }
-.fine-timing-active .workspace-tool-intro { display: none; }
-.fine-timing-active .workspace-tool-strip { flex: none; padding: 7px; margin-top: 9px; }
-.fine-timing-active .workspace-tool-strip nav { justify-content: flex-start; flex-wrap: nowrap; overflow-x: auto; width: 100%; }
-.fine-timing-active .workspace-tool-strip nav button { flex: none; }
-@media (min-width: 901px) {
-  .stage-column.fine-timing-active { display: flex; flex-direction: column; overflow: hidden; padding: 12px; }
-  .fine-timing-active :is(.fine-timing, .timing-waveform-surface) { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: 70px; }
-}
 /* Use the panel's available width, rather than assuming a wide browser means a wide tool. */
 @container (min-width: 760px) {
   .timing-header { display: flex; align-items: center; gap: 16px; }
@@ -145,9 +136,6 @@
   .timing-edge { grid-template-columns: minmax(150px, 1fr) auto; }
 }
 @media (max-width: 900px) {
-  .stage-column.fine-timing-active { overflow: visible; }
-  .fine-timing-active .media-stage { position: sticky; top: 0; z-index: 5; height: min(25vh, 220px); box-shadow: 0 8px 14px #0008; }
-  .fine-timing-active .timing-header { top: max(170px, min(25vh, 220px)); z-index: 4; }
   :is(.fine-timing, .timing-waveform-surface) :is(button, input, select, canvas) { scroll-margin-top: calc(max(170px, min(25vh, 220px)) + 100px); }
 }
 @media (max-width: 620px) {

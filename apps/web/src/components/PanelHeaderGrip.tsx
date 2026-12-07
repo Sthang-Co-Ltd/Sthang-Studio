@@ -2,7 +2,7 @@ import { useI18n } from '../i18n';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { GripVertical } from 'lucide-react';
-import { EDITOR_LAYOUT_CHANGE, moveEditorPane, visibleEditorPanes, type EditorPane } from '../editor-layout-state';
+import { EDITOR_LAYOUT_CHANGE, PANE_LABELS, moveEditorPane, visibleEditorPanes, type EditorPane } from '../editor-layout-state';
 
 interface HeaderContext {
   enabled: boolean;
@@ -23,15 +23,9 @@ export function PanelHeaderGrip({ pane, children }: { pane: EditorPane; children
   </h2>;
 }
 
-const PANE_MESSAGE_KEYS = {
-  preview: 'editor.panel.preview',
-  captions: 'editor.panel.captions',
-  inspector: 'editor.panel.tool',
-} as const;
-
 export function PanelDragGhost({ pane, x, y, portal = false }: { pane: EditorPane; x: number; y: number; portal?: boolean }) {
   const { t } = useI18n();
-  const element = <div className="editor-panel-ghost" aria-hidden="true" style={{ left: Math.max(8, Math.min(x + 12, window.innerWidth - 136)), top: Math.max(8, Math.min(y + 12, window.innerHeight - 56)) }}><GripVertical size={15}/>{t(PANE_MESSAGE_KEYS[pane])}</div>;
+  const element = <div className="editor-panel-ghost" aria-hidden="true" style={{ left: Math.max(8, Math.min(x + 12, window.innerWidth - 136)), top: Math.max(8, Math.min(y + 12, window.innerHeight - 56)) }}><GripVertical size={15}/>{t(PANE_LABELS[pane])}</div>;
   return portal ? createPortal(element, document.body) : element;
 }
 
@@ -130,7 +124,7 @@ export function usePanelHeaderDrag(options: Options) {
     drag.root.dataset.headerDropValid = String(valid);
   }
   function announce(order: EditorPane[]) {
-    setAnnouncement(t('editor.panel.order', { panels: visibleEditorPanes(order, current.current.open).map((pane) => t(PANE_MESSAGE_KEYS[pane])).join(', ') }));
+    setAnnouncement(t('editor.panel.order', { panels: visibleEditorPanes(order, current.current.open).map((pane) => t(PANE_LABELS[pane])).join(', ') }));
   }
   function finish(commit: boolean, x?: number, y?: number, animate = true) {
     const drag = gesture.current;
