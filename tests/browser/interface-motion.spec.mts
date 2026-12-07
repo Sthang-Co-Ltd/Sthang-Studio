@@ -222,3 +222,33 @@ test('forward workspace entry does not expand the narrow workbench horizontally'
   });
   expect(widths.entering).toBe(widths.settled);
 });
+
+for (const [label, panelSelector, controlSelector] of [
+  ['Review', '.review-card.review-active', '.review-approve-next'],
+  ['Export', '.export-workspace', 'select'],
+] as const) test(`opening ${label} leaves its phone touch target fixed during motion`, async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 390, height: 1050 });
+  await openProject(page);
+  await page.addStyleTag({ content: '.inspector-content[data-workspace-enter] { --workspace-entry-duration: 10s !important; }' });
+  await page.locator(`.stage-rail [data-stage="${label.toLowerCase()}"]`).click();
+  const control = page.locator(panelSelector).locator(controlSelector).first();
+  await expect(control).toBeVisible();
+  const geometry = await control.evaluate((target, selector) => {
+    const panel = target.closest(selector)!;
+    const entry = panel.getAnimations().find((animation) =>
+      animation instanceof CSSAnimation && animation.animationName.startsWith('studio-workspace-'));
+    if (!entry) throw new Error('Expected the workspace entrance animation');
+    entry.pause();
+    entry.currentTime = 1000;
+    const measure = () => {
+      const { x, y, width, height } = target.getBoundingClientRect();
+      return { x, y, width, height };
+    };
+    const entering = measure();
+    entry.finish();
+    return { entering, settled: measure() };
+  }, panelSelector);
+  expect(geometry.entering).toEqual(geometry.settled);
+  expect(geometry.entering.height).toBeGreaterThanOrEqual(44);
+});

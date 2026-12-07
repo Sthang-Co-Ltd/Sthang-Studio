@@ -40,6 +40,8 @@
   /* Narrow layouts scroll the whole workbench; keep the slide within its gutter. */
   @media (max-width: 1199px) {
     [data-workspace-enter] { --workspace-entry-shift: 12px; }
+    /* Keep touch targets stationary when opening a tool from the closed state. */
+    [data-workspace-enter="open"] { --workspace-entry: studio-workspace-fade; }
   }
   [data-workspace-enter] > :is(.review-card.review-active, .muted-copy, .caption-appearance-workspace, .export-workspace, .accuracy-card, .controls-card, .timing-card) {
     animation: var(--workspace-entry) var(--workspace-entry-duration) var(--workspace-entry-ease);
