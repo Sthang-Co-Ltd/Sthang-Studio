@@ -295,8 +295,11 @@ for (const preset of presets) {
         .toEqual(nonePlan.map((state) => state.atMs));
       return;
     }
-    expect.soft(steadyAborts.length).toBe(0);
-    expect.soft(banners).toBe(0);
+    // Measured on b46a792 with this fixture: Motion None shows 1 preparing banner
+    // and 5-25 stream cancellations (stream retention), Motion 2-4 banners and
+    // 22-23 cancellations. Cancellations do not separate the cases, so they are
+    // reported above only; banners must not exceed the Motion None level.
+    expect.soft(banners).toBeLessThanOrEqual(1);
     expect.soft(resting.length).toBeGreaterThan(0);
     // Motion None requested all of these destinations over this span. Count
     // its paused prefetch here too, since the resting session can start cold.
