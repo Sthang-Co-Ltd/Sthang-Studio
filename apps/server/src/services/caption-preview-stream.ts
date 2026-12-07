@@ -54,15 +54,6 @@ export async function renderCaptionPreviewStream(input: ReturnType<typeof parseC
     const alphaMode = await probeSetparamsAlphaMode(config.ffmpegPath);
     const fontSignature = await stagedFontSignature(lease);
     signal.throwIfAborted();
-    // Resting PNGs can be shared across motion presets, but every request must
-    // pass validation under its own authored motion and caption context.
-    const validate = () => validateCaptionOverflow({ captions: input.captions, appearance: input.appearance, width, height,
-      fontDirectory: lease!.directory, fontEvidence: lease!.fontEvidence, workDir: directory!, cacheScope: scope.projectId,
-      allowBatches: false, signal });
-    if (input.paint === 'resting') {
-      await validate();
-      signal.throwIfAborted();
-    }
     const paintAppearance = captionPreviewPaintAppearance(input.appearance, input.paint);
     const paint = buildPreviewAssDocuments(input.captions, paintAppearance, width, height, input.timesMs);
     const focus = hasFocus ? buildPreviewAssDocuments(input.captions, paintAppearance, width, height, input.timesMs, new Set(input.focusIndices)) : undefined;
@@ -92,8 +83,12 @@ export async function renderCaptionPreviewStream(input: ReturnType<typeof parseC
           flush();
         }));
     }
-    const validation = input.paint === 'resting' ? Promise.resolve() : validate();
-    tasks.push(validation.then(() => {
+    // Resting PNGs can be shared across motion presets, but every request must
+    // pass validation under its own authored motion and caption context. Cached and
+    // newly rendered frames are emitted, and new frames cached, only after it passes.
+    tasks.push(validateCaptionOverflow({ captions: input.captions, appearance: input.appearance, width, height,
+      fontDirectory: lease.directory, fontEvidence: lease.fontEvidence, workDir: directory, cacheScope: scope.projectId,
+      allowBatches: false, signal }).then(() => {
       signal.throwIfAborted();
       validated = true;
       emit({ type: 'meta', width, height });
