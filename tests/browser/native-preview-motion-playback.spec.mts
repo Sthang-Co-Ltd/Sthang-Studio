@@ -286,6 +286,7 @@ for (const preset of presets) {
     expect(steadyRequests.every((request) => request.timesMs.length <= 16)).toBe(true);
     if (preset === 'none') {
       expect(resting).toHaveLength(0);
+      expect(exact).toHaveLength(32); // b46a792, with the same paused warmup and playback span.
       expect(exact).toHaveLength(new Set(exact).size);
       // The initial seek may restart paused lookahead. The steady session must
       // ask once per destination, and together the requests cover the same
@@ -297,6 +298,8 @@ for (const preset of presets) {
     expect.soft(steadyAborts.length).toBe(0);
     expect.soft(banners).toBe(0);
     expect.soft(resting.length).toBeGreaterThan(0);
+    // Motion None requested all of these destinations over this span. Count
+    // its paused prefetch here too, since the resting session can start cold.
     expect.soft(resting.length).toBeLessThanOrEqual(nonePlan.length);
     expect.soft(resting.filter((time) => !nonePlan.some((state) => state.atMs === time)).length, 'Motion None sampling times').toBe(0);
     expect.soft(exact.filter((time) => !overlaps.some((state) => state.atMs === time)).length, 'exact samples outside overlaps').toBe(0);
