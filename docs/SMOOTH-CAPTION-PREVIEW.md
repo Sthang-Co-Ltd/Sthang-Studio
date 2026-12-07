@@ -27,6 +27,21 @@ request may finish instead of being repeatedly killed; the newest value runs nex
 Lookahead waits for editing to settle. Payloads contain only captions contributing
 to requested states, including overlaps and remapped focus indices.
 
+## Motion playback compositing
+
+During playback, the browser can composite Fade, Rise, and Soft Pop for a single
+caption from its settled native image, including the current spoken-word color.
+The video clock samples the shared motion states. The image carries the opacity
+and its wrapper carries the geometry. Review focus follows that geometry at full
+opacity. Whole-image opacity and raster scaling can differ slightly from export
+during the 80–400 ms transitions.
+
+Settled, paused, and overlapping frames use exact native pixels. Replay can use
+prepared exact opening frames before moving to composited playback. Each request
+keeps the authored appearance and caption context for overflow validation.
+Validated resting images can share server-side pixels across motion presets.
+Export continues to use the existing native render path.
+
 ## Persistent native processes
 
 Up to two project/media-scoped FFmpeg workers stay alive between preview requests.

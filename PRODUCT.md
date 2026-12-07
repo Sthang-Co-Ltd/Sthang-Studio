@@ -175,7 +175,7 @@ Saved user presets intentionally contain the complete appearance. Scope is
 project-wide. Local appearance Undo/Redo covers one change or slider gesture;
 Reset look restores decoration without resetting the independent choices.
 
-Native Glow and Fade share the preview/ASS/MP4 recipe. Fade opacity derives from
+Native Glow and Fade share the appearance recipe. Fade opacity derives from
 each original rounded caption interval, not split word/highlight events, and
 cannot leak between overlapping captions. Short fades remain bounded by the
 caption duration. Native word layout/shaping is never rebuilt as separate words
@@ -199,13 +199,18 @@ Glow/Fade settings; v1 stays supported and unknown versions fail explicitly. Nor
 subtitle handoff remains text/timing only. These additions do not establish a
 published package, CapCut-asset license or universal editor effect transfer.
 
-Rise and Soft Pop extend the same clock and native render path. Rise is a small
+Rise and Soft Pop use the same caption clock. Rise is a small
 vertical entrance; Soft Pop scales the entire caption from approximately 94% to
 100% with proportionally compensated native wrapping width. Both fade out without
 exit travel or scale. Geometry stays neutral during overlapping intervals, with
 that constraint disclosed in Appearance. An entrance that intersects any other
 caption stays geometry-neutral throughout, preventing jumps around brief overlaps.
 Each caption retains its own opacity phase. Review masks follow geometric motion and ignore visual opacity.
+Settled, paused, and overlapping frames use exact native pixels. During playback,
+the browser can composite a single caption's Fade, Rise, or Soft Pop from its
+settled native image. Whole-image opacity and raster scaling can differ slightly
+from export during the 80–400 ms transitions. Overflow checks still include the
+authored motion. Export continues to render the native transitions.
 The final resting layout is the existing untransformed native layout. Captions
 lasting 80 ms or less bypass motion at full opacity/geometry, so a transparent
 entrance cannot hide the only video frame that contains a brief caption.
@@ -297,8 +302,9 @@ overlay at paint boundaries independently of slower whole-editor time updates;
 it must not force the full editor to render on every video frame. Native paints
 remain revision-/look-/media-owned, non-destructive and bounded; missing paint
 data may show a pending state but never mislabeled old word color as exact.
-Preview pixels, Review Focus, motion and Khmer layout continue to use the same
-native ASS rules as captioned MP4. Short prefetch batches and repeated-ASS reuse
+Preview and captioned MP4 share native Khmer layout and the motion clock. Review
+Focus follows the preview geometry, including browser-composited transitions.
+Short prefetch batches and repeated-ASS reuse
 are optional performance aids, not new timing evidence or export semantics.
 
 ## Export contract
