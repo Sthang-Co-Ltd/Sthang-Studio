@@ -1,5 +1,32 @@
-.empty-stage .dropzone{transition:background-color 140ms ease,border-color 140ms ease,box-shadow 140ms ease}
-.empty-stage .dropzone.drag{border-color:#bad94c;background:#12180e}
+.empty-stage .dropzone{position:relative;transition:background-color 140ms ease,border-color 140ms ease,box-shadow 140ms ease}
+.empty-stage .dropzone.drag:not(:is(.recovering-upload,:disabled,[aria-disabled=true],[aria-busy=true])) {
+  border-color: transparent;
+  background: #12180e;
+  transition-property: background-color, box-shadow;
+}
+.upload-drag-rim {
+  /* The padding box puts the stroke center 1px inside the 20px rounded border. */
+  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.empty-stage .dropzone.drag:not(:is(.recovering-upload,:disabled,[aria-disabled=true],[aria-busy=true])) > .upload-drag-rim {
+  display: block;
+}
+.upload-drag-rim > rect {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5px;
+  stroke-dasharray: 8px 6px;
+  animation: upload-drag-dashes 800ms linear infinite;
+}
+@keyframes upload-drag-dashes {
+  to { stroke-dashoffset: -14px; }
+}
 .empty-stage .dropzone:disabled,.empty-stage .dropzone[aria-disabled=true]{cursor:default;border-color:#3a404b;background:#0e1014;box-shadow:0 24px 90px #0008}
 .empty-stage .dropzone[aria-busy=true]{cursor:wait}
 .dropzone .upload-active-filename { display: block; max-width: 100%; overflow-wrap: anywhere; color: var(--muted); font-size: 14px; }
@@ -26,4 +53,7 @@
 .upload-recovery .upload-reselection-feedback{color:var(--text)}
 @media(max-width:620px){.upload-validation{font-size:13px}}
 @media(max-width:900px){.upload-earlier-recoveries>summary{min-height:44px}}
-@media(prefers-reduced-motion:reduce){.empty-stage .dropzone{transition:none!important}}
+@media (prefers-reduced-motion: reduce) {
+  .empty-stage .dropzone { transition: none !important; }
+  .upload-drag-rim > rect { animation: none; }
+}

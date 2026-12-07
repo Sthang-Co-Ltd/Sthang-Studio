@@ -917,7 +917,9 @@ dismissal must not scroll or remount the caption editor. Persistent errors keep
 their existing explicit dismissal and recovery actions.
 
 The upload surface holds its drag state across child elements and says **Drop to
-import**. Explain multiple-file and recognizable non-media selections beside the
+import**. During a file drag, a lime dashed rim travels around the surface edge.
+The rim appears only during drag-over and stays still with reduced motion.
+Explain multiple-file and recognizable non-media selections beside the
 surface; ambiguous media containers retain the existing processing path. Failed
 uploads may retry the same file through the picker without reopening Studio.
 
