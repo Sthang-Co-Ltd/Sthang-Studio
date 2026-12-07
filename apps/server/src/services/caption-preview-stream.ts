@@ -5,7 +5,7 @@ import { resolveVideoDimensions, type CaptionPreviewFrame } from '@kcs/shared';
 import { config } from '../config.js';
 import { checkCaptionOverflowBudget, validateCaptionOverflow } from './caption-overflow.js';
 import type { parseCaptionPreviewInput } from './caption-preview.js';
-import { buildPreviewAssDocuments, preparePreviewFonts, requireCaptionFont } from './caption-renderer.js';
+import { buildPreviewAssDocuments, captionPreviewPaintAppearance, preparePreviewFonts, requireCaptionFont } from './caption-renderer.js';
 import { streamNativePreviewFrames } from './native-preview-stream.js';
 import { admitCaptionPreview, prepareOneShotCaptionPreview, releaseCaptionPreview, type PreviewScope } from './persistent-caption-preview.js';
 import { previewFrameCache } from './preview-frame-cache.js';
@@ -54,8 +54,9 @@ export async function renderCaptionPreviewStream(input: ReturnType<typeof parseC
     const alphaMode = await probeSetparamsAlphaMode(config.ffmpegPath);
     const fontSignature = await stagedFontSignature(lease);
     signal.throwIfAborted();
-    const paint = buildPreviewAssDocuments(input.captions, input.appearance, width, height, input.timesMs);
-    const focus = hasFocus ? buildPreviewAssDocuments(input.captions, input.appearance, width, height, input.timesMs, new Set(input.focusIndices)) : undefined;
+    const paintAppearance = captionPreviewPaintAppearance(input.appearance, input.paint);
+    const paint = buildPreviewAssDocuments(input.captions, paintAppearance, width, height, input.timesMs);
+    const focus = hasFocus ? buildPreviewAssDocuments(input.captions, paintAppearance, width, height, input.timesMs, new Set(input.focusIndices)) : undefined;
     const identity = createHash('sha256').update(JSON.stringify([scope.projectId, scope.mediaIdentity, width, height, alphaMode, fontSignature, config.ffmpegPath]));
     const frames = input.timesMs.map((atMs, index) => {
       const key = identity.copy().update(JSON.stringify([paint.samples[index], focus?.samples[index] ?? ''])).digest('hex');
@@ -82,6 +83,9 @@ export async function renderCaptionPreviewStream(input: ReturnType<typeof parseC
           flush();
         }));
     }
+    // Resting PNGs can be shared across motion presets, but every request must
+    // pass validation under its own authored motion and caption context. Cached and
+    // newly rendered frames are emitted, and new frames cached, only after it passes.
     tasks.push(validateCaptionOverflow({ captions: input.captions, appearance: input.appearance, width, height,
       fontDirectory: lease.directory, fontEvidence: lease.fontEvidence, workDir: directory, cacheScope: scope.projectId,
       allowBatches: false, signal }).then(() => {

@@ -1,4 +1,5 @@
 import { captionMotionContextIndices, type CaptionAppearance, type CaptionPreviewFrame, type CaptionRenderState, type CaptionSegment } from '@kcs/shared';
+import { captionPreviewRequestTime, type CaptionPreviewMode } from './caption-preview-motion.js';
 
 /** Only resample already-native pixels. Font/effect/width changes require fresh
  * pixels; there is deliberately no browser text-layout or font-metric fallback.
@@ -53,7 +54,9 @@ export function captionPreviewSelection(captions: CaptionSegment[], states: Capt
  * palette share pixels. Timeline indices and unrelated Review targets do not
  * become part of the identity of a compact native request.
  */
-export function captionPreviewIdentities(captions: CaptionSegment[], focusIndices: number[] | undefined, appearance: CaptionAppearance) {
+export function captionPreviewIdentities(captions: CaptionSegment[], focusIndices: number[] | undefined, appearance: CaptionAppearance,
+  mode: CaptionPreviewMode = 'exact',
+) {
   const focused = new Set(focusIndices);
   const entries = new WeakMap<CaptionRenderState, { key: string; needsFocus: boolean }>();
   function identity(state: CaptionRenderState) {
@@ -66,8 +69,8 @@ export function captionPreviewIdentities(captions: CaptionSegment[], focusIndice
       active.map((index) => [captions[index].startMs, captions[index].endMs]),
       state.activeWordOffsets?.map((word) => [active.indexOf(word.captionIndex), word.startOffset, word.endOffset]),
       state.cueOpacities?.map((cue) => cue.opacity), state.motionTranslateY1080, state.motionScale,
-    ] : state.atMs;
-    const entry = { key: JSON.stringify([paint, selection]), needsFocus: localFocus.length > 0 };
+    ] : captionPreviewRequestTime(state);
+    const entry = { key: JSON.stringify([mode, appearance.motionPreset, appearance.motionDurationMs, paint, selection]), needsFocus: localFocus.length > 0 };
     entries.set(state, entry);
     return entry;
   }

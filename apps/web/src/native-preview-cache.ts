@@ -1,6 +1,8 @@
 import type { CaptionAppearance, CaptionPreviewFrame, CaptionPreviewResult, CaptionRenderState, VideoResolutionPreset } from '@kcs/shared';
+import type { CaptionPreviewMode } from './caption-preview-motion.js';
 
-export type ImageFrame = CaptionPreviewFrame & { width: number; height: number; appearance: CaptionAppearance; resolution: VideoResolutionPreset };
+export type ImageFrame = CaptionPreviewFrame & { width: number; height: number; appearance: CaptionAppearance; resolution: VideoResolutionPreset; mode: CaptionPreviewMode };
+export type PreviewDecodeLook = Pick<ImageFrame, 'appearance' | 'resolution'> & { mode?: CaptionPreviewMode };
 export const MAX_CACHED_PREVIEW_BYTES = 32 * 1024 * 1024;
 export const PREFETCH_PRESSURE_BYTES = 24 * 1024 * 1024;
 export const MAX_DECODE_BYTES = 32 * 1024 * 1024;
@@ -43,12 +45,30 @@ export function admitPreviewBatch(cache: Map<string, ImageFrame>, incoming: Map<
   return staged;
 }
 
+/** A mode keeps its own frame limit and pins, while both modes share the byte budget. */
+export function admitPreviewSessionBatch(cache: Map<string, ImageFrame>, other: Map<string, ImageFrame>, incoming: Map<string, ImageFrame>,
+  pinned: ReadonlySet<string>, otherPinned: ReadonlySet<string>, maxFrames: number, speculative = false,
+) {
+  const staged = admitPreviewBatch(cache, incoming, pinned, maxFrames, speculative);
+  if (!staged) return null;
+  const available = MAX_CACHED_PREVIEW_BYTES - [...staged.values()].reduce((sum, image) => sum + image.png.length, 0);
+  const stagedOther = new Map(other);
+  if (reservePreviewCache(stagedOther, otherPinned, Infinity, available)) return { cache: staged, other: stagedOther };
+
+  // A pinned frame from the other mode can coexist with the incoming batch
+  // only if the requesting mode gives up some of its own unpinned frames.
+  for (const key of stagedOther.keys()) if (!otherPinned.has(key)) stagedOther.delete(key);
+  const pinnedBytes = [...stagedOther.values()].reduce((sum, image) => sum + image.png.length, 0);
+  if (!reservePreviewCache(staged, new Set([...pinned, ...incoming.keys()]), maxFrames, MAX_CACHED_PREVIEW_BYTES - pinnedBytes)) return null;
+  return { cache: staged, other: stagedOther };
+}
+
 type DecodedBatch = { frames: Map<string, ImageFrame> } | { failure: 'aborted' | 'incomplete' | 'focus' | 'limit' };
 
 export async function decodePreviewBatch(
   result: CaptionPreviewResult, states: CaptionRenderState[],
   identities: { keyOf(state: CaptionRenderState): string; needsFocus(state: CaptionRenderState): boolean },
-  look: { appearance: CaptionAppearance; resolution: VideoResolutionPreset }, signal: AbortSignal,
+  look: PreviewDecodeLook, signal: AbortSignal,
 ): Promise<DecodedBatch> {
   const { width, height } = result;
   if (!(width > 0 && height > 0) || result.frames.length !== states.length) return { failure: 'incomplete' };
@@ -60,7 +80,7 @@ export async function decodePreviewBatch(
     if (identities.needsFocus(state) && !frame.focusBounds) return { failure: 'focus' };
     bytes += frame.png.length;
     if (bytes > MAX_CACHED_PREVIEW_BYTES) return { failure: 'limit' };
-    frames.set(identities.keyOf(state), { ...frame, width, height, ...look });
+    frames.set(identities.keyOf(state), { ...frame, width, height, ...look, mode: look.mode ?? 'exact' });
   }
   const batch = [...frames.values()];
   const concurrency = Math.max(1, Math.floor(MAX_DECODE_BYTES / (width * height * 4)));

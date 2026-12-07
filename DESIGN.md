@@ -255,7 +255,7 @@ before they reach Export.
   line after export; preview and export share the same native caption layout and
   rasterization contract before video encoding; lossy encoding and display scaling
   may soften pixel edges without changing the intended typography, line layout,
-  alignment, position, or effects.
+  alignment, position, or effects in settled and paused frames.
 - Account for letterboxing and pillarboxing when mapping preview geometry.
   `containedVideoFrame` projects caption frames directly to the active video
   rectangle, never the outer black container or browser chrome.
@@ -333,7 +333,13 @@ separate from Look reset. New changes cancel pending replay. Effects expose one
 appearance Undo/Redo step, with continuous slider input grouped into one gesture.
 
 Rise moves the entire caption into its saved position; Soft Pop scales the complete
-caption into place. Both fade out after settling. When these presets are selected
+caption into place. Both fade out after settling. During playback, the browser
+can composite a single caption's motion from the settled native image. Opacity
+and raster scaling can differ slightly from export during the transition.
+Keep Review focus inside the geometric transform and independent of image
+opacity. Paused frames and overlaps use exact native images. Overflow checks
+cover the authored motion and export uses its existing native rendering.
+When these presets are selected
 and captions overlap, explain that simultaneous captions stay still and fade to
 preserve their readable layout. No new per-word movement or hidden timeline edit
 is implied. Use **Fade duration** for Fade and **Motion duration** for the new

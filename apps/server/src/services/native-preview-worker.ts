@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { planCaptionRenderStates, type CaptionAppearance, type CaptionPreviewFrame, type CaptionPreviewResult, type CaptionSegment } from '@kcs/shared';
 import { validateCaptionOverflow } from './caption-overflow.js';
-import { buildAssDocument } from './caption-renderer.js';
+import { buildAssDocument, captionPreviewPaintAppearance, type CaptionPreviewPaint } from './caption-renderer.js';
 import { previewFilter } from './preview-filter.js';
 import { parsePreviewBboxes } from './caption-preview-bbox.js';
 import type { FontLease } from './preview-font-cache.js';
@@ -21,6 +21,7 @@ export interface FrameInput {
   appearance: CaptionAppearance;
   timesMs: number[];
   focusIndices?: number[];
+  paint?: CaptionPreviewPaint;
 }
 
 /** Fixed-size, complete PPM packets avoid image2pipe waiting for a subsequent request
@@ -241,12 +242,14 @@ export class NativePreviewWorker {
       if (invalidationSignal.aborted) invalidate();
       signal.throwIfAborted();
       await this.validate(input, signal);
+      const appearance = captionPreviewPaintAppearance(input.appearance, input.paint);
+      const paintInput = appearance === input.appearance ? input : { ...input, appearance };
       const frames: CaptionPreviewFrame[] = [];
       for (const atMs of input.timesMs) {
         signal.throwIfAborted();
-        const sample = previewSample(input, atMs);
-        const documents = [['captions.ass', buildAssDocument(sample.captions, input.appearance, this.width, this.height, undefined, sample.sampleAtMs)]];
-        if (this.focus) documents.push(['focus.ass', buildAssDocument(sample.captions, input.appearance, this.width, this.height, sample.focus, sample.sampleAtMs)]);
+        const sample = previewSample(paintInput, atMs);
+        const documents = [['captions.ass', buildAssDocument(sample.captions, appearance, this.width, this.height, undefined, sample.sampleAtMs)]];
+        if (this.focus) documents.push(['focus.ass', buildAssDocument(sample.captions, appearance, this.width, this.height, sample.focus, sample.sampleAtMs)]);
         this.writing = Promise.allSettled(documents.map(([name, document]) => this.writeAssIfChanged(name, document))).then((results) => {
           for (const result of results) if (result.status === 'rejected') throw result.reason;
         });

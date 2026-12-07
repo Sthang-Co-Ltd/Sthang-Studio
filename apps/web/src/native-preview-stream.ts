@@ -1,5 +1,5 @@
-import type { CaptionAppearance, CaptionPreviewFrame, CaptionRenderState, VideoResolutionPreset } from '@kcs/shared';
-import { decodePreviewBatch, MAX_CACHED_PREVIEW_BYTES, MAX_DECODE_BYTES, type ImageFrame } from './native-preview-cache';
+import type { CaptionPreviewFrame, CaptionRenderState } from '@kcs/shared';
+import { decodePreviewBatch, MAX_CACHED_PREVIEW_BYTES, MAX_DECODE_BYTES, type ImageFrame, type PreviewDecodeLook } from './native-preview-cache';
 import { captionPreviewError, CaptionPreviewResponseError, readCaptionPreviewResponse } from './native-preview-response';
 import { MAX_STREAM_FRAMES } from './native-preview-scheduler';
 
@@ -114,7 +114,7 @@ let previousDecode = Promise.resolve();
 export async function receiveNativePreviewBatch(
   response: Response, targets: CaptionRenderState[],
   identities: { keyOf(state: CaptionRenderState): string; needsFocus(state: CaptionRenderState): boolean },
-  look: { appearance: CaptionAppearance; resolution: VideoResolutionPreset }, signal: AbortSignal,
+  look: PreviewDecodeLook, signal: AbortSignal,
   publish: (key: string, image: ImageFrame) => boolean,
   blocked: (key: string, reason: 'limit' | 'focus' | 'dimensions') => void,
 ) {

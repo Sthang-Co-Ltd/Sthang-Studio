@@ -10,7 +10,8 @@ import { config } from '../config.js';
 import { parsePreviewBboxes } from './caption-preview-bbox.js';
 import { validateCaptionOverflow } from './caption-overflow.js';
 import type { CaptionPreviewCapabilities } from './video-export.js';
-import { buildAssDocument, preparePreviewFonts, requireCaptionFont } from './caption-renderer.js';
+import { buildAssDocument, captionPreviewPaintAppearance, preparePreviewFonts, requireCaptionFont, type CaptionPreviewPaint } from './caption-renderer.js';
+import type { FrameInput } from './native-preview-worker.js';
 import { previewFilter, previewTimeFilter, probeSetparamsAlphaMode } from './preview-filter.js';
 import { maxStreamPreviewFrames } from './caption-preview-stream.js';
 export { maxStreamPreviewFrames, renderCaptionPreviewStream } from './caption-preview-stream.js';
@@ -21,6 +22,10 @@ import { captureCaptionPreviewDiagnostics, type CaptionPreviewDiagnostics, type 
 
 export const maxPreviewFrames = 8;
 
+interface CaptionPreviewInput extends FrameInput {
+  resolution: VideoResolutionPreset;
+  paint: CaptionPreviewPaint;
+}
 
 /** Inspect FFmpeg filter=ass help text for complex shaping and fontsdir support. */
 export function supportsComplexAssFilterHelp(details: string): boolean {
@@ -30,8 +35,8 @@ export function supportsComplexAssFilterHelp(details: string): boolean {
 }
 
 /** Validate at the local API boundary; never interpolate client strings into a filtergraph. */
-export function parseCaptionPreviewInput(value: unknown, streaming = false) {
-  const input = value as { captions?: unknown; timesMs?: unknown; resolution?: unknown; focusIndices?: unknown; appearance?: Partial<CaptionAppearance> } | null;
+export function parseCaptionPreviewInput(value: unknown, streaming = false): CaptionPreviewInput {
+  const input = value as { captions?: unknown; timesMs?: unknown; resolution?: unknown; focusIndices?: unknown; appearance?: Partial<CaptionAppearance>; paint?: unknown } | null;
   if (!input || !Array.isArray(input.captions) || !Array.isArray(input.timesMs)) throw new Error('Caption preview needs captions and sample times.');
   const limit = streaming ? maxStreamPreviewFrames : maxPreviewFrames;
   if (input.timesMs.length < 1 || input.timesMs.length > limit) throw new Error(`Preview requests need between 1 and ${limit} frames.`);
@@ -84,7 +89,9 @@ export function parseCaptionPreviewInput(value: unknown, streaming = false) {
   if (!['source', '720p', '1080p', '1440p', '2160p'].includes(String(input.resolution))) throw new Error('Invalid preview resolution.');
   const focusIndices = input.focusIndices;
   if (focusIndices !== undefined && (!Array.isArray(focusIndices) || focusIndices.some((index) => !Number.isInteger(index) || index < 0 || index >= captions.length))) throw new Error('Invalid caption focus selection.');
-  return { captions, timesMs, resolution: input.resolution as VideoResolutionPreset, appearance: normalizeCaptionAppearance(input.appearance), focusIndices: focusIndices as number[] | undefined };
+  const paint = input.paint === undefined ? 'exact' : input.paint;
+  if (paint !== 'exact' && paint !== 'resting') throw new Error('Invalid caption preview paint.');
+  return { captions, timesMs, resolution: input.resolution as VideoResolutionPreset, appearance: normalizeCaptionAppearance(input.appearance), focusIndices: focusIndices as number[] | undefined, paint };
 }
 
 /** Bound subprocesses without building an unbounded queue behind rapid scrubbing. The browser
@@ -104,7 +111,8 @@ export async function renderCaptionPreview(
   if (!capabilities.subtitlesFilter) throw new Error('This local video runtime cannot render the caption preview. Run System check before exporting video.');
   requireCaptionFont(capabilities.fonts, input.appearance);
   const { width, height } = resolveVideoDimensions(capabilities.source.displayWidth, capabilities.source.displayHeight, input.resolution);
-  const fullMotionBatch = input.appearance.motionPreset !== 'none' && input.timesMs.length === maxPreviewFrames;
+  const paintAppearance = captionPreviewPaintAppearance(input.appearance, input.paint);
+  const fullMotionBatch = paintAppearance.motionPreset !== 'none' && input.timesMs.length === maxPreviewFrames;
   const request = admitCaptionPreview(scope, width, height, Boolean(input.focusIndices?.length), Boolean(scope) && !fullMotionBatch);
   const invalidationSignal = options?.invalidationSignal ? AbortSignal.any([request.invalidation.signal, options.invalidationSignal]) : request.invalidation.signal;
   const signal = AbortSignal.any([clientSignal, invalidationSignal]);
@@ -135,10 +143,10 @@ export async function renderCaptionPreview(
     await validateCaptionOverflow({ captions: input.captions, appearance: input.appearance, width, height, fontDirectory: fonts,
       fontEvidence: fontLease.fontEvidence, allowBatches: false, workDir, signal, cacheScope: scope?.projectId });
     const assPath = path.join(workDir, 'captions.ass');
-    await fs.writeFile(assPath, buildAssDocument(input.captions, input.appearance, width, height), 'utf8');
+    await fs.writeFile(assPath, buildAssDocument(input.captions, paintAppearance, width, height), 'utf8');
     signal?.throwIfAborted();
     const focus = Boolean(input.focusIndices?.length);
-    if (focus) await fs.writeFile(path.join(workDir, 'focus.ass'), buildAssDocument(input.captions, input.appearance, width, height, new Set(input.focusIndices)), 'utf8');
+    if (focus) await fs.writeFile(path.join(workDir, 'focus.ass'), buildAssDocument(input.captions, paintAppearance, width, height, new Set(input.focusIndices)), 'utf8');
     const filter = previewFilter(previewTimeFilter(input.timesMs), workDir, fonts, focus, await probeSetparamsAlphaMode(config.ffmpegPath), false);
     const count = String(input.timesMs.length);
     const stderr = await runPreview([
