@@ -39,8 +39,10 @@ opacity. Whole-image opacity and raster scaling can differ slightly from export
 during the 80–400 ms transitions.
 
 Settled, paused, and overlapping frames use exact native pixels. Replay can use
-prepared exact opening frames before moving to composited playback. Each request
-keeps the authored appearance and caption context for overflow validation.
+prepared exact opening frames before moving to composited playback. Resting
+warm-up is limited to the opening, and normal playback schedules the tail. A
+paused gap can warm upcoming resting paints without showing captions early. Each
+request keeps the authored appearance and caption context for overflow validation.
 Validated resting images can share server-side pixels across motion presets.
 Export continues to use the existing native render path.
 

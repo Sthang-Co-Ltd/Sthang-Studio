@@ -87,7 +87,18 @@ export async function prepareMotionFixture() {
     captionAppearance: { ...review.captionAppearance!, motionPreset: 'soft-pop' as const } };
   const cache = { ...structuredClone(review), id: 'cache', title: 'Motion playback cache',
     captionAppearance: { ...review.captionAppearance!, motionPreset: 'fade' as const } };
-  fixtureProjects.push(review, popReview, cache);
+  const longReplay = fixtureProject('long-replay', 'fade', size);
+  const tokens = Array.from({ length: 30 }, () => 'a');
+  const cue: CaptionSegment = { id: 'long', text: tokens.join(' '), startMs: firstCueMs, endMs: firstCueMs + tokens.length * 160 };
+  cue.wordTiming = buildCaptionWordTiming(cue, tokens.map((text, index) => ({
+    id: `long-${index}`, text, spaceBefore: index > 0, timingSource: 'stt',
+    startMs: cue.startMs + index * 160, endMs: cue.startMs + (index + 1) * 160,
+  })));
+  if (!cue.wordTiming) throw new Error('The long Replay cue must have usable timing.');
+  longReplay.captions = [cue];
+  longReplay.transcript!.segments = structuredClone(longReplay.captions);
+  longReplay.transcript!.fullText = cue.text;
+  fixtureProjects.push(review, popReview, cache, longReplay);
   // Match the native renderer regression's smaller portrait canvas. Combining
   // marks extend beyond the line box during Rise. Their depth is font-specific.
   const overflowMedia = 'motion-overflow.mp4';
@@ -97,13 +108,17 @@ export async function prepareMotionFixture() {
     '-c:v', 'libx264', '-threads', '2', '-preset', 'ultrafast', '-movflags', '+faststart', overflowPath,
   ], { timeout: 30_000, windowsHide: true });
   const overflowSize = (await fs.stat(overflowPath)).size;
+  // Word highlighting caps the cache at every resolution. Use the small
+  // source here so this regression tests capacity, not native render speed.
+  longReplay.media = { ...longReplay.media, filename: overflowMedia, originalName: overflowMedia,
+    size: overflowSize, url: `/media/${overflowMedia}` };
   for (const motionPreset of ['rise', 'fade'] as const) {
     const id = `overflow-${motionPreset}`;
     const project = { ...structuredClone(review), id, title: `Motion playback ${id}` };
     project.media = { ...project.media, filename: overflowMedia, originalName: overflowMedia, size: overflowSize, url: `/media/${overflowMedia}` };
     project.captionAppearance = normalizeCaptionAppearance({ ...project.captionAppearance, bold: false, fontSize1080: 88,
       positionBottomPct: 4, outlineWidth1080: 0, shadowWidth1080: 0, highlightMode: 'off', motionPreset });
-    const marks = process.platform === 'win32' ? 3 : 2;
+    const marks = process.platform === 'win32' ? 3 : 4;
     project.captions = [{ id: 'overflow', text: 'g' + '\u0329'.repeat(marks), startMs: firstCueMs, endMs: 3500 }];
     project.transcript!.segments = structuredClone(project.captions);
     project.transcript!.fullText = project.captions[0].text;

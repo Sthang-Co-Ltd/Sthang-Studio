@@ -20,7 +20,13 @@ type RestingReply = { status: number; capacity: string | null; contentType: stri
 type RestingWatch = { preset: CaptionAppearance['motionPreset']; time: number; reply?: Promise<RestingReply | null> };
 type Probe = { recording: boolean; samples: Sample[]; requests: Dispatch[]; restingWatches: RestingWatch[] };
 type Ink = { alpha: number; centerY: number; ms: number };
-declare global { interface Window { motionPlaybackProbe: Probe; captureMotionInk: () => Ink } }
+declare global {
+  interface Window {
+    motionPlaybackProbe: Probe;
+    motionInitialRestingWatch?: Pick<RestingWatch, 'preset' | 'time'>;
+    captureMotionInk: () => Ink;
+  }
+}
 
 let owned: OwnedApi | undefined;
 let fixture: Awaited<ReturnType<typeof prepareMotionFixture>>;
@@ -74,6 +80,10 @@ test.beforeEach(async ({ page, context }) => {
       request.status = response.status;
       request.headersAfterMs = performance.now() - request.wallMs;
       request.capacity = response.headers.get('X-Studio-Preview-Stream');
+      if (window.motionInitialRestingWatch) {
+        probe.restingWatches.push(window.motionInitialRestingWatch);
+        delete window.motionInitialRestingWatch;
+      }
       const watch = request.paint === 'resting' && probe.restingWatches.find(({ preset, time, reply }) =>
         !reply && request.preset === preset && request.timesMs.includes(time));
       if (watch) {
@@ -153,7 +163,7 @@ async function open(page: Page, id: string): Promise<CaptionProject> {
   await page.getByRole('button', { name: 'All projects', exact: true }).click();
   await page.getByRole('button', { name: `Open Motion playback ${id}`, exact: true }).click();
   await expect(video(page)).toBeVisible();
-  const dimensions = id.startsWith('overflow-') ? [360, 640] : [1080, 1920];
+  const dimensions = (id.startsWith('overflow-') || id === 'long-replay') ? [360, 640] : [1080, 1920];
   await expect.poll(() => video(page).evaluate((element: HTMLVideoElement) => [element.videoWidth, element.videoHeight])).toEqual(dimensions);
   return fixture.projects.find((project) => project.id === id)!;
 }
@@ -217,7 +227,7 @@ async function watchRestingReply(page: Page, preset: CaptionAppearance['motionPr
   await page.evaluate((target) => { window.motionPlaybackProbe.restingWatches.push(target); }, { preset, time });
 }
 
-async function readRestingFrame(page: Page, preset: CaptionAppearance['motionPreset'], time: number) {
+async function readRestingFrame(page: Page, preset: CaptionAppearance['motionPreset'], time: number, allowJson = false) {
   await page.waitForFunction(({ preset, time }) => window.motionPlaybackProbe.restingWatches
     .some((watch) => watch.preset === preset && watch.time === time && watch.reply), { preset, time }, { timeout: 12_000 });
   const reply = await page.evaluate(({ preset, time }) => window.motionPlaybackProbe.restingWatches
@@ -225,6 +235,11 @@ async function readRestingFrame(page: Page, preset: CaptionAppearance['motionPre
   if (!reply) throw new Error('The observed resting preview stream did not finish.');
   expect(reply.status).toBe(200);
   expect(reply.capacity).toBe('16');
+  if (allowJson && reply.contentType?.includes('application/json')) {
+    const frame = JSON.parse(reply.text).frames?.find((row: { atMs: number }) => row.atMs === time);
+    expect(Boolean(frame?.png && frame.bounds)).toBe(true);
+    return frame;
+  }
   expect(reply.contentType).toContain('application/x-ndjson');
   const rows = reply.text.trim().split('\n').map((line) => JSON.parse(line));
   expect(rows.at(-1)?.type).toBe('done');
@@ -440,6 +455,28 @@ for (const preset of presets.slice(1)) {
   });
 }
 
+test('Replay starts and finishes a Motion cue longer than the resting word cache', async ({ page }) => {
+  const [cue] = (await open(page, 'long-replay')).captions;
+  expect(cue.wordTiming?.words).toHaveLength(30);
+  await openMotion(page);
+  await startRecording(page);
+  await page.getByRole('button', { name: 'Replay effect', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.motionPlaybackProbe.samples
+    .some((sample) => !sample.paused && sample.mode === 'composited' && sample.image !== null)),
+  { timeout: 24_000 }).toBe(true);
+  await page.waitForFunction((time) => {
+    const media = document.querySelector('video');
+    return media?.paused && media.currentTime * 1000 >= time;
+  }, cue.endMs);
+});
+
+test('Motion prewarms its first drawable paint while paused before the first cue', async ({ page }) => {
+  await open(page, 'rise');
+  await expect.poll(() => page.evaluate((time) => window.motionPlaybackProbe.requests.some((request) =>
+    request.paint === 'resting' && request.status === 200 && !request.playing && request.timesMs.includes(time)), firstCueMs)).toBe(true);
+  await expect(surface(page)).toHaveCount(0);
+});
+
 for (const [id, preset] of [['review', 'rise'], ['review-pop', 'soft-pop']] as const) {
   test(`${preset} Review brackets follow the motion at full opacity`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -520,14 +557,17 @@ test('changing Fade to Rise revalidates the visible resting image without rerend
 
 for (const start of ['rise', 'fade'] as const) {
   test(`Rise overflow is visible during playback after ${start === 'fade' ? 'warming Fade' : 'a cold open'}`, async ({ page }) => {
+    if (start === 'fade') {
+      // Paused pre-roll can already fill the resting cache before Appearance opens.
+      await page.addInitScript((time) => { window.motionInitialRestingWatch = { preset: 'fade', time }; }, firstCueMs);
+    }
     await open(page, `overflow-${start}`);
     if (start === 'fade') {
+      await readRestingFrame(page, 'fade', firstCueMs, true);
       await openMotion(page);
-      await watchRestingReply(page, 'fade', firstCueMs);
       await seek(page, firstCueMs + 300);
       await expect(surface(page)).toHaveAttribute('data-preview-mode', 'exact');
       await beginSlowPlayback(page);
-      await readRestingFrame(page, 'fade', firstCueMs);
       await expect(image(page)).toBeVisible();
       await motionChoice(page, 'Rise').click();
     } else {

@@ -107,23 +107,49 @@ test('NDJSON reuses resting PNG paint across authored presets', async (t) => {
   assert.equal(paints.length, 1, 'Rise started zero additional PNG renders');
 });
 
-// These combining marks extend below the ASS line box. The settled paint fits,
-// but Rise's downward entrance moves the lowest pixels beyond the video edge.
-const overflowAppearance = { ...appearance, outlineWidth1080: 0, shadowWidth1080: 0, fontSize1080: 88, positionBottomPct: 4 };
-const overflowBody = {
-  ...body,
-  captions: [{ ...wordCue, text: 'g' + '\u0329'.repeat(font.name === 'Khmer UI' ? 3 : 2) }],
-  timesMs: [100],
-};
-const overflowInput = (motionPreset: 'none' | 'fade' | 'rise') => ({
-  ...overflowBody, paint: 'resting', appearance: { ...overflowAppearance, motionPreset },
-});
 const isOverflow = (error: unknown) => error instanceof CaptionOverflowError && error.code === 'CAPTION_OVERFLOW' && error.kind === 'overflow';
+async function findRiseOverflowFixture() {
+  // Use ordinary exact native requests outside the cache scopes under test.
+  // The installed font and rasterizer, not the OS alone, determine mark depth.
+  async function fitsExactly(candidate: { captions: (typeof wordCue)[]; appearance: CaptionAppearance }, motionPreset: 'none' | 'rise') {
+    try {
+      const result = await renderCaptionPreview(parseCaptionPreviewInput({
+        ...body, ...candidate, timesMs: [100], paint: 'exact',
+        appearance: { ...candidate.appearance, motionPreset },
+      }), capabilities);
+      assert.ok(result.frames[0]?.bounds);
+      return true;
+    } catch (error) {
+      if (isOverflow(error)) return false;
+      throw error;
+    }
+  }
+  const preferredCount = process.platform === 'win32' ? 3 : 4;
+  for (const positionBottomPct of [4, 3, 5, 6, 7, 8]) {
+    for (const markCount of new Set([preferredCount, 4, 3, 2, 5, 6])) {
+      const candidate = {
+        captions: [{ ...wordCue, text: 'g' + '\u0329'.repeat(markCount) }],
+        appearance: { ...appearance, positionBottomPct, outlineWidth1080: 0, shadowWidth1080: 0, fontSize1080: 88 },
+      };
+      if (await fitsExactly(candidate, 'none') && !await fitsExactly(candidate, 'rise')) return candidate;
+    }
+  }
+  assert.fail(`No fixture fit without Motion and overflowed with exact Rise (${font.name}).`);
+}
+let riseOverflowFixture: ReturnType<typeof findRiseOverflowFixture> | undefined;
+
+async function overflowInput(motionPreset: 'none' | 'fade' | 'rise') {
+  const fixture = await (riseOverflowFixture ??= findRiseOverflowFixture());
+  return {
+    ...body, ...fixture, timesMs: [100], paint: 'resting',
+    appearance: { ...fixture.appearance, motionPreset },
+  };
+}
 
 test('Resting paint rejects authored Rise overflow on JSON and NDJSON even though None fits', async () => {
-  const none = await renderCaptionPreview(parseCaptionPreviewInput(overflowInput('none')), capabilities);
+  const none = await renderCaptionPreview(parseCaptionPreviewInput(await overflowInput('none')), capabilities);
   assert.ok(none.frames[0]?.bounds);
-  const rise = parseCaptionPreviewInput(overflowInput('rise'));
+  const rise = parseCaptionPreviewInput(await overflowInput('rise'));
   await assert.rejects(renderCaptionPreview(rise, capabilities), isOverflow);
   await assert.rejects(renderCaptionPreview(rise, capabilities, undefined, scope('rise-overflow-worker')), isOverflow);
 
@@ -133,13 +159,14 @@ test('Resting paint rejects authored Rise overflow on JSON and NDJSON even thoug
 });
 
 test('A resting PNG cached for Fade cannot bypass the next request’s authored Rise validation', async (t) => {
+  const fadeInput = await overflowInput('fade');
   const paints = observePaintProcesses(t);
   const projectId = 'resting-overflow-cache';
-  const fade = await streamFrames(overflowInput('fade'), projectId);
+  const fade = await streamFrames(fadeInput, projectId);
   assert.ok(fade[0]?.bounds);
   assert.equal(paints.length, 1);
   const events: StreamEvent[] = [];
-  const rise = parseCaptionPreviewInput(overflowInput('rise'), true);
+  const rise = parseCaptionPreviewInput(await overflowInput('rise'), true);
   await assert.rejects(renderCaptionPreviewStream(rise, capabilities, {}, scope(projectId), (event) => events.push(event)), isOverflow);
   assert.deepEqual(events, []);
   assert.equal(paints.length, 1, 'validation rejected without re-rendering the cached PNG');

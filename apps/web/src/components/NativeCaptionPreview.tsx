@@ -72,6 +72,7 @@ interface PresentedFrame {
 
 const MAX_BUSY_PREVIEW_RETRIES = 3;
 const MAX_RECONNECT_PREVIEW_RETRIES = 6;
+const REPLAY_RESTING_OPENING_LIMIT = 8;
 const PAUSED_SETTLE_MS = 120;
 const MISS_GRACE_MS = 300;
 // All preview URLs are same-origin. Remember the negotiation across project
@@ -112,7 +113,7 @@ function usePreparingBanner(phase: 'missing' | 'short-gap' | 'reset') {
 }
 
 export interface NativeCaptionPreviewHandle {
-  /** Resolve after the native opening and resting replay paints have decoded. */
+  /** Resolve after the exact native opening and bounded resting warm-up. */
   prepareReplay(startMs: number, endMs: number, signal: AbortSignal): Promise<boolean>;
 }
 
@@ -385,15 +386,26 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       for (const request of activeRequests.current.values()) request.cancel();
       activeRequests.current.clear();
       const current = exactSession;
-      const { keyOf } = exactIdentities;
       const selected = captionPreviewReplayStates(exactStates, startMs, endMs);
       if (!selected.length) return false;
       const controller = new AbortController();
+      // Bound resting warm-up to one native batch. Normal playback loads the
+      // tail rather than pinning every word paint in a long selected cue.
+      const restingOpening: CaptionRenderState[] = [];
+      if (motionActive) {
+        const seen = new Set<string>();
+        for (const state of playbackStates) {
+          if (state.atMs >= endMs || restingOpening.length >= REPLAY_RESTING_OPENING_LIMIT) break;
+          if (!state.key || state.endMs <= startMs || captionPreviewMode(state) !== 'resting') continue;
+          const key = restingIdentities.keyOf(state);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          restingOpening.push(state);
+        }
+      }
       const replayPaints = [
         { mode: 'exact' as const, states: selected, identities: exactIdentities },
-        { mode: 'resting' as const, states: motionActive ? playbackStates.filter((state) =>
-          state.key && captionPreviewMode(state) === 'resting' && state.atMs < endMs && state.endMs > startMs) : [],
-          identities: restingIdentities },
+        { mode: 'resting' as const, states: restingOpening, identities: restingIdentities },
       ];
       const targets = replayPaints.flatMap(({ mode, states, identities }) =>
         states.map((state) => ({ mode, atMs: state.atMs, key: identities.keyOf(state) })));
@@ -413,6 +425,9 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
           resting: pinnedKeys('resting'),
         };
         for (const target of targets) replayPins[target.mode].add(target.key);
+        // Resting warm-up is optional under cache pressure. It cannot block the
+        // exact opening. The warm-up in turn must preserve that opening.
+        const evictableResting = new Set<string>();
         for (const { mode, states, identities } of replayPaints) {
           const session = sessions[mode];
           const otherMode = mode === 'exact' ? 'resting' : 'exact';
@@ -434,18 +449,23 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
             if (controller.signal.aborted || sessionRef.current[mode] !== session) return false;
             if ('failure' in decoded) {
               if (decoded.failure === 'focus' || decoded.failure === 'aborted') return false;
+              if (mode === 'resting' && decoded.failure === 'limit') break;
               throw captionPreviewError(decoded.failure === 'limit' ? 'media.caption.replayFrameLimit' : 'media.caption.replayIncompleteFrames');
             }
             const staged = admitPreviewSessionBatch(session.cache, other.cache, decoded.frames, replayPins[mode],
-              replayPins[otherMode], previewFrameLimit(mode === 'resting' ? highlightWords : temporalPaint, result.width, result.height));
-            if (!staged) throw captionPreviewError('media.caption.replayTooLarge');
+              mode === 'exact' ? evictableResting : replayPins.exact,
+              previewFrameLimit(mode === 'resting' ? highlightWords : temporalPaint, result.width, result.height));
+            if (!staged) {
+              if (mode === 'resting') break;
+              throw captionPreviewError('media.caption.replayTooLarge');
+            }
             session.cache = staged.cache;
             other.cache = staged.other;
             redraw();
           }
         }
         if (controller.signal.aborted || sessionRef.current.exact !== current) return false;
-        if (!targets.every(({ mode, key }) => sessions[mode].cache.has(key))) {
+        if (!targets.every(({ mode, key }) => mode === 'resting' || current.cache.has(key))) {
           throw captionPreviewError('media.caption.replayTooLarge');
         }
         current.retries = 0;
@@ -510,7 +530,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     if (playheadSession.confirmCurrentKey !== key || cachedKeys.has(key)) playheadSession.confirmCurrentKey = undefined;
     const streamMaxFrames = playheadSession.confirmCurrentKey ? 0 : negotiatedLimit;
     const warmingResting = motionActive && paused && !playback?.seeking && !interacting
-      && !playheadSession.error && !!key && cachedKeys.has(key);
+      && !playheadSession.error && (!key || cachedKeys.has(key));
     const schedulingStates = warmingResting ? playbackStates : states;
     const schedulingIndex = warmingResting ? captionPreviewStateIndex(schedulingStates, liveTimeMs) : index;
     const activeByMode = activeRequests.current;
@@ -569,7 +589,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     const canLeadOverlap = playing && motionActive && activeByMode.size === 1
       && activeByMode.get('resting')?.streaming === true;
     if (activeByMode.size && !canLeadOverlap) return;
-    if (motionActive && paused && !key) return;
+    if (motionActive && paused && !key && !warmingResting) return;
     if (index < 0 && liveTimeMs >= (states.at(-1)?.endMs ?? 0)) return;
     if (playheadSession.error || (key && playheadSession.pendingFocusKey === key)) return;
     const demand = catchupDemand.current;
