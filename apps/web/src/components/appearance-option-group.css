@@ -37,6 +37,31 @@
   border: 0;
 }
 
+@supports (interpolate-size: allow-keywords) and selector(::details-content) and (transition-behavior: allow-discrete) {
+  @media (prefers-reduced-motion: no-preference) {
+    .caption-appearance-workspace > .appearance-option-group {
+      interpolate-size: allow-keywords;
+    }
+
+    .caption-appearance-workspace > .appearance-option-group::details-content {
+      block-size: 0;
+      overflow: clip;
+      transition:
+        block-size var(--studio-motion-out) var(--studio-motion-ease),
+        content-visibility var(--studio-motion-out) allow-discrete,
+        overflow var(--studio-motion-out) step-start allow-discrete;
+    }
+
+    .caption-appearance-workspace > .appearance-option-group[open]::details-content {
+      block-size: auto;
+      overflow: visible;
+      /* Reveal focus targets immediately and release the clip once opening ends. */
+      transition-duration: var(--studio-motion-in), 0s, var(--studio-motion-in);
+      transition-timing-function: var(--studio-motion-ease), ease, step-end;
+    }
+  }
+}
+
 .appearance-option-group .appearance-preset-tools > summary {
   position: static;
   display: list-item;
