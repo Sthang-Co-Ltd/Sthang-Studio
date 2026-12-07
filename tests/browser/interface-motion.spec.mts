@@ -202,25 +202,45 @@ test('background text-commit saving stays quiet', async ({ page }) => {
   await expect(save(page)).not.toHaveAttribute('data-save-confirmed');
 });
 
-test('forward workspace entry does not expand the narrow workbench horizontally', async ({ page }) => {
+test('switching phone workspaces fades in place with a fixed touch target and workbench width', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.setViewportSize({ width: 390, height: 1000 });
   await openProject(page);
   await page.addStyleTag({ content: '.inspector-content[data-workspace-enter] { --workspace-entry-duration: 10s !important; }' });
   await page.getByRole('button', { name: 'Accuracy', exact: true }).click();
   await page.getByRole('button', { name: 'Caption grouping', exact: true }).evaluate((button: HTMLElement) => button.click());
-  const widths = await page.locator('.inspector-content > .controls-card').evaluate((panel) => {
+  const mode = page.locator('.inspector-content > .controls-card .mode-grid button').first();
+  await expect(mode).toBeVisible();
+  const geometry = await mode.evaluate((target) => {
+    const panel = target.closest('.controls-card')!;
     const motion = panel.getAnimations().find((animation) =>
-      animation instanceof CSSAnimation && animation.animationName === 'studio-workspace-forward');
-    if (!motion) throw new Error('Expected the forward workspace entrance');
+      animation instanceof CSSAnimation && animation.animationName === 'studio-workspace-fade');
+    if (!motion) throw new Error('Expected Caption grouping to fade in');
     const workbench = panel.closest('.editor-workbench')!;
+    const measure = () => ({
+      workbenchWidth: workbench.scrollWidth,
+      target: target.getBoundingClientRect().toJSON(),
+    });
     motion.pause();
-    motion.currentTime = 0;
-    const entering = workbench.scrollWidth;
+    motion.currentTime = 1000;
+    const entering = measure();
     motion.finish();
-    return { entering, settled: workbench.scrollWidth };
+    return { entering, settled: measure() };
   });
-  expect(widths.entering).toBe(widths.settled);
+  expect(geometry.entering).toEqual(geometry.settled);
+  expect(geometry.entering.target.height).toBeGreaterThanOrEqual(44);
+});
+
+test('desktop workspace switches slide forward and back', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await openProject(page);
+  const accuracy = page.getByRole('button', { name: 'Accuracy', exact: true });
+  await accuracy.click();
+  await page.getByRole('button', { name: 'Caption grouping', exact: true }).click();
+  await expect(page.locator('.inspector-content > .controls-card')).toHaveCSS('animation-name', 'studio-workspace-forward');
+  await accuracy.click();
+  await expect(page.locator('.inspector-content > .accuracy-card')).toHaveCSS('animation-name', 'studio-workspace-back');
 });
 
 for (const [label, panelSelector, controlSelector] of [

@@ -71,3 +71,7 @@ versions/
 # Local browser regression output (synthetic fixtures only).
 /test-results/
 /playwright-report/
+
+# Local agent/tool scratch output
+/.codex-tmp/
+/.playwright-mcp/
