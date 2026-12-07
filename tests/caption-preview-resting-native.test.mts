@@ -16,7 +16,7 @@ process.env.STHANG_STUDIO_STATE_ROOT = root;
 process.env.STHANG_STUDIO_ENV_FILE = path.join(root, 'absent.env');
 const { config } = await import('../apps/server/src/config.js');
 const { fontCapabilities } = await import('../apps/server/src/services/caption-renderer.js');
-const { CaptionOverflowError } = await import('../apps/server/src/services/caption-overflow.js');
+const { findRiseOverflowFixture, isCaptionPaintOverflow: isOverflow } = await import('./helpers/rise-overflow-fixture.mjs');
 const { parseCaptionPreviewInput, renderCaptionPreview, renderCaptionPreviewStream } = await import('../apps/server/src/services/caption-preview.js');
 const { disposePersistentCaptionPreviews, persistentPreviewDiagnostics } = await import('../apps/server/src/services/persistent-caption-preview.js');
 
@@ -107,39 +107,12 @@ test('NDJSON reuses resting PNG paint across authored presets', async (t) => {
   assert.equal(paints.length, 1, 'Rise started zero additional PNG renders');
 });
 
-const isOverflow = (error: unknown) => error instanceof CaptionOverflowError && error.code === 'CAPTION_OVERFLOW' && error.kind === 'overflow';
-async function findRiseOverflowFixture() {
-  // Use ordinary exact native requests outside the cache scopes under test.
-  // The installed font and rasterizer, not the OS alone, determine mark depth.
-  async function fitsExactly(candidate: { captions: (typeof wordCue)[]; appearance: CaptionAppearance }, motionPreset: 'none' | 'rise') {
-    try {
-      const result = await renderCaptionPreview(parseCaptionPreviewInput({
-        ...body, ...candidate, timesMs: [100], paint: 'exact',
-        appearance: { ...candidate.appearance, motionPreset },
-      }), capabilities);
-      assert.ok(result.frames[0]?.bounds);
-      return true;
-    } catch (error) {
-      if (isOverflow(error)) return false;
-      throw error;
-    }
-  }
-  const preferredCount = process.platform === 'win32' ? 3 : 4;
-  for (const positionBottomPct of [4, 3, 5, 6, 7, 8]) {
-    for (const markCount of new Set([preferredCount, 4, 3, 2, 5, 6])) {
-      const candidate = {
-        captions: [{ ...wordCue, text: 'g' + '\u0329'.repeat(markCount) }],
-        appearance: { ...appearance, positionBottomPct, outlineWidth1080: 0, shadowWidth1080: 0, fontSize1080: 88 },
-      };
-      if (await fitsExactly(candidate, 'none') && !await fitsExactly(candidate, 'rise')) return candidate;
-    }
-  }
-  assert.fail(`No fixture fit without Motion and overflowed with exact Rise (${font.name}).`);
-}
 let riseOverflowFixture: ReturnType<typeof findRiseOverflowFixture> | undefined;
 
 async function overflowInput(motionPreset: 'none' | 'fade' | 'rise') {
-  const fixture = await (riseOverflowFixture ??= findRiseOverflowFixture());
+  const fixture = await (riseOverflowFixture ??= findRiseOverflowFixture(
+    { ...appearance, outlineWidth1080: 0, shadowWidth1080: 0, fontSize1080: 88 }, wordCue, capabilities,
+  ));
   return {
     ...body, ...fixture, timesMs: [100], paint: 'resting',
     appearance: { ...fixture.appearance, motionPreset },

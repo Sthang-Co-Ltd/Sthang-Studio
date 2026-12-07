@@ -1,13 +1,15 @@
-import childProcess, { execFileSync } from 'node:child_process';
+import childProcess, { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import {
-  buildCaptionWordTiming, normalizeCaptionAppearance, type CaptionMotionPreset,
+  buildCaptionWordTiming, normalizeCaptionAppearance, type CaptionAppearance, type CaptionMotionPreset,
   type CaptionProject, type CaptionSegment,
 } from '@kcs/shared';
-import { prepareOwnedStateRoot, requireHarnessConfig } from './harness-config.mjs';
+import { isolatedEnvironment, prepareOwnedStateRoot, requireHarnessConfig, verifyOwnedStateRoot } from './harness-config.mjs';
+import type { findRiseOverflowFixture } from '../helpers/rise-overflow-fixture.mjs';
 
 export const harness = requireHarnessConfig();
 export const presets = ['none', 'fade', 'rise', 'soft-pop'] as const;
@@ -19,7 +21,16 @@ export const spanEndMs = firstCueMs + 12 * durationMs;
 const videoDurationSeconds = 9;
 export const observedApiEntry = fileURLToPath(import.meta.url);
 
-if (process.send && process.argv[1] && path.resolve(process.argv[1]) === observedApiEntry) {
+type OverflowSearch = {
+  project: Pick<CaptionProject, 'id' | 'media'>;
+  appearance: CaptionAppearance;
+  cue: CaptionSegment;
+};
+type OverflowFixture = Awaited<ReturnType<typeof findRiseOverflowFixture>>;
+const runFixtureSearch = promisify(execFile);
+const isEntry = process.argv[1] && path.resolve(process.argv[1]) === observedApiEntry;
+
+if (process.send && isEntry) {
   // The stream renderer is the only FFmpeg path that flushes PNG packets to
   // image2pipe. Layout validation may run a native probe even on a paint hit.
   const spawn = childProcess.spawn;
@@ -33,6 +44,14 @@ if (process.send && process.argv[1] && path.resolve(process.argv[1]) === observe
     if (message === 'motion-preview-raster-count') process.send?.({ streamedRenders });
   });
   await import('./owned-api-child.mjs');
+} else if (isEntry && process.argv[2]) {
+  verifyOwnedStateRoot(process.env.STHANG_STUDIO_STATE_ROOT || '', harness);
+  const { project, appearance, cue }: OverflowSearch = JSON.parse(process.argv[2]);
+  const { probeCaptionPreviewCapabilities } = await import('../../apps/server/src/services/video-export.js');
+  const { findRiseOverflowFixture } = await import('../helpers/rise-overflow-fixture.mjs');
+  const capabilities = await probeCaptionPreviewCapabilities(project, appearance);
+  const fixture = await findRiseOverflowFixture(appearance, cue, capabilities);
+  process.stdout.write(JSON.stringify(fixture));
 }
 
 export function motionCaptions(): CaptionSegment[] {
@@ -112,14 +131,32 @@ export async function prepareMotionFixture() {
   // source here so this regression tests capacity, not native render speed.
   longReplay.media = { ...longReplay.media, filename: overflowMedia, originalName: overflowMedia,
     size: overflowSize, url: `/media/${overflowMedia}` };
+  const overflowSource = {
+    id: 'overflow-rise',
+    media: { ...review.media, filename: overflowMedia, originalName: overflowMedia, size: overflowSize, url: `/media/${overflowMedia}` },
+  };
+  const search: OverflowSearch = {
+    project: overflowSource,
+    appearance: normalizeCaptionAppearance({ ...review.captionAppearance, bold: false, fontSize1080: 88,
+      outlineWidth1080: 0, shadowWidth1080: 0, highlightMode: 'off' }),
+    cue: { id: 'overflow', text: 'g', startMs: firstCueMs, endMs: 3500 },
+  };
+  // Probe the synthetic media in a fresh process with the owned API's state,
+  // FFmpeg and font environment before either overflow project is published.
+  const { stdout } = await runFixtureSearch(process.execPath, [
+    '--import', 'tsx', observedApiEntry, JSON.stringify(search),
+  ], {
+    env: { ...isolatedEnvironment(harness, root), DOTENV_CONFIG_QUIET: 'true' },
+    timeout: 60_000, windowsHide: true,
+  });
+  const overflow: OverflowFixture = JSON.parse(stdout);
   for (const motionPreset of ['rise', 'fade'] as const) {
     const id = `overflow-${motionPreset}`;
-    const project = { ...structuredClone(review), id, title: `Motion playback ${id}` };
-    project.media = { ...project.media, filename: overflowMedia, originalName: overflowMedia, size: overflowSize, url: `/media/${overflowMedia}` };
-    project.captionAppearance = normalizeCaptionAppearance({ ...project.captionAppearance, bold: false, fontSize1080: 88,
-      positionBottomPct: 4, outlineWidth1080: 0, shadowWidth1080: 0, highlightMode: 'off', motionPreset });
-    const marks = process.platform === 'win32' ? 3 : 4;
-    project.captions = [{ id: 'overflow', text: 'g' + '\u0329'.repeat(marks), startMs: firstCueMs, endMs: 3500 }];
+    const project = { ...structuredClone(review), id, title: `Motion playback ${id}`,
+      media: overflowSource.media,
+      captionAppearance: { ...overflow.appearance, motionPreset },
+      captions: structuredClone(overflow.captions),
+    };
     project.transcript!.segments = structuredClone(project.captions);
     project.transcript!.fullText = project.captions[0].text;
     fixtureProjects.push(project);
