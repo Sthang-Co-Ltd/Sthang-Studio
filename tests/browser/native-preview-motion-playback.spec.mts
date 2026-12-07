@@ -449,7 +449,10 @@ for (const preset of presets.slice(1)) {
     const tail = samples.filter((sample) => sample.ms >= cue.endMs - motionDurationMs && sample.mode === 'composited');
     expect(new Set(opening.map((sample) => sample.image).filter(Boolean)).size).toBeGreaterThan(1);
     expect(opening.every((sample) => sample.opacity === 1 && sample.transform === 'none')).toBe(true);
-    expect(samples.every((sample) => sample.image !== null)).toBe(true);
+    // The cue boundary can pass between the player's frame callback and this
+    // probe's read. Allow one 30 fps video frame, then require a caption.
+    expect(samples.filter((sample) => sample.ms >= cue.startMs + 1000 / 30)
+      .every((sample) => sample.image !== null)).toBe(true);
     expect(new Set(tail.map((sample) => sample.opacity)).size).toBeGreaterThan(2);
     expect(tail.at(-1)!.opacity).toBeLessThan(tail[0].opacity);
   });
