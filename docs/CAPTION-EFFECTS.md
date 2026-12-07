@@ -52,8 +52,11 @@ controls. **Cancel preparation** stops a pending replay before it starts;
 because you selected a Look. New appearance/caption edits, changes to the selected
 range, project/media changes, or leaving the workspace cancel pending replay work.
 Seeking with the source player's controls ends replay ownership and preserves your
-chosen position and playback. Ordinary preview follows the source clock during
-playback and paused seeks.
+chosen position and playback. In the source implementation, the browser can
+composite a single caption's Fade, Rise, or Soft Pop from the settled native image.
+Whole-image opacity and raster scaling can differ slightly from export during
+the 80–400 ms transitions. Settled frames, paused seeks, and overlaps use exact
+native pixels. Overflow checks still include the authored motion.
 
 Replay waits for a confirmed compatible font and caption text. Font-discovery
 errors are distinguished from a font being unavailable. Adding or removing a
@@ -110,8 +113,8 @@ preset. A delayed initial preset list cannot erase newly saved entries.
 An unavailable font remains explicitly unavailable, and a missing Bold face uses
 the established disclosed Regular fallback.
 
-The native preview, styled ASS and captioned MP4 use the same appearance recipe
-and temporal paint plan. MP4 bakes the result into the picture. SRT, WebVTT and
+Preview, styled ASS and captioned MP4 use the same appearance recipe and caption
+clock. MP4 bakes the native motion into the picture. SRT, WebVTT and
 plain TTML still carry editable caption text/timing without these effects. Other
 editors can discard ASS styling, so an accepted import is not an effect-fidelity
 guarantee. See [Caption handoff](CAPTION-HANDOFF.md).
