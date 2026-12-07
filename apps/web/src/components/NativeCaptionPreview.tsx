@@ -112,7 +112,7 @@ function usePreparingBanner(phase: 'missing' | 'short-gap' | 'reset') {
 }
 
 export interface NativeCaptionPreviewHandle {
-  /** Resolve only after the bounded replay opening has decoded native pixels. */
+  /** Resolve after the native opening and resting replay paints have decoded. */
   prepareReplay(startMs: number, endMs: number, signal: AbortSignal): Promise<boolean>;
 }
 
@@ -176,8 +176,8 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     if (response.headers.has('X-Studio-Preview-Stream')) originStreamLimit = parseStreamCapabilityHeader(response);
     streamLimitRef.current = originStreamLimit;
   };
-  const activeRequest = useRef<ActivePreviewRequest | null>(null);
-  const replayPreparation = useRef<{ controller: AbortController; lookSignature: string; targets: { atMs: number; key: string }[] } | null>(null);
+  const activeRequests = useRef(new Map<CaptionPreviewMode, ActivePreviewRequest>());
+  const replayPreparation = useRef<{ controller: AbortController; lookSignature: string; targets: { atMs: number; key: string; mode: CaptionPreviewMode }[] } | null>(null);
   const lastPresented = useRef<PresentedFrame | null>(null);
   const lastPausedChange = useRef({ anchorKey: '', time: -Infinity, rapid: false });
   const lastStart = useRef(0);
@@ -261,12 +261,20 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
   // request is useful only for uninterrupted playback at the same rate.
   useEffect(() => {
     if (!mediaElement) return;
-    const reset = () => {
+    const reset = (event?: Event) => {
       playbackEpoch.current += 1;
       catchupDemand.current = null;
-      if (activeRequest.current && (activeRequest.current.streaming || activeRequest.current.kind !== 'current')) {
-        activeRequest.current.cancel();
-        activeRequest.current = null;
+      for (const [mode, request] of activeRequests.current) {
+        // A paused warm-up has no playback deadline. A rate chosen just before
+        // play can keep its pixels in flight if they still cover the new window.
+        if (event?.type === 'ratechange' && mode === 'resting' && request.paused) {
+          request.playbackEpoch = playbackEpoch.current;
+          request.playbackRate = mediaElement.playbackRate;
+          continue;
+        }
+        if (!request.streaming && request.kind === 'current') continue;
+        request.cancel();
+        activeRequests.current.delete(mode);
       }
       redraw();
     };
@@ -360,7 +368,8 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
 
   useEffect(() => () => {
     replayPreparation.current?.controller.abort(); replayPreparation.current = null;
-    activeRequest.current?.cancel(); activeRequest.current = null;
+    for (const request of activeRequests.current.values()) request.cancel();
+    activeRequests.current.clear();
   }, []);
   useEffect(() => {
     if (interacting) return;
@@ -373,14 +382,22 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       if (signal.aborted || interacting) return false;
       replayPreparation.current?.controller.abort();
       catchupDemand.current = null;
-      activeRequest.current?.cancel();
-      activeRequest.current = null;
+      for (const request of activeRequests.current.values()) request.cancel();
+      activeRequests.current.clear();
       const current = exactSession;
       const { keyOf } = exactIdentities;
       const selected = captionPreviewReplayStates(exactStates, startMs, endMs);
       if (!selected.length) return false;
       const controller = new AbortController();
-      const preparing = { lookSignature: current.lookSignature, controller, targets: selected.map((s) => ({ atMs: s.atMs, key: keyOf(s) })) };
+      const replayPaints = [
+        { mode: 'exact' as const, states: selected, identities: exactIdentities },
+        { mode: 'resting' as const, states: motionActive ? playbackStates.filter((state) =>
+          state.key && captionPreviewMode(state) === 'resting' && state.atMs < endMs && state.endMs > startMs) : [],
+          identities: restingIdentities },
+      ];
+      const targets = replayPaints.flatMap(({ mode, states, identities }) =>
+        states.map((state) => ({ mode, atMs: state.atMs, key: identities.keyOf(state) })));
+      const preparing = { lookSignature: current.lookSignature, controller, targets };
       replayPreparation.current = preparing;
       const cancel = () => controller.abort();
       signal.addEventListener('abort', cancel, { once: true });
@@ -391,35 +408,44 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       current.pendingFocusKey = null;
       redraw();
       try {
-        const pinned = pinnedKeys('exact');
-        for (const item of selected) pinned.add(keyOf(item));
-        const missing = selected.filter((item) => !current.cache.has(keyOf(item)));
-        for (let offset = 0; offset < missing.length; offset += 8) {
-          if (controller.signal.aborted) return false;
-          const batch = missing.slice(offset, offset + 8);
-          const response = await fetch(`/api/video-export/${encodeURIComponent(project.id)}/preview`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, signal: controller.signal,
-            body: JSON.stringify({ ...payload, ...captionPreviewSelection(captions, batch, focusMask, payload.appearance), timesMs: batch.map((item) => item.atMs) }),
-          });
-          observeCapability(response);
-          const result = await readCaptionPreviewResponse(response, 'media.caption.replayFailedStatus');
-          const decoded = await decodePreviewBatch(result, batch, exactIdentities, payload, controller.signal);
-          if (controller.signal.aborted || sessionRef.current.exact !== current) return false;
-          if ('failure' in decoded) {
-            if (decoded.failure === 'focus' || decoded.failure === 'aborted') return false;
-            throw captionPreviewError(decoded.failure === 'limit' ? 'media.caption.replayFrameLimit' : 'media.caption.replayIncompleteFrames');
+        const replayPins = {
+          exact: pinnedKeys('exact'),
+          resting: pinnedKeys('resting'),
+        };
+        for (const target of targets) replayPins[target.mode].add(target.key);
+        for (const { mode, states, identities } of replayPaints) {
+          const session = sessions[mode];
+          const otherMode = mode === 'exact' ? 'resting' : 'exact';
+          const other = sessions[otherMode];
+          const unique = new Map(states.map((state) => [identities.keyOf(state), state]));
+          const missing = [...unique].filter(([key]) => !session.cache.has(key)).map(([, state]) => state);
+          for (let offset = 0; offset < missing.length; offset += 8) {
+            if (controller.signal.aborted) return false;
+            const batch = missing.slice(offset, offset + 8);
+            const samples = batch.map((state) => ({ ...state, atMs: captionPreviewRequestTime(state) }));
+            const response = await fetch(`/api/video-export/${encodeURIComponent(project.id)}/preview`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, signal: controller.signal,
+              body: JSON.stringify({ ...payload, ...captionPreviewSelection(captions, batch, focusMask, payload.appearance),
+                timesMs: samples.map((state) => state.atMs), ...(mode === 'resting' ? { paint: mode } : {}) }),
+            });
+            observeCapability(response);
+            const result = await readCaptionPreviewResponse(response, 'media.caption.replayFailedStatus');
+            const decoded = await decodePreviewBatch(result, samples, identities, { ...payload, mode }, controller.signal);
+            if (controller.signal.aborted || sessionRef.current[mode] !== session) return false;
+            if ('failure' in decoded) {
+              if (decoded.failure === 'focus' || decoded.failure === 'aborted') return false;
+              throw captionPreviewError(decoded.failure === 'limit' ? 'media.caption.replayFrameLimit' : 'media.caption.replayIncompleteFrames');
+            }
+            const staged = admitPreviewSessionBatch(session.cache, other.cache, decoded.frames, replayPins[mode],
+              replayPins[otherMode], previewFrameLimit(mode === 'resting' ? highlightWords : temporalPaint, result.width, result.height));
+            if (!staged) throw captionPreviewError('media.caption.replayTooLarge');
+            session.cache = staged.cache;
+            other.cache = staged.other;
+            redraw();
           }
-          const staged = admitPreviewSessionBatch(current.cache, restingSession.cache, decoded.frames, pinned,
-            presentation.current.pinnedKeys('resting'), previewFrameLimit(temporalPaint, result.width, result.height));
-          if (!staged) {
-            throw captionPreviewError('media.caption.replayTooLarge');
-          }
-          current.cache = staged.cache;
-          restingSession.cache = staged.other;
-          redraw();
         }
         if (controller.signal.aborted || sessionRef.current.exact !== current) return false;
-        if (!selected.every((item) => current.cache.has(keyOf(item)))) {
+        if (!targets.every(({ mode, key }) => sessions[mode].cache.has(key))) {
           throw captionPreviewError('media.caption.replayTooLarge');
         }
         current.retries = 0;
@@ -452,12 +478,12 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
         redraw();
       }
     },
-  }), [sessions, exactStates, exactIdentities, index, contentKey, interacting, t]);
+  }), [sessions, exactStates, exactIdentities, playbackStates, restingIdentities, index, contentKey, interacting, t]);
 
   useEffect(() => {
     const preparing = replayPreparation.current;
     if (preparing) {
-      if (preparing.lookSignature === exactSession.lookSignature && !interacting && targetsMatch('exact', preparing.targets)) return;
+      if (preparing.lookSignature === exactSession.lookSignature && !interacting && preparing.targets.every((target) => targetsMatch(target.mode, [target]))) return;
       preparing.controller.abort();
       replayPreparation.current = null;
     }
@@ -483,9 +509,13 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     const cachedKeys = new Set([...exactSession.cache.keys(), ...restingSession.cache.keys()]);
     if (playheadSession.confirmCurrentKey !== key || cachedKeys.has(key)) playheadSession.confirmCurrentKey = undefined;
     const streamMaxFrames = playheadSession.confirmCurrentKey ? 0 : negotiatedLimit;
-    const active = activeRequest.current;
+    const warmingResting = motionActive && paused && !playback?.seeking && !interacting
+      && !playheadSession.error && !!key && cachedKeys.has(key);
+    const schedulingStates = warmingResting ? playbackStates : states;
+    const schedulingIndex = warmingResting ? captionPreviewStateIndex(schedulingStates, liveTimeMs) : index;
+    const activeByMode = activeRequests.current;
     let cancelledPausedCurrent = false;
-    if (active) {
+    for (const [mode, active] of activeByMode) {
       const activeSession = sessions[active.mode];
       const pending = activeSession.pending;
       const sameTargets = targetsMatch(active.mode, active.streaming ? active.targets.filter((target) => pending.has(target.key)) : active.targets);
@@ -496,42 +526,50 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       if (active.streaming) {
         if (sameLook && sameTargets && !interacting && !playback?.seeking && active.playbackEpoch === playbackEpoch.current
           && active.playbackRate === (playback?.playbackRate ?? 1)) {
-          const retained = retainNativePreviewStream(states, index, cachedKeys, pending, liveTimeMs, active.lastTimeMs,
+          const other = sessions[mode === 'exact' ? 'resting' : 'exact'];
+          const retainKeys = motionActive ? new Set([...cachedKeys, ...other.pending]) : cachedKeys;
+          const retained = retainNativePreviewStream(schedulingStates, schedulingIndex, retainKeys, pending, liveTimeMs, active.lastTimeMs,
             activeSession.confirmCurrentKey === key ? 0 : negotiatedLimit, highResolution, keyOf);
           if (retained) {
             active.kind = retained;
             active.lastTimeMs = liveTimeMs;
-            return;
+            continue;
           }
         }
       } else if (sameLook && sameTargets) {
-        if (active.kind === 'catchup' && samePlayback) return;
+        if (active.kind === 'catchup' && samePlayback) continue;
         if (pendingCurrent && active.kind === 'current') {
           active.startedPlaying ||= samePlayback && active.started;
-          return;
+          continue;
         }
         if (pendingCurrent && active.kind === 'prefetch' && pending.size === 1 && active.started) {
           active.kind = 'current';
           active.startedPlaying ||= samePlayback;
-          return;
+          continue;
         }
         if (active.kind === 'current' && samePlayback && active.startedPlaying && active.started
           && liveTimeMs >= active.targets[0].atMs
           && active.mode === playheadMode
-          && (!temporalPaint || currentState?.key === states[captionPreviewStateIndex(states, active.targets[0].atMs)]?.key)) return;
+          && (!temporalPaint || currentState?.key === states[captionPreviewStateIndex(states, active.targets[0].atMs)]?.key)) continue;
         if (active.kind === 'prefetch' && !interacting && !pendingCurrent && !playback?.seeking
           && active.playbackEpoch === playbackEpoch.current && active.playbackRate === playback?.playbackRate
           && ((active.originKey === anchorKey && (active.paused === paused || active.started))
-            || (active.started && samePlayback && retainNativePreviewPrefetch(states, index, cachedKeys, pending, liveTimeMs, keyOf)))) return;
+            || (active.started && samePlayback && retainNativePreviewPrefetch(states, index, cachedKeys, pending, liveTimeMs, keyOf)))) continue;
       }
       // A drag may keep one native render alive as an explicitly non-exact
       // approximation. Never retain a request for changed cue or focus content.
       if (!sameLook && sameTargets && active.started && active.kind === 'current'
-        && active.interactive && interacting && active.continuityKey === continuityKey) return;
+        && active.interactive && interacting && active.continuityKey === continuityKey) continue;
       cancelledPausedCurrent = active.kind === 'current' && active.paused && active.started;
       active.cancel();
-      activeRequest.current = null;
+      activeByMode.delete(mode);
     }
+    // A resting stream can publish while the next overlap's exact batch runs.
+    // Keep all other dispatches serialized through the ordinary request policy.
+    const canLeadOverlap = playing && motionActive && activeByMode.size === 1
+      && activeByMode.get('resting')?.streaming === true;
+    if (activeByMode.size && !canLeadOverlap) return;
+    if (motionActive && paused && !key) return;
     if (index < 0 && liveTimeMs >= (states.at(-1)?.endMs ?? 0)) return;
     if (playheadSession.error || (key && playheadSession.pendingFocusKey === key)) return;
     const demand = catchupDemand.current;
@@ -540,10 +578,19 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     const catchup = !playheadSession.confirmCurrentKey && streamMaxFrames < 2 && demand && demand.epoch === playbackEpoch.current && demand.rate === playback?.playbackRate
       ? planNativePreviewCatchup(states, captionPreviewStateIndex(states, catchupTimeMs), cachedKeys,
         catchupTimeMs, demand.durationMs, demand.rate, keyOf) : null;
-    const ordinary = planNativePreviewBatch(states, index, cachedKeys, temporalPaint, !playing, keyOf, streamMaxFrames, highResolution);
+    const covered = canLeadOverlap ? new Set([...cachedKeys, ...restingSession.pending]) : warmingResting ? new Set(cachedKeys) : cachedKeys;
+    if (warmingResting) {
+      for (const target of nativePreviewWindow(schedulingStates, schedulingIndex, streamMaxFrames, highResolution, keyOf)) {
+        if (target.key && captionPreviewMode(target) === 'exact') covered.add(keyOf(target));
+      }
+    }
+    const ordinary = planNativePreviewBatch(schedulingStates, schedulingIndex, covered, temporalPaint, !playing, keyOf, streamMaxFrames, highResolution);
     const planned = catchup || ordinary;
     if (!planned) return;
     let batch = leadingNativePreviewModeBatch(planned);
+    const batchMode = captionPreviewMode(batch.states[0]);
+    if ((canLeadOverlap && batchMode !== 'exact') || (warmingResting && batchMode !== 'resting')) return;
+    if (warmingResting) batch = { ...batch, kind: 'prefetch' };
     if (batch.kind === 'prefetch' && (interacting || (streamMaxFrames < 2 && now - changedAt.current.time < 150))) return;
     const prefetchScope = JSON.stringify([anchorKey, ...batch.states.map(keyOf)]);
     const beforeDispatch = sessions[captionPreviewMode(batch.states[0])];
@@ -609,9 +656,9 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
         // must not monopolize playback until a long server timeout completes.
         const timeoutMs = nativePreviewCatchupTimeoutMs(missing[0].endMs, normalizeMediaTimeMs(media.current?.currentTime ?? 0), request.playbackRate);
         catchupDeadline = window.setTimeout(() => {
-          if (activeRequest.current !== request) return;
+          if (activeByMode.get(mode) !== request) return;
           request.cancel();
-          activeRequest.current = null;
+          activeByMode.delete(mode);
           redraw();
         }, timeoutMs);
       }
@@ -719,7 +766,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
           }
         } finally {
           window.clearTimeout(catchupDeadline);
-          if (activeRequest.current === request) activeRequest.current = null;
+          if (activeByMode.get(mode) === request) activeByMode.delete(mode);
           clearOwnedPending();
           if (!controller.signal.aborted) redraw();
         }
@@ -741,7 +788,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       lastTimeMs: liveTimeMs,
       cancel: () => { window.clearTimeout(timer); window.clearTimeout(catchupDeadline); controller.abort(); clearOwnedPending(); },
     };
-    activeRequest.current = request;
+    activeByMode.set(mode, request);
   }, [sessions, states, exactIdentities, restingIdentities, index, paused, playing, revision, continuityKey, interacting, temporalPaint, highResolution, negotiatedLimit]);
 
   const current = sessions[captionPreviewMode(state)];

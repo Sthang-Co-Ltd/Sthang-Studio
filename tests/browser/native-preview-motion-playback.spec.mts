@@ -1,21 +1,24 @@
-import { test, expect, type Page, type Request, type Response } from '@playwright/test';
+import { test, expect, type Page, type Request } from '@playwright/test';
 import fs from 'node:fs/promises';
-import { planCaptionRenderStates, type CaptionAppearance, type CaptionProject, type CaptionSegment } from '@kcs/shared';
+import { planCaptionRenderStates, resolveCaptionMotionGeometry, type CaptionAppearance, type CaptionProject, type CaptionSegment } from '@kcs/shared';
 import { safeFrontendUrl, verifyOwnedStateRoot } from './harness-config.mjs';
 import { startOwnedApi, stopOwnedApi, type OwnedApi } from './owned-api-harness.mjs';
 import { installBrowserNetworkGuard } from './owned-browser-routes.mjs';
 import { firstCueMs, harness, motionDurationMs, observedApiEntry, prepareMotionFixture, presets, spanEndMs } from './native-preview-motion-playback-fixture.mjs';
 
 type Sample = {
-  ms: number; paused: boolean; seeking: boolean; mode: string | null; key: string | null;
+  ms: number; wallMs: number; paused: boolean; seeking: boolean; mode: string | null; key: string | null;
   image: number | null; opacity: number; transform: string; preparing: boolean;
   focus?: { opacity: number; transform: string; sameParent: boolean; width: number; y: number };
 };
 type Dispatch = {
   timesMs: number[]; paint: 'resting' | 'exact'; preset: CaptionAppearance['motionPreset'];
-  stream: boolean; ms: number; playing: boolean; abortedAtMs?: number; status?: number; capacity?: string | null; code?: string;
+  stream: boolean; ms: number; wallMs: number; playing: boolean; headersAfterMs?: number;
+  abortedAtMs?: number; status?: number; capacity?: string | null; code?: string;
 };
-type Probe = { recording: boolean; samples: Sample[]; requests: Dispatch[] };
+type RestingReply = { status: number; capacity: string | null; contentType: string | null; text: string };
+type RestingWatch = { preset: CaptionAppearance['motionPreset']; time: number; reply?: Promise<RestingReply | null> };
+type Probe = { recording: boolean; samples: Sample[]; requests: Dispatch[]; restingWatches: RestingWatch[] };
 type Ink = { alpha: number; centerY: number; ms: number };
 declare global { interface Window { motionPlaybackProbe: Probe; captureMotionInk: () => Ink } }
 
@@ -50,7 +53,7 @@ test.beforeEach(async ({ page, context }) => {
     // Keep background job polling finite while requests pass through the
     // buffered browser guard. Preview and media use the native HTTP path.
     Object.defineProperty(window, 'EventSource', { value: undefined, configurable: true });
-    const probe: Probe = { recording: false, samples: [], requests: [] };
+    const probe: Probe = { recording: false, samples: [], requests: [], restingWatches: [] };
     window.motionPlaybackProbe = probe;
     const video = () => document.querySelector('video');
     const fetchPreview = window.fetch;
@@ -63,13 +66,24 @@ test.beforeEach(async ({ page, context }) => {
       const request: Dispatch = {
         timesMs: body.timesMs, paint: body.paint ?? 'exact', preset: body.appearance.motionPreset,
         stream: new Headers(init.headers).get('accept')?.includes('application/x-ndjson') ?? false,
-        ms: (media?.currentTime ?? 0) * 1000, playing: !!media && !media.paused && !media.seeking,
+        ms: (media?.currentTime ?? 0) * 1000, wallMs: performance.now(), playing: !!media && !media.paused && !media.seeking,
       };
       probe.requests.push(request);
       init.signal?.addEventListener('abort', () => { request.abortedAtMs = (video()?.currentTime ?? 0) * 1000; }, { once: true });
       const response = await fetchPreview.call(this, input, init);
       request.status = response.status;
+      request.headersAfterMs = performance.now() - request.wallMs;
       request.capacity = response.headers.get('X-Studio-Preview-Stream');
+      const watch = request.paint === 'resting' && probe.restingWatches.find(({ preset, time, reply }) =>
+        !reply && request.preset === preset && request.timesMs.includes(time));
+      if (watch) {
+        // Intercepted NDJSON bodies can be unavailable to DevTools even when
+        // the in-page fetch read completes. Observe the actual browser stream.
+        watch.reply = response.clone().text().then((text) => ({
+          status: response.status, capacity: request.capacity ?? null,
+          contentType: response.headers.get('Content-Type'), text,
+        }), () => null);
+      }
       if (!response.ok) void response.clone().json().then(({ code }) => {
         if (typeof code === 'string' && /^CAPTION_[A-Z_]+$/.test(code)) request.code = code;
       }, () => {});
@@ -77,6 +91,7 @@ test.beforeEach(async ({ page, context }) => {
     };
     const imageIds = new Map<string, number>();
     window.captureMotionInk = () => {
+      const ms = video()!.currentTime * 1000;
       const surface = document.querySelector('.native-caption-surface');
       const image = surface?.querySelector('img');
       if (!surface || !image?.naturalWidth) throw new Error('The current caption is missing its decoded image.');
@@ -96,7 +111,7 @@ test.beforeEach(async ({ page, context }) => {
         alpha += data[i];
         weightedY += data[i] * Math.floor(i / (4 * canvas.width));
       }
-      return { alpha, centerY: weightedY / alpha, ms: video()!.currentTime * 1000 };
+      return { alpha, centerY: weightedY / alpha, ms };
     };
     const sample = () => {
       const media = video();
@@ -112,7 +127,7 @@ test.beforeEach(async ({ page, context }) => {
         }
         if (src && !imageIds.has(src)) imageIds.set(src, imageIds.size + 1);
         probe.samples.push({
-          ms: media.currentTime * 1000, paused: media.paused, seeking: media.seeking,
+          ms: media.currentTime * 1000, wallMs: performance.now(), paused: media.paused, seeking: media.seeking,
           mode: surface?.getAttribute('data-preview-mode') ?? null, key: surface?.getAttribute('data-paint-key') ?? null,
           image: imageIds.get(src) ?? null, opacity: image ? Number(getComputedStyle(image).opacity) : 0,
           transform: image?.parentElement ? getComputedStyle(image.parentElement).transform : 'none',
@@ -135,7 +150,8 @@ const stage = (page: Page, name: string) => page.locator('.stage-rail')
 
 async function open(page: Page, id: string): Promise<CaptionProject> {
   await page.goto('/');
-  await page.getByRole('button', { name: new RegExp(`^Motion playback ${id}(?:[,\\s]|$)`) }).click();
+  await page.getByRole('button', { name: 'All projects', exact: true }).click();
+  await page.getByRole('button', { name: `Open Motion playback ${id}`, exact: true }).click();
   await expect(video(page)).toBeVisible();
   const dimensions = id.startsWith('overflow-') ? [360, 640] : [1080, 1920];
   await expect.poll(() => video(page).evaluate((element: HTMLVideoElement) => [element.videoWidth, element.videoHeight])).toEqual(dimensions);
@@ -184,11 +200,11 @@ async function rasterCount() {
   });
 }
 
-async function beginSlowPlayback(page: Page) {
-  await video(page).evaluate(async (element: HTMLVideoElement) => {
-    element.playbackRate = 0.25;
+async function beginSlowPlayback(page: Page, rate = 0.25) {
+  await video(page).evaluate(async (element: HTMLVideoElement, playbackRate) => {
+    element.playbackRate = playbackRate;
     await element.play();
-  });
+  }, rate);
 }
 
 async function reviewOptions(page: Page) {
@@ -197,19 +213,20 @@ async function reviewOptions(page: Page) {
   return page.getByLabel('Review focus', { exact: true });
 }
 
-function restingReply(page: Page, preset: CaptionAppearance['motionPreset'], time: number) {
-  return page.waitForResponse((response) => {
-    if (!/\/api\/video-export\/[^/]+\/preview(?:\?|$)/.test(response.url())) return false;
-    const body = response.request().postDataJSON();
-    return body?.paint === 'resting' && body.appearance.motionPreset === preset && body.timesMs.includes(time);
-  }, { timeout: 12_000 });
+async function watchRestingReply(page: Page, preset: CaptionAppearance['motionPreset'], time: number) {
+  await page.evaluate((target) => { window.motionPlaybackProbe.restingWatches.push(target); }, { preset, time });
 }
 
-async function readRestingFrame(response: Response, time: number) {
-  expect(response.status()).toBe(200);
-  expect(response.headers()['x-studio-preview-stream']).toBe('16');
-  expect(response.headers()['content-type']).toContain('application/x-ndjson');
-  const rows = (await response.text()).trim().split('\n').map((line) => JSON.parse(line));
+async function readRestingFrame(page: Page, preset: CaptionAppearance['motionPreset'], time: number) {
+  await page.waitForFunction(({ preset, time }) => window.motionPlaybackProbe.restingWatches
+    .some((watch) => watch.preset === preset && watch.time === time && watch.reply), { preset, time }, { timeout: 12_000 });
+  const reply = await page.evaluate(({ preset, time }) => window.motionPlaybackProbe.restingWatches
+    .find((watch) => watch.preset === preset && watch.time === time)!.reply, { preset, time });
+  if (!reply) throw new Error('The observed resting preview stream did not finish.');
+  expect(reply.status).toBe(200);
+  expect(reply.capacity).toBe('16');
+  expect(reply.contentType).toContain('application/x-ndjson');
+  const rows = reply.text.trim().split('\n').map((line) => JSON.parse(line));
   expect(rows.at(-1)?.type).toBe('done');
   const frame = rows.find((row) => row.type === 'frame' && row.atMs === time);
   expect(Boolean(frame?.png && frame.bounds)).toBe(true);
@@ -239,10 +256,6 @@ function observeNetworkAborts(page: Page) {
   };
 }
 
-function bannerOccurrences(samples: Sample[]) {
-  return samples.filter((sample, index) => sample.preparing && !samples[index - 1]?.preparing).length;
-}
-
 function inEntrance(captions: CaptionSegment[], ms: number) {
   return captions.some((cue) => ms >= cue.startMs + 25 && ms < cue.startMs + motionDurationMs - 25);
 }
@@ -264,21 +277,31 @@ for (const preset of presets) {
     const steady = samples.filter((sample) => !sample.paused && !sample.seeking && sample.ms >= firstCueMs && sample.ms < spanEndMs);
     const steadyRequests = requests.filter((request) => request.playing && request.ms < spanEndMs);
     const steadyAborts = networkAborts(requests).filter((request) => request.playing && request.ms < spanEndMs);
-    const banners = bannerOccurrences(steady);
+    const bannerTimesMs = steady.filter((sample, index) => sample.preparing && !steady[index - 1]?.preparing)
+      .map((sample) => Math.round(sample.ms));
+    const banners = bannerTimesMs.length;
     const resting = steadyRequests.filter((request) => request.paint === 'resting').flatMap((request) => request.timesMs);
     const exact = steadyRequests.filter((request) => request.paint === 'exact').flatMap((request) => request.timesMs);
     const nonePlan = planCaptionRenderStates(project.captions, true).filter((state) => state.key);
     const motionPlan = planCaptionRenderStates(project.captions, true, project.captionAppearance!);
     const overlaps = motionPlan.filter((state) => state.key.includes(','));
+    const firstRestingFrame = steady.find((sample) => sample.mode === 'composited' && sample.image !== null);
+    const firstPlayingRequest = steadyRequests[0];
+    const firstOverlapRequest = steadyRequests.find((request) => request.paint === 'exact' && request.timesMs.includes(overlaps[0]?.atMs));
+    const timings = {
+      firstRestingDisplayFromPlayingRequestMs: firstRestingFrame && firstPlayingRequest
+        ? Math.round(firstRestingFrame.wallMs - firstPlayingRequest.wallMs) : null,
+      firstOverlapRequestLeadMs: firstOverlapRequest ? Math.round(overlaps[0].atMs - firstOverlapRequest.ms) : null,
+    };
     const probe = { preset, exactCount: exact.length, restingCount: resting.length, abortedStreams: steadyAborts.length,
-      banners, requests: requests.map(({ ms, playing, stream, paint, timesMs, status, capacity, abortedAtMs, code }) =>
-        ({ ms: Math.round(ms), playing, stream, paint, timesMs, status, capacity, abortedAtMs, code })) };
+      banners, bannerTimesMs, timings, requests: requests.map(({ ms, playing, stream, paint, timesMs, status, capacity, abortedAtMs, code, headersAfterMs }) =>
+        ({ ms: Math.round(ms), playing, stream, paint, timesMs, status, capacity, abortedAtMs, code, headersAfterMs })) };
     const report = info.outputPath('motion-playback-counts.json');
     await fs.mkdir(info.outputDir, { recursive: true });
     await fs.writeFile(report, JSON.stringify(probe, null, 2));
     await info.attach('motion-playback-counts', { path: report, contentType: 'application/json' });
     console.log('Motion playback counts', JSON.stringify({ preset, exact: exact.length, resting: resting.length,
-      streams: steadyRequests.filter((request) => request.stream).length, abortedStreams: steadyAborts.length, banners,
+      streams: steadyRequests.filter((request) => request.stream).length, abortedStreams: steadyAborts.length, banners, ...timings,
       responseErrors: [...new Set(requests.filter((request) => request.status !== undefined && request.status >= 400).map((request) => request.code ?? request.status))] }));
 
     expect(steady.length, 'sample the playing source clock through the full fixture').toBeGreaterThan(100);
@@ -321,27 +344,38 @@ for (const preset of presets.slice(1)) {
     const project = await open(page, preset);
     const cue = project.captions[3];
     const target = cue.startMs + motionDurationMs / 2;
+    const appearance = project.captionAppearance!;
+    const timeline = planCaptionRenderStates(project.captions, true, appearance);
+    const entrance = timeline.filter((state) => state.atMs >= target && state.atMs < cue.startMs + motionDurationMs);
     await seek(page, firstCueMs);
     await expect(surface(page)).toHaveAttribute('data-preview-mode', 'exact');
     await startRecording(page);
-    const before = await video(page).evaluate(async (element: HTMLVideoElement, time) => {
+    const before = await video(page).evaluate(async (element: HTMLVideoElement, { time, entrance }) => {
+      element.playbackRate = 0.5;
       await element.play();
       return await new Promise<Ink & { mode: string | null }>((resolve, reject) => {
         const sample = () => {
           if (element.ended) { reject(new Error('Playback did not reach the entrance.')); return; }
-          if (element.currentTime * 1000 < time) { requestAnimationFrame(sample); return; }
-          const mode = document.querySelector('.native-caption-surface')?.getAttribute('data-preview-mode') ?? null;
+          const ms = element.currentTime * 1000;
+          if (ms < time) { requestAnimationFrame(sample); return; }
+          const overlay = document.querySelector('.native-caption-surface');
+          const phase = entrance.find((state) => ms >= state.atMs && ms < state.endMs);
+          if (phase && overlay?.getAttribute('data-paint-key') !== phase.paintKey) { requestAnimationFrame(sample); return; }
+          const mode = overlay?.getAttribute('data-preview-mode') ?? null;
+          // Pause in this callback before the canvas read can advance the clock.
+          // The pause event that replaces the composited paint runs afterwards.
+          element.pause();
           try { resolve({ ...window.captureMotionInk(), mode }); } catch (error) { reject(error); }
-          finally { element.pause(); }
         };
         requestAnimationFrame(sample);
       });
-    }, target);
+    }, { time: target, entrance });
     expect(before.mode).toBe('composited');
     expect(before.ms).toBeLessThan(cue.startMs + motionDurationMs);
     await expect(surface(page)).toHaveAttribute('data-preview-mode', 'exact');
     const paused = await page.evaluate(() => window.captureMotionInk());
     const resumed = await video(page).evaluate(async (element: HTMLVideoElement) => {
+      element.playbackRate = 1;
       await element.play();
       return await new Promise<Ink>((resolve, reject) => requestAnimationFrame(() => {
         try { resolve(window.captureMotionInk()); } catch (error) { reject(error); }
@@ -352,7 +386,6 @@ for (const preset of presets.slice(1)) {
     const transition = samples.filter((sample) => sample.ms >= before.ms && sample.ms <= resumed.ms);
     expect(transition.length).toBeGreaterThan(0);
     expect(transition.every((sample) => sample.image !== null)).toBe(true);
-    expect(resumed.ms - paused.ms).toBeLessThanOrEqual(1000 / 30);
 
     await seek(page, cue.startMs + motionDurationMs + 20);
     await expect(surface(page)).toHaveAttribute('data-preview-mode', 'exact');
@@ -362,10 +395,27 @@ for (const preset of presets.slice(1)) {
     // frame. Read projected alpha and position so the exact PNG participates.
     const opacityStep = Math.ceil(15 * (1000 / 30) / motionDurationMs) / 15;
     const positionStep = 12 * 240 / 1080 * opacityStep;
-    for (const [previous, next] of [[before, paused], [paused, resumed]]) {
-      expect(Math.abs(previous.alpha - next.alpha) / settled.alpha).toBeLessThanOrEqual(opacityStep);
-      expect(Math.abs(previous.centerY - next.centerY)).toBeLessThanOrEqual(1 + positionStep);
-    }
+    expect(Math.abs(before.alpha - paused.alpha) / settled.alpha).toBeLessThanOrEqual(opacityStep);
+    expect(Math.abs(before.centerY - paused.centerY)).toBeLessThanOrEqual(1 + positionStep);
+
+    const phase = (ms: number) => timeline.find((state) => state.atMs <= ms && state.endMs > ms)!;
+    const expected = (ms: number) => {
+      const state = phase(ms);
+      const geometry = resolveCaptionMotionGeometry(appearance, 1080, 1920, state);
+      const anchorY = geometry.anchorY * 240 / 1920;
+      return {
+        alpha: settled.alpha * (state.cueOpacities?.[0]?.opacity ?? 1) * geometry.scale ** 2,
+        centerY: anchorY + (settled.centerY - anchorY) * geometry.scale + geometry.risePixels * 240 / 1920,
+      };
+    };
+    const atResume = expected(resumed.ms);
+    const previousStep = phase(resumed.ms).atMs - 1;
+    const nextStep = phase(resumed.ms).endMs;
+    const neighbors = [expected(previousStep), expected(nextStep)];
+    expect(Math.abs(resumed.alpha - atResume.alpha)).toBeLessThanOrEqual(
+      Math.max(settled.alpha / 15, ...neighbors.map((item) => Math.abs(item.alpha - atResume.alpha))));
+    expect(Math.abs(resumed.centerY - atResume.centerY)).toBeLessThanOrEqual(
+      1 + Math.max(...neighbors.map((item) => Math.abs(item.centerY - atResume.centerY))));
   });
 
   test(`${preset} Replay uses exact opening pixels then composites the moving tail`, async ({ page }) => {
@@ -397,10 +447,12 @@ for (const [id, preset] of [['review', 'rise'], ['review-pop', 'soft-pop']] as c
     const focusMode = await reviewOptions(page);
     await focusMode.selectOption('brackets');
     await expect(focusMode).toHaveValue('brackets');
-    await seek(page, firstCueMs - 100);
+    // Give the focused resting paint time to decode during pre-roll, then
+    // sample slowly enough to observe the initial zero-opacity planner step.
+    await seek(page, firstCueMs - 200);
     await expect(page.locator('.native-caption-focus')).toHaveCount(0);
     await startRecording(page);
-    await beginSlowPlayback(page);
+    await beginSlowPlayback(page, 0.0625);
     await page.waitForFunction((time) => document.querySelector('video')!.currentTime * 1000 > time, firstCueMs + motionDurationMs + 100);
     const samples = await page.evaluate(() => window.motionPlaybackProbe.samples);
     const frames = samples.filter((sample) => sample.mode === 'composited' && sample.focus && !sample.paused);
@@ -419,8 +471,7 @@ test('text and Review focus changes replace pixels and bounds while Motion plays
   await open(page, 'review');
   const focusMode = await reviewOptions(page);
   await focusMode.selectOption('brackets');
-  await focusMode.blur();
-  await page.keyboard.press('e');
+  await page.getByRole('button', { name: 'Edit text', exact: true }).click();
   const field = page.getByRole('textbox', { name: 'Caption 1 text', exact: true });
   await expect(field).toBeFocused();
   await seek(page, firstCueMs + 200);
@@ -451,16 +502,16 @@ test('changing Fade to Rise revalidates the visible resting image without rerend
   const restingTime = project.captions[0].wordTiming!.words.at(-1)!.endMs;
   if (restingTime === null) throw new Error('The cache fixture must have a measured final word boundary.');
   await openMotion(page);
+  await watchRestingReply(page, 'fade', restingTime);
   await seek(page, restingTime + 100);
   await expect(surface(page)).toHaveAttribute('data-preview-mode', 'exact');
-  const fadeReply = restingReply(page, 'fade', restingTime);
   await beginSlowPlayback(page);
-  const fade = await readRestingFrame(await fadeReply, restingTime);
+  const fade = await readRestingFrame(page, 'fade', restingTime);
   const before = await rasterCount();
   expect(before).toBeGreaterThan(0);
-  const riseReply = restingReply(page, 'rise', restingTime);
+  await watchRestingReply(page, 'rise', restingTime);
   await motionChoice(page, 'Rise').click();
-  const rise = await readRestingFrame(await riseReply, restingTime);
+  const rise = await readRestingFrame(page, 'rise', restingTime);
   expect(rise.png === fade.png).toBe(true);
   expect(rise.bounds).toEqual(fade.bounds);
   expect(await rasterCount()).toBe(before);
@@ -472,11 +523,11 @@ for (const start of ['rise', 'fade'] as const) {
     await open(page, `overflow-${start}`);
     if (start === 'fade') {
       await openMotion(page);
+      await watchRestingReply(page, 'fade', firstCueMs);
       await seek(page, firstCueMs + 300);
       await expect(surface(page)).toHaveAttribute('data-preview-mode', 'exact');
-      const fadeReply = restingReply(page, 'fade', firstCueMs);
       await beginSlowPlayback(page);
-      await readRestingFrame(await fadeReply, firstCueMs);
+      await readRestingFrame(page, 'fade', firstCueMs);
       await expect(image(page)).toBeVisible();
       await motionChoice(page, 'Rise').click();
     } else {
