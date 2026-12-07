@@ -71,16 +71,6 @@ function Download-File([string]$Url, [string]$Destination, [string]$Label) {
   Write-Host "[OK] $Label downloaded ($sizeMb MB)." -ForegroundColor Green
 }
 
-function Test-Node {
-  try {
-    $node = Get-Command node -ErrorAction Stop
-    & $node.Source -e "const [major,minor]=process.versions.node.split('.').map(Number); process.exit(major === 24 && minor >= 21 && process.arch === 'x64' ? 0 : 1)" *> $null
-    return $LASTEXITCODE -eq 0
-  } catch {
-    return $false
-  }
-}
-
 function Test-FFmpeg([string]$Encoder = 'ffmpeg', [string]$Probe = 'ffprobe') {
   try {
     $ffmpeg = Get-Command $Encoder -CommandType Application -ErrorAction Stop | Select-Object -First 1

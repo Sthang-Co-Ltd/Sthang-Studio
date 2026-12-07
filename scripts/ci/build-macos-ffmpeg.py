@@ -11,9 +11,7 @@ No package manager, git clone, signing key or release API is used.
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import hashlib
-import io
 import json
 import os
 import pathlib

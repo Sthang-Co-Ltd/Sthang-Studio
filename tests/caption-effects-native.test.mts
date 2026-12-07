@@ -114,22 +114,6 @@ function paintedBounds(frame: Buffer) {
   return maxX < 0 ? null : { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
 }
 
-function assertRegionEqual(left: Buffer, right: Buffer, bounds: NonNullable<ReturnType<typeof paintedBounds>>, label: string) {
-  for (let y = bounds.y; y < bounds.y + bounds.height; y += 1) for (let x = bounds.x; x < bounds.x + bounds.width; x += 1) {
-    const offset = (y * width + x) * 4;
-    assert.deepEqual(left.subarray(offset, offset + 4), right.subarray(offset, offset + 4), `${label} at ${x},${y}`);
-  }
-}
-
-function meanAbsoluteError(left: Buffer, right: Buffer) {
-  assert.equal(left.length, right.length);
-  let error = 0;
-  for (let offset = 0; offset < left.length; offset += 4) {
-    for (let channel = 0; channel < 3; channel += 1) error += Math.abs(left[offset + channel] - right[offset + channel]);
-  }
-  return error / (left.length / 4 * 3);
-}
-
 function unionBounds(left: { x: number; y: number; width: number; height: number }, right: { x: number; y: number; width: number; height: number }) {
   const x = Math.min(left.x, right.x), y = Math.min(left.y, right.y);
   const endX = Math.max(left.x + left.width, right.x + right.width), endY = Math.max(left.y + left.height, right.y + right.height);
