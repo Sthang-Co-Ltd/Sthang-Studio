@@ -37,10 +37,15 @@
   border: 0;
 }
 
-@supports (interpolate-size: allow-keywords) and selector(::details-content) and (transition-behavior: allow-discrete) {
+@supports (interpolate-size: allow-keywords) and selector(::details-content) and (transition-behavior: allow-discrete) and (interactivity: inert) {
   @media (prefers-reduced-motion: no-preference) {
     .caption-appearance-workspace > .appearance-option-group {
       interpolate-size: allow-keywords;
+    }
+
+    /* Keep the closing paint, not its tab stops or pointer targets. */
+    .caption-appearance-workspace > .appearance-option-group:not([open]) > .appearance-option-body {
+      interactivity: inert;
     }
 
     .caption-appearance-workspace > .appearance-option-group::details-content {

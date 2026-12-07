@@ -23,7 +23,7 @@ async function openAppearance(page: Page) {
 test('Appearance Motion interpolates in both directions and releases clipping when open', async ({ page, browser }, info) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await openAppearance(page);
-  expect(await page.evaluate(() => CSS.supports('(interpolate-size: allow-keywords) and selector(::details-content) and (transition-behavior: allow-discrete)'))).toBe(true);
+  expect(await page.evaluate(() => CSS.supports('(interpolate-size: allow-keywords) and selector(::details-content) and (transition-behavior: allow-discrete) and (interactivity: inert)'))).toBe(true);
   await info.attach('browser-engine', { body: `${browser.browserType().name()} ${browser.version()}`, contentType: 'text/plain' });
 
   const disclosure = page.locator('.appearance-motion-disclosure');
@@ -79,6 +79,39 @@ test('Appearance Motion interpolates in both directions and releases clipping wh
   await expect.poll(() => disclosure.evaluate((node) => getComputedStyle(node, '::details-content').blockSize)).toBe('0px');
   await expect(choice).toBeHidden();
   await expect(summary).toBeFocused();
+});
+
+test('Tab skips Appearance Motion controls from the moment it collapses', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await openAppearance(page);
+  // Keep the close in flight on loaded CI workers. The motion-duration test
+  // above covers the actual 140 ms production timing.
+  await page.addStyleTag({ content: '.caption-appearance-workspace { --studio-motion-out: 1s; }' });
+  const disclosure = page.locator('.appearance-motion-disclosure');
+  const summary = disclosure.locator(':scope > summary');
+  await summary.focus();
+  await page.keyboard.press('Space');
+  await expect(disclosure).toHaveAttribute('open');
+  const firstChoice = disclosure.getByRole('button', { name: 'None', exact: true });
+  await page.keyboard.press('Tab');
+  await expect(firstChoice).toBeFocused();
+  await expect.poll(() => disclosure.evaluate((node) => getComputedStyle(node, '::details-content').overflow)).toBe('visible');
+
+  await summary.focus();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Tab');
+  const collapsed = await disclosure.evaluate((node) => ({
+    open: node.hasAttribute('open'),
+    holdingLayout: getComputedStyle(node, '::details-content').contentVisibility === 'visible',
+    focusedInside: node.contains(document.activeElement),
+    focusOnControl: document.activeElement instanceof HTMLElement
+      && document.activeElement.matches('button, summary, input, select, a[href]'),
+  }));
+  expect(collapsed).toEqual({ open: false, holdingLayout: true, focusedInside: false, focusOnControl: true });
+  const focused = await page.evaluateHandle(() => document.activeElement);
+  await expect.poll(() => disclosure.evaluate((node) => getComputedStyle(node, '::details-content').contentVisibility)).toBe('hidden');
+  expect(await focused.evaluate((node) => document.activeElement === node)).toBe(true);
+  await focused.dispose();
 });
 
 test('Appearance Motion opens and closes at once with reduced motion', async ({ page }) => {
