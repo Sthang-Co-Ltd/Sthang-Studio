@@ -12,6 +12,143 @@ test.beforeEach(async ({ page }) => {
 });
 const tools = (page: Page) => page.getByLabel('Open project tools', { exact: true });
 const save = (page: Page) => page.locator('.save-action');
+const optionGroups = (page: Page) => page.locator('.caption-appearance-workspace > .appearance-option-group');
+
+async function openAppearance(page: Page) {
+  await openProject(page);
+  await page.locator('.stage-rail').getByRole('button', { name: 'Appearance', exact: true }).click();
+  await expect(optionGroups(page)).toHaveCount(4);
+}
+
+test('Appearance Motion interpolates in both directions and releases clipping when open', async ({ page, browser }, info) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await openAppearance(page);
+  expect(await page.evaluate(() => CSS.supports('(interpolate-size: allow-keywords) and selector(::details-content) and (transition-behavior: allow-discrete) and (interactivity: inert)'))).toBe(true);
+  await info.attach('browser-engine', { body: `${browser.browserType().name()} ${browser.version()}`, contentType: 'text/plain' });
+
+  const disclosure = page.locator('.appearance-motion-disclosure');
+  const summary = disclosure.locator(':scope > summary');
+  await summary.evaluate((node) => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await page.screenshot({ path: info.outputPath('appearance-motion-closed-1440.png') });
+
+  // Chromium does not expose the UA details slot in getAnimations(). Read its
+  // used block size across rendered frames while the native toggle is in flight.
+  const toggle = () => summary.evaluate(async (node: HTMLElement) => {
+    const details = node.closest('details')!;
+    const body = details.querySelector('.appearance-option-body')!;
+    const read = () => {
+      const style = getComputedStyle(details, '::details-content');
+      return { height: parseFloat(style.blockSize), overflow: style.overflow };
+    };
+    const before = read();
+    node.click();
+    const start = read();
+    const style = getComputedStyle(details, '::details-content');
+    const transitions = style.transitionProperty.split(', ');
+    const duration = style.transitionDuration.split(', ')[transitions.indexOf('block-size')];
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return { before, start, middle: read(), naturalHeight: body.getBoundingClientRect().height, duration };
+  });
+
+  const opening = await toggle();
+  expect(opening.duration).toBe('0.18s');
+  expect(opening.before.height).toBe(0);
+  expect(opening.middle.height).toBeGreaterThan(opening.start.height);
+  expect(opening.middle.height).toBeLessThan(opening.naturalHeight);
+  expect(opening.middle.overflow).toBe('clip');
+  await expect.poll(() => disclosure.evaluate((node) => getComputedStyle(node, '::details-content').overflow)).toBe('visible');
+  expect(await disclosure.evaluate((node) => parseFloat(getComputedStyle(node, '::details-content').blockSize))).toBeCloseTo(opening.naturalHeight, 1);
+
+  const choice = disclosure.getByRole('button', { name: 'Fade', exact: true });
+  await expect(choice).toBeVisible();
+  await choice.click();
+  await expect(choice).toHaveAttribute('aria-pressed', 'true');
+  await summary.focus();
+  await page.keyboard.press('Tab');
+  const firstChoice = disclosure.getByRole('button', { name: 'None', exact: true });
+  await expect(firstChoice).toBeFocused();
+  expect(await firstChoice.evaluate((node) => getComputedStyle(node).outlineStyle)).not.toBe('none');
+  await page.screenshot({ path: info.outputPath('appearance-motion-open-1440.png') });
+
+  await summary.focus();
+  const closing = await toggle();
+  expect(closing.duration).toBe('0.14s');
+  expect(closing.middle.height).toBeGreaterThan(0);
+  expect(closing.middle.height).toBeLessThan(closing.start.height);
+  expect(closing.middle.overflow).toBe('clip');
+  await expect.poll(() => disclosure.evaluate((node) => getComputedStyle(node, '::details-content').blockSize)).toBe('0px');
+  await expect(choice).toBeHidden();
+  await expect(summary).toBeFocused();
+});
+
+test('Tab skips Appearance Motion controls from the moment it collapses', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await openAppearance(page);
+  // Keep the close in flight on loaded CI workers. The motion-duration test
+  // above covers the actual 140 ms production timing.
+  await page.addStyleTag({ content: '.caption-appearance-workspace { --studio-motion-out: 1s; }' });
+  const disclosure = page.locator('.appearance-motion-disclosure');
+  const summary = disclosure.locator(':scope > summary');
+  await summary.focus();
+  await page.keyboard.press('Space');
+  await expect(disclosure).toHaveAttribute('open');
+  const firstChoice = disclosure.getByRole('button', { name: 'None', exact: true });
+  await page.keyboard.press('Tab');
+  await expect(firstChoice).toBeFocused();
+  await expect.poll(() => disclosure.evaluate((node) => getComputedStyle(node, '::details-content').overflow)).toBe('visible');
+
+  await summary.focus();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Tab');
+  const collapsed = await disclosure.evaluate((node) => ({
+    open: node.hasAttribute('open'),
+    holdingLayout: getComputedStyle(node, '::details-content').contentVisibility === 'visible',
+    focusedInside: node.contains(document.activeElement),
+    focusOnControl: document.activeElement instanceof HTMLElement
+      && document.activeElement.matches('button, summary, input, select, a[href]'),
+  }));
+  expect(collapsed).toEqual({ open: false, holdingLayout: true, focusedInside: false, focusOnControl: true });
+  const focused = await page.evaluateHandle(() => document.activeElement);
+  await expect.poll(() => disclosure.evaluate((node) => getComputedStyle(node, '::details-content').contentVisibility)).toBe('hidden');
+  expect(await focused.evaluate((node) => document.activeElement === node)).toBe(true);
+  await focused.dispose();
+});
+
+test('Appearance Motion opens and closes at once with reduced motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openAppearance(page);
+  const sizes = await page.locator('.appearance-motion-disclosure').evaluate((details) => {
+    const summary = details.querySelector('summary')!;
+    const body = details.querySelector('.appearance-option-body')!;
+    const closedHeight = details.clientHeight;
+    summary.click();
+    const openBodyHeight = details.clientHeight - summary.offsetHeight;
+    const naturalHeight = body.getBoundingClientRect().height;
+    const duration = getComputedStyle(details, '::details-content').transitionDuration;
+    summary.click();
+    return { closedHeight, openBodyHeight, naturalHeight, duration, collapsedHeight: details.clientHeight };
+  });
+  expect(sizes.duration).toBe('0s');
+  expect(sizes.openBodyHeight).toBeGreaterThan(0);
+  expect(Math.abs(sizes.openBodyHeight - sizes.naturalHeight)).toBeLessThanOrEqual(1);
+  expect(sizes.collapsedHeight).toBe(sizes.closedHeight);
+});
+
+test('Appearance disclosures keep their touch targets and fit at 390px', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await openAppearance(page);
+  for (const disclosure of await optionGroups(page).all()) {
+    const summary = disclosure.locator(':scope > summary');
+    expect((await summary.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    if (await disclosure.getAttribute('open') === null) await summary.click();
+    await expect(disclosure).toHaveAttribute('open');
+    await expect.poll(() => disclosure.evaluate((node) => getComputedStyle(node, '::details-content').overflow)).toBe('visible');
+    expect((await summary.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect(await disclosure.evaluate((node) => node.scrollWidth <= node.clientWidth && document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  await page.screenshot({ path: info.outputPath('appearance-disclosures-open-390.png') });
+});
 
 function deferred() {
   let resolve!: () => void;

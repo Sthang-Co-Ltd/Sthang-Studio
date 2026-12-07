@@ -317,6 +317,8 @@ before they reach Export.
 Motion, Word highlighting, More appearance and Saved presets share one disclosure
 style: a rounded enclosing surface, a defined header and padded content. Keep
 secondary preparation and preset management flat within their parent group.
+The option disclosures open and close with a brief, unbounced height transition
+where supported and snap instantly with reduced motion.
 Replay remains available outside Motion, including when Motion is closed.
 
 Keep three distinct choices: **Look**, **Motion**, and **Word emphasis**. Present
@@ -711,7 +713,7 @@ Escape cannot close it; leaving that field clears stale composition ownership.
   Switching workspaces slides the new panel in from the side the user moved
   toward. On narrow layouts, opening and switching both fade in place to keep
   touch targets stationary. Fine timing always fades, and loading placeholders
-  stay still. Never animate height, the media canvas, or the caption list,
+  stay still. Never animate workspace panel height, the media canvas, or the caption list,
   or leave a transform on a settled panel.
 - Text contrast should meet WCAG AA wherever practical.
 
