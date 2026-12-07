@@ -11,6 +11,7 @@ export * from './export-freshness.js';
 export { isProfileImport } from './profile-import.js';
 export { summarizeProject, type CaptionProjectSummary } from './project-summary.js';
 export { captionWordBreakOffsets, planCaptionRenderStates, captionMotionContextIndices, type CaptionRenderState } from './caption-layout.js';
+export { resolveCaptionLayoutMetrics, resolveCaptionMotionGeometry, type CaptionMotionGeometry } from './caption-motion-geometry.js';
 
 export type CaptionMode = 'dynamic' | 'word' | 'phrase' | 'single-line';
 
