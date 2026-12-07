@@ -4,6 +4,7 @@ import { PreviewFontCache, type FontLease } from './preview-font-cache.js';
 import { discoverCaptionFonts, invalidateCaptionFontCache } from './font-library.js';
 import {
   normalizeCaptionAppearance, captionRenderTime, captionWordBreakOffsets, planCaptionRenderStates, compileHighlightPlan,
+  resolveCaptionLayoutMetrics, resolveCaptionMotionGeometry,
   type CaptionAppearance, type CaptionSegment, type PaintSpan, type VideoExportFontCapability,
 } from '@kcs/shared';
 
@@ -13,6 +14,12 @@ export async function fontCapabilities(options?: { staleWhileRevalidate?: boolea
 
 export class CaptionFontUnavailableError extends Error {
   readonly code = 'font-unavailable';
+}
+
+export type CaptionPreviewPaint = 'exact' | 'resting';
+
+export function captionPreviewPaintAppearance(appearance: CaptionAppearance, paint?: CaptionPreviewPaint): CaptionAppearance {
+  return paint === 'resting' ? { ...appearance, motionPreset: 'none' } : appearance;
 }
 
 /** Reject a changed typeface/weight rather than quietly restyling a creator's work. */
@@ -175,25 +182,8 @@ function compileAss(captions: CaptionSegment[], appearanceInput: Partial<Caption
   stateCaptionIndices?: Map<string, number[]>, timesMs: readonly number[] = []) {
   const a = normalizeCaptionAppearance(appearanceInput);
   const highlightWords = a.highlightMode === 'word';
-  const scale = height / 1080;
-  const fontSize = Math.round(a.fontSize1080 * scale * 10) / 10;
-  const outline = Math.round(a.outlineWidth1080 * scale * 10) / 10;
-  const shadow = Math.round(a.shadowWidth1080 * scale * 10) / 10;
-  const glow = Math.round((a.glowWidth1080 || 0) * scale * 10) / 10;
-  const glowBlur = Math.round(Math.max(0.5, Math.min(8, glow * 0.5)) * 10) / 10;
-  const padding = Math.round(a.backgroundPadding1080 * scale * 10) / 10;
-  const glowEnabled = Boolean(a.glowEnabled && glow > 0 && (a.glowOpacity || 0) > 0);
-  const side = Math.max(8, Math.round(width * (100 - a.maxWidthPct) / 200));
-  // ASS anchors the line box. Shaped Khmer subscripts and their padded background
-  // can overhang it (up to about a quarter of the font size in the Noto fixture).
-  // Allow three blur widths for the visible halo, then a rounding pixel and a blank row.
-  const decorationDepth = Math.max(
-    outline + shadow,
-    a.backgroundEnabled ? padding : 0,
-    glowEnabled ? glow + 3 * glowBlur : 0,
-  );
-  const minimumBottom = Math.ceil(fontSize / 4 + decorationDepth) + 2;
-  const bottom = Math.max(8, Math.round(height * a.positionBottomPct / 100), minimumBottom);
+  const { fontSize, outline, shadow, glow, glowBlur, padding, glowEnabled, side, bottom } = resolveCaptionLayoutMetrics(a, width, height);
+  const neutralGeometry = resolveCaptionMotionGeometry(a, width, height, {});
   const breakOffsets = captions.map((caption) => captionWordBreakOffsets(caption.text));
   const paintSpans = highlightWords ? captions.map((caption) => compileHighlightPlan(caption, 'measured-and-manual').spans) : undefined;
   // Fade and decorative layers repaint the same plain caption text many times. Cache
@@ -237,24 +227,18 @@ function compileAss(captions: CaptionSegment[], appearanceInput: Partial<Caption
     // Optional diagnostic attribution follows the actual compiled paint state.
     // It never becomes an ASS field or changes preview/export document bytes.
     stateCaptionIndices?.set(`${assTimestamp(c.atMs)},${assTimestamp(c.endMs)}`, c.key.split(',').map(Number));
-    const motionScale = c.motionScale ?? 1;
-    const baseAvailableWidth = width - side * 2;
-    const scaledAvailableWidth = baseAvailableWidth > 0 ? Math.round(baseAvailableWidth * motionScale) : baseAvailableWidth;
-    const softPopActive = motionScale < 0.999999 && baseAvailableWidth > 0 && scaledAvailableWidth > 0 && scaledAvailableWidth < baseAvailableWidth;
-    const motionMarginL = softPopActive ? Math.floor((width - scaledAvailableWidth) / 2) : 0;
-    const motionMarginR = softPopActive ? Math.ceil((width - scaledAvailableWidth) / 2) : 0;
-    const motionAnchorX = a.alignment === 'left' ? side : a.alignment === 'right' ? width - side : width / 2;
-    const motionAnchorY = height - bottom;
-    const actualMotionScale = softPopActive ? scaledAvailableWidth / baseAvailableWidth : 1;
-    const motionScalePct = Number((actualMotionScale * 100).toFixed(8));
+    const geometry = c.motionTranslateY1080 || (c.motionScale ?? 1) !== 1
+      ? resolveCaptionMotionGeometry(a, width, height, c)
+      : neutralGeometry;
+    const { softPopActive, scalePct, anchorX, anchorY, marginL, marginR, marginV } = geometry;
     const cueOpacities = new Map((c.cueOpacities || []).map((cue) => [cue.captionIndex, cue.opacity]));
     const temporalPaint = c.cueOpacities !== undefined;
     const composeText = (layer: CaptionPaintLayer, forcedColor?: string) => c.key.split(',').map((key) => {
       const index = Number(key);
-      const cacheKey = `${index}:${motionScalePct}`;
+      const cacheKey = `${index}:${scalePct}`;
       let visible = plainTextCache?.get(cacheKey);
       if (visible === undefined) {
-        visible = styledCaptionText(captions[index], index, breakOffsets[index], motionScalePct, a, paintSpans?.[index], c.activeWordOffsets, forcedColor);
+        visible = styledCaptionText(captions[index], index, breakOffsets[index], scalePct, a, paintSpans?.[index], c.activeWordOffsets, forcedColor);
         plainTextCache?.set(cacheKey, visible);
       }
       // The editor may request a separate white-on-black focus mask. Alpha changes
@@ -267,16 +251,10 @@ function compileAss(captions: CaptionSegment[], appearanceInput: Partial<Caption
       return mask + temporal + visible;
     }).join('\\N');
     const defaultText = composeText('default', visibilityMask ? '#FFFFFF' : undefined);
-    const requestedRisePixels = Math.max(0, Math.round((c.motionTranslateY1080 || 0) * scale));
-    const motionMarginV = requestedRisePixels > 0 ? Math.max(minimumBottom, bottom - requestedRisePixels) : 0;
-    // Scaling text without shrinking libass's available line width can reflow a
-    // near-threshold caption. The proportional margin budget keeps the original
-    // 100% line plan while \pos pins the saved alignment anchor/baseline. At 100%
-    // no overrides are emitted, preserving the exact established rasterization.
     const geometryText = (text: string) => softPopActive
-      ? `{\\pos(${motionAnchorX},${motionAnchorY})\\fscx${motionScalePct}\\fscy${motionScalePct}}${text}`
+      ? `{\\pos(${anchorX},${anchorY})\\fscx${scalePct}\\fscy${scalePct}}${text}`
       : text;
-    const event = (layer: number, name: string, text: string) => `Dialogue: ${layer},${assTimestamp(c.atMs)},${assTimestamp(c.endMs)},${name},,${motionMarginL},${motionMarginR},${motionMarginV},,${geometryText(text)}`;
+    const event = (layer: number, name: string, text: string) => `Dialogue: ${layer},${assTimestamp(c.atMs)},${assTimestamp(c.endMs)},${name},,${marginL},${marginR},${marginV},,${geometryText(text)}`;
     const output: string[] = [];
     let layer = 0;
     if (glowEnabled) {
