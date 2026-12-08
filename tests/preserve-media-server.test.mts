@@ -506,13 +506,23 @@ test('generation, timing and a second replacement cannot enter while media publi
   try {
     await entered.promise;
     await assert.rejects(jobStore.create('transcribe', project.id, {}), /replacing|restoring|finish/i);
-    for (const [suffix, body] of [
-      ['/transcribe', {}], ['/regenerate-range', { startMs: 0, endMs: 1000 }],
-      ['/postprocess-timing', { expectedMedia: project.media, settings: {} }],
+    const jobsUrl = baseUrl.replace('/api/projects', '/api/jobs');
+    for (const [type, payload] of [
+      ['regenerate-range', { startMs: 0, endMs: 1000 }],
+      ['refine-proposal', { proposalId: 'synthetic-proposal', strategy: 'standard' }],
     ] as const) {
-      const response = await jsonRequest(project.id, suffix, 'POST', body);
-      assert.equal(response.status, 409, `${suffix}: ${await response.text()}`);
+      const response = await fetch(`${jobsUrl}/${type}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ projectId: project.id, expectedMedia: project.media, ...payload }),
+      });
+      assert.equal(response.status, 409, `${type}: ${await response.clone().text()}`);
+      assert.deepEqual(await response.json(), {
+        error: 'This project is replacing or restoring its media. Wait for it to finish before starting work.',
+      }, type);
     }
+    const timing = await jsonRequest(project.id, '/postprocess-timing', 'POST', { expectedMedia: project.media, settings: {} });
+    assert.equal(timing.status, 409, `/postprocess-timing: ${await timing.text()}`);
     const competing = await replace(project);
     assert.equal(competing.status, 409, await competing.clone().text());
     assert.deepEqual(await jobStore.list(project.id), []);
