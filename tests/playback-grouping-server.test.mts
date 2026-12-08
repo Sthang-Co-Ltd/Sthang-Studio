@@ -1021,7 +1021,6 @@ test('an identical old-generation checkpoint cannot suppress the replacement gen
     const blankOld: CaptionProject = { ...project, captions: [], transcript: null };
     await store.upsert(blankOld);
     const oldEntry = await historyStore.checkpoint(blankOld, 'Old blank generation', 'manual-save');
-    const historyDir = path.join(config.historyDir, project.id);
     const removeMediaVersion = historyStore.removeMediaVersion.bind(historyStore);
     const mocked = t.mock.method(historyStore, 'removeMediaVersion', async (id: string, media: Pick<CaptionProject['media'], 'filename' | 'size'>) => {
       if (id === project.id && media.filename === project.media.filename) {
@@ -1066,7 +1065,6 @@ test('History dedupe and autosave coalescing stay inside one media generation', 
     const blankOld: CaptionProject = { ...project, captions: [], transcript: null };
     await store.upsert(blankOld);
     const oldEntry = await historyStore.checkpoint(blankOld, 'Old autosave generation', 'autosave', { dedupeWindowMs: 60_000 });
-    const historyDir = path.join(config.historyDir, project.id);
     const removeMediaVersion = historyStore.removeMediaVersion.bind(historyStore);
     const mocked = t.mock.method(historyStore, 'removeMediaVersion', async (id: string, media: Pick<CaptionProject['media'], 'filename' | 'size'>) => {
       if (id === project.id && media.filename === project.media.filename) {
