@@ -44,7 +44,7 @@ html:lang(km) :is(
 }
 
 html:lang(km) :is(
-  .privacy-upgrade-kicker, .privacy-status-chip, .contributor-stats > div > span:last-child, .ai-settings-body .ai-status-pill
+  .privacy-upgrade-kicker, .privacy-status-chip, .contributor-stats > div > span:last-child
 ) {
   font-size: 12px;
   line-height: 1.4;
@@ -320,7 +320,7 @@ html:lang(km) :is(
 /* The base interface uses important sizes for these named compact roles. */
 html:lang(km) :is(
   .correction-actions button, .history-toolbar button, .history-list article > button,
-  .job-actions button, .waveform-controls button, .waveform-controls select,
+  .job-actions button,
   .regen-playback-bar > button, .regen-change-nav button, .regen-comparison header button,
   .regen-refine-actions button, .regen-apply-actions button, .regen-preview-switch button,
   .correction-pair label, .find-grid label > span, .replace-memory span
@@ -329,12 +329,12 @@ html:lang(km) :is(
 }
 
 html:lang(km) :is(
-  .correction-meta, .correction-suggestion span, .waveform-title span,
+  .correction-meta, .correction-suggestion span,
   .find-summary em, .find-preview span, .history-copy span, .history-copy small,
   .job-copy > div span, .job-copy p, .job-copy small, .job-copy em, .regen-title-copy p,
-  .regen-beginner-guide, .regen-change-nav, .regen-summary > span, .regen-change-focus b,
+  .regen-change-nav, .regen-summary > span, .regen-change-focus b,
   .regen-change-focus em, .regen-comparison header span, .regen-comparison small,
-  .regen-honesty-note, .regen-refine-copy span, .regen-hint > span, .regen-accuracy-truth,
+  .regen-honesty-note, .regen-hint > span,
   .regen-job-progress span, .regen-candidates article small, .regen-candidate-note,
   .new-user-guide > footer
 ) {
