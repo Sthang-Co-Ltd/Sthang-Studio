@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CaptionRenderState } from '@kcs/shared';
 import { captionPreviewPaintKey, captionPreviewStateIndex } from '../apps/web/src/caption-preview-plan.js';
-import { planNativePreviewBatch, planNativePreviewCatchup, nativePreviewCatchupTimeoutMs, retainNativePreviewPrefetch } from '../apps/web/src/native-preview-scheduler.js';
+import { estimateNativePreviewLatencyMs, NATIVE_PREVIEW_CATCHUP_MARGIN_MS, NATIVE_PREVIEW_CATCHUP_MAX_LEAD_MS,
+  nativePreviewCatchupTimeoutMs, planNativePreviewBatch, planNativePreviewCatchup, retainNativePreviewPrefetch,
+  shouldRequestNativePreviewCatchup } from '../apps/web/src/native-preview-scheduler.js';
 
 const paints: CaptionRenderState[] = Array.from({ length: 9 }, (_, index) => ({
   atMs: index * 100,
@@ -231,4 +233,49 @@ test('catch-up reserves the next full word when predicted completion is at the t
   const result = planNativePreviewCatchup(timeline, 15, new Set(), 1544, 230, 1);
   assert.deepEqual(result?.states, [timeline[18]]);
   assert.ok(result!.states[0].atMs >= 1544 + 230 + 25);
+});
+
+test('only a late current or catch-up render can request catch-up unconditionally', () => {
+  const cached = new Set<string>();
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, { kind: 'prefetch', endMs: 300 }, 310, 150, 1, true), false);
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, { kind: 'current', endMs: 300 }, 310, 150, 1, true), true);
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, { kind: 'catchup', endMs: 300 }, 310, 150, 1, true), true);
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, { kind: 'current', endMs: 400 }, 310, 150, 1, true), false);
+});
+
+test('on-time catch-up continues only when the next ordinary target would expire within the bounded lead', () => {
+  const completed = { kind: 'catchup', endMs: 500 } as const;
+  const cached = new Set(['0|word:4']);
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, completed, 310, 150, 1, true), true);
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, completed, 310, 15, 1, true), false);
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, completed, 310, 65, 1, true), true);
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, completed, 310, 65, 0.5, true), false);
+  const maxDuration = NATIVE_PREVIEW_CATCHUP_MAX_LEAD_MS - NATIVE_PREVIEW_CATCHUP_MARGIN_MS;
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, completed, 310, maxDuration, 1, true), true);
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, completed, 310, maxDuration + 1, 1, true), false);
+  const cachedCurrent = new Set(['0|word:3', '0|word:4']);
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cachedCurrent, completed, 310, 150, 1, true), false);
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cachedCurrent, completed, 310, 350, 1, true), true);
+});
+
+test('catch-up continuation rejects invalid clocks, duration, rate, interval and index', () => {
+  const completed = { kind: 'catchup', endMs: 300 } as const;
+  const cached = new Set<string>();
+  for (const [nowMs, renderDurationMs, playbackRate] of [
+    [NaN, 150, 1], [Infinity, 150, 1], [-1, 150, 1], [310, 0, 1], [310, Infinity, 1],
+    [310, 150, 0], [310, 150, -1], [310, 150, NaN],
+  ]) {
+    assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, completed, nowMs, renderDurationMs, playbackRate, true), false);
+  }
+  assert.equal(shouldRequestNativePreviewCatchup(paints, 3, cached, { ...completed, endMs: NaN }, 310, 150, 1, true), false);
+  assert.equal(shouldRequestNativePreviewCatchup(paints, paints.length, cached, completed, 310, 150, 1, true), false);
+});
+
+test('latency estimation uses the median of the last three finite positive samples', () => {
+  assert.equal(estimateNativePreviewLatencyMs([0, -1, NaN, Infinity]), 0);
+  assert.equal(estimateNativePreviewLatencyMs([735]), 735);
+  assert.equal(estimateNativePreviewLatencyMs([200, 350]), 275);
+  assert.equal(estimateNativePreviewLatencyMs([210, 195, 360]), 210);
+  assert.equal(estimateNativePreviewLatencyMs([360, 15, 18]), 18);
+  assert.equal(estimateNativePreviewLatencyMs([900, 210, -1, 270, 1000, Infinity]), 270);
 });

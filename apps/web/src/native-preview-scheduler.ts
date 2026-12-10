@@ -19,6 +19,8 @@ export function leadingNativePreviewModeBatch(batch: NativePreviewBatch): Native
 export const PREVIEW_WINDOW = 9;
 export const STREAM_PREVIEW_WINDOW = 20;
 export const MAX_STREAM_FRAMES = 16;
+export const NATIVE_PREVIEW_CATCHUP_MARGIN_MS = 25;
+export const NATIVE_PREVIEW_CATCHUP_MAX_LEAD_MS = 1000;
 export const streamBatchLimit = (advertised: number, highResolution: boolean) => Math.min(advertised, highResolution ? 8 : MAX_STREAM_FRAMES);
 
 export function nativePreviewWindow(states: readonly CaptionRenderState[], index: number, streamMaxFrames = 0,
@@ -109,15 +111,47 @@ export function planNativePreviewCatchup(
   // preparing a future interval that can outlive the measured render latency.
   // Include a small scheduling margin, but never chase an arbitrarily distant
   // paint when the renderer is too slow. Both time and state-count bounds apply.
-  const leadMs = (renderDurationMs + 25) * playbackRate;
-  if (leadMs > 1000) return null;
+  const leadMs = (renderDurationMs + NATIVE_PREVIEW_CATCHUP_MARGIN_MS) * playbackRate;
+  if (leadMs > NATIVE_PREVIEW_CATCHUP_MAX_LEAD_MS) return null;
   const targetMs = nowMs + leadMs;
   // Prepare a complete future interval, not the tail containing the estimate.
   // A few milliseconds of response/commit jitter can consume that entire tail.
   const target = states.slice(index + 1, index + PREVIEW_WINDOW).find((state) =>
-    Boolean(state.key) && state.atMs >= targetMs && state.atMs <= nowMs + 1000
+    Boolean(state.key) && state.atMs >= targetMs && state.atMs <= nowMs + NATIVE_PREVIEW_CATCHUP_MAX_LEAD_MS
     && !cached.has(keyOf(state)));
   return target ? { kind: 'catchup', states: [target] } : null;
+}
+
+/** Estimate playback render latency from the most recent usable samples. */
+export function estimateNativePreviewLatencyMs(recentDurationsMs: readonly number[]): number {
+  const samples = recentDurationsMs.filter((duration) => Number.isFinite(duration) && duration > 0)
+    .slice(-3).sort((a, b) => a - b);
+  if (samples.length === 2) return samples[0] + (samples[1] - samples[0]) / 2;
+  return samples[Math.floor(samples.length / 2)] ?? 0;
+}
+
+/** Continue catch-up while the next ordinary render would miss its interval. */
+export function shouldRequestNativePreviewCatchup(
+  states: readonly CaptionRenderState[],
+  index: number,
+  cached: ReadonlySet<string>,
+  completed: { kind: NativePreviewBatch['kind']; endMs: number },
+  nowMs: number,
+  renderDurationMs: number,
+  playbackRate: number,
+  temporalPaint: boolean,
+  keyOf = captionPreviewPaintKey,
+): boolean {
+  if ((completed.kind !== 'current' && completed.kind !== 'catchup')
+    || ![completed.endMs, nowMs, renderDurationMs, playbackRate].every(Number.isFinite)
+    || completed.endMs <= 0 || nowMs < 0 || renderDurationMs <= 0 || playbackRate <= 0
+    || !Number.isInteger(index) || index < -1 || index >= states.length) return false;
+  if (nowMs >= completed.endMs) return true;
+  if (completed.kind !== 'catchup') return false;
+  const leadMs = (renderDurationMs + NATIVE_PREVIEW_CATCHUP_MARGIN_MS) * playbackRate;
+  if (leadMs > NATIVE_PREVIEW_CATCHUP_MAX_LEAD_MS) return false;
+  const target = planNativePreviewBatch(states, index, cached, temporalPaint, false, keyOf)?.states[0];
+  return Boolean(target && Number.isFinite(target.atMs) && target.endMs > target.atMs && target.endMs <= nowMs + leadMs);
 }
 
 /** Wall-time budget for a speculative singleton, including a short late grace. */
