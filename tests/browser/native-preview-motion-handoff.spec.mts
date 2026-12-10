@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import fs from 'node:fs/promises';
 import { buildCaptionWordTiming, planCaptionRenderStates, type CaptionMotionPreset } from '@kcs/shared';
 import { captionPreviewReplayStates } from '../../apps/web/src/caption-preview-plan.js';

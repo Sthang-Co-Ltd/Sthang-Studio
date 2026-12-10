@@ -1,4 +1,5 @@
-import { test, expect, type Page, type Route, type Request, type Browser, type BrowserContext } from '@playwright/test';
+import type { Page, Route, Request, Browser, BrowserContext } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { buildCaptionWordTiming, planCaptionRenderStates, type CaptionProject, type CaptionSegment, type CaptionRenderState, type TimedToken } from '../../packages/shared/src/index.js';
 import { capabilities, cleanFixtures, installFixture, openProject, prepareFixtures, seek, source, type FixtureState } from './fixtures.mjs';
 import { nativePreviewCatchupTimeoutMs } from '../../apps/web/src/native-preview-scheduler.js';
@@ -27,7 +28,6 @@ type Probe = { samples: Sample[]; decoded: Decode[]; dispatches: Dispatch[]; col
 type RecordedRequest = { times: number[]; ms: number; wall: number; color: string };
 const RED = '#FF0000';
 const BLUE = '#0000FF';
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function cue(id: string, words: string[], start: number, duration: number): CaptionSegment {
   const caption: CaptionSegment = { id, text: words.join(' '), startMs: start, endMs: start + duration * words.length };
@@ -118,7 +118,7 @@ async function installProbe(page: Page, decodeDelay: number, decodeGate?: { src:
     };
     let observedVideo: HTMLVideoElement | null = null;
     let presentedMs: number | null = null;
-    function sample() {
+    const recordSample = () => {
       const video = document.querySelector('video');
       if (video && video !== observedVideo) {
         observedVideo = video;
@@ -140,6 +140,18 @@ async function installProbe(page: Page, decodeDelay: number, decodeGate?: { src:
           statusRole: document.querySelector('.native-preview-status')?.getAttribute('role') ?? null,
           paused: video.paused, seeking: video.seeking, rate: video.playbackRate });
       }
+    };
+    // Read the DOM after the component's animation-frame flush and before paint.
+    let tick: HTMLDivElement | null = null;
+    function sample() {
+      if (!tick && document.body) {
+        tick = document.createElement('div');
+        tick.style.cssText = 'position: fixed; visibility: hidden; width: 1px; height: 1px; pointer-events: none';
+        document.body.appendChild(tick);
+        new ResizeObserver(recordSample).observe(tick);
+      }
+      if (tick) tick.style.width = tick.style.width === '1px' ? '2px' : '1px';
+      else recordSample();
       requestAnimationFrame(sample);
     }
     requestAnimationFrame(sample);
@@ -173,11 +185,6 @@ test.afterEach(async ({ page, browser }, testInfo) => {
   if (diagnostics) await testInfo.attach('native-preview-clock-diagnostics', {
     body: JSON.stringify(diagnostics, null, 2), contentType: 'application/json',
   });
-  // Ignore remaining delayed route callbacks during teardown so Playwright does
-  // not deadlock waiting on an invalidated in-flight route when another
-  // concurrent callback finishes first. The context's owned-network guard
-  // remains installed throughout.
-  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 // Generate authentic PNGs BEFORE the latency experiment. This models a known
@@ -390,40 +397,66 @@ async function serveNativeReferences(page: Page, references: Awaited<ReturnType<
   beforeReply?: (request: RecordedRequest, route: Route) => Promise<number | void>, highlightMode = 'word') {
   const requests: RecordedRequest[] = [];
   await page.route('**/api/video-export/landscape/preview', async (route) => {
-    const admittedAt = performance.now();
-    const responseDelay = sleep(delay);
-    const body = route.request().postDataJSON();
-    const times = body.timesMs as number[];
-    const color = body.appearance.highlightColor as string;
-    expect(body.resolution).toBe('source');
-    expect(body.appearance.highlightMode).toBe(highlightMode);
-    // The browser records this synchronously when fetch starts. Reading the
-    // live clock through Playwright here can cross a 100 ms word boundary.
-    // Only lifecycle tests need an immediate held-request decision. Ordinary
-    // continuous playback does no browser round trip on its response path;
-    // dispatch clocks are correlated after the playback pass instead.
-    const clock = beforeReply ? await page.evaluate(({ times, color }) => {
-      const probe = (window as unknown as { __continuousPreview: Probe }).__continuousPreview;
-      const dispatch = probe.dispatches.find((item) => !item.claimed && item.color === color
-        && JSON.stringify(item.times) === JSON.stringify(times));
-      if (!dispatch) throw new Error('Preview request has no browser dispatch-clock observation.');
-      dispatch.claimed = true;
-      return { ms: dispatch.ms, wall: dispatch.wall };
-    }, { times, color }) : { ms: Number.NaN, wall: Number.NaN };
-    const recorded = { times, ...clock, color };
-    requests.push(recorded);
-    const frames = times.map((atMs) => references.get(`${color}:${atMs}`));
-    expect(frames.every(Boolean), `Unplanned native reference: ${color} ${times}`).toBe(true);
-    const overrideDelay = await beforeReply?.(recorded, route);
-    // Every delay is a minimum from route admission, including overrides.
-    // Awaiting the lifecycle callback above still preserves its explicit gate.
-    if (overrideDelay === undefined || overrideDelay === delay) await responseDelay;
-    else await sleep(Math.max(0, overrideDelay - (performance.now() - admittedAt)));
-    // Let teardown/already-handled rejections propagate to Playwright's route
-    // wrapper instead of swallowing them: swallowing leaves the internal
-    // handledPromise unsettled. `unrouteAll({ behavior: 'ignoreErrors' })`
-    // absorbs teardown-time rejections cleanly.
-    await route.fulfill({ json: { width: 640, height: 360, frames } });
+    const controller = new AbortController();
+    const close = () => controller.abort();
+    const cancelled = () => page.isClosed() || controller.signal.aborted;
+    const wait = (ms: number) => {
+      if (cancelled()) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          controller.signal.removeEventListener('abort', finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, ms);
+        controller.signal.addEventListener('abort', finish, { once: true });
+      });
+    };
+    const abortRoute = async () => {
+      try { await route.abort('aborted'); }
+      catch (error) { if (!cancelled()) throw error; }
+    };
+    page.once('close', close);
+    try {
+      if (cancelled()) return await abortRoute();
+      const admittedAt = performance.now();
+      const responseDelay = wait(delay);
+      const body = route.request().postDataJSON();
+      const times = body.timesMs as number[];
+      const color = body.appearance.highlightColor as string;
+      expect(body.resolution).toBe('source');
+      expect(body.appearance.highlightMode).toBe(highlightMode);
+      // The browser records this synchronously when fetch starts. Reading the
+      // live clock through Playwright here can cross a 100 ms word boundary.
+      // Only lifecycle tests need an immediate held-request decision. Ordinary
+      // continuous playback does no browser round trip on its response path;
+      // dispatch clocks are correlated after the playback pass instead.
+      const clock = beforeReply ? await page.evaluate(({ times, color }) => {
+        const probe = (window as unknown as { __continuousPreview: Probe }).__continuousPreview;
+        const dispatch = probe.dispatches.find((item) => !item.claimed && item.color === color
+          && JSON.stringify(item.times) === JSON.stringify(times));
+        if (!dispatch) throw new Error('Preview request has no browser dispatch-clock observation.');
+        dispatch.claimed = true;
+        return { ms: dispatch.ms, wall: dispatch.wall };
+      }, { times, color }) : { ms: Number.NaN, wall: Number.NaN };
+      const recorded = { times, ...clock, color };
+      requests.push(recorded);
+      const frames = times.map((atMs) => references.get(`${color}:${atMs}`));
+      expect(frames.every(Boolean), `Unplanned native reference: ${color} ${times}`).toBe(true);
+      const overrideDelay = await beforeReply?.(recorded, route);
+      // Every delay is a minimum from route admission, including overrides.
+      // Awaiting the lifecycle callback above still preserves its explicit gate.
+      if (overrideDelay === undefined || overrideDelay === delay) await responseDelay;
+      else await wait(Math.max(0, overrideDelay - (performance.now() - admittedAt)));
+      if (cancelled()) return await abortRoute();
+      await route.fulfill({ json: { width: 640, height: 360, frames } });
+    } catch (error) {
+      if (!cancelled()) throw error;
+      await abortRoute();
+    } finally {
+      page.off('close', close);
+      controller.abort();
+    }
   });
   return requests;
 }

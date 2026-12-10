@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { cleanFixtures, installFixture, openProject, prepareFixtures } from './fixtures.mjs';
 
 test.beforeAll(prepareFixtures); test.afterAll(cleanFixtures);

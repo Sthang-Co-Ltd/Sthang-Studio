@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { summarizeProject, type CaptionProject } from '@kcs/shared';
 import { cleanFixtures, installFixture, prepareFixtures, project, type FixtureState } from './fixtures.mjs';
 

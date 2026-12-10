@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { cleanFixtures, installFixture, openProject, prepareFixtures } from './fixtures.mjs';
 import { expectCaptionWindow, scrollToCaption } from './caption-window.mjs';
 test.beforeAll(prepareFixtures);

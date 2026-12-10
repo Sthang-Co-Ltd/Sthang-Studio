@@ -37,6 +37,15 @@ async function tick(page: Page, time: number) {
 async function reset(page: Page) { await page.evaluate(() => { (window as any).__captionListBuilds = []; }); }
 const builds = (page: Page) => page.evaluate(() => (window as any).__captionListBuilds as number[]);
 
+async function openRowMenu(page: Page, captionNumber: number) {
+  await page.getByRole('button', { name: `More actions for caption ${captionNumber}`, exact: true }).click();
+  const menu = page.getByRole('menu', { name: `Caption ${captionNumber} actions`, exact: true });
+  await expect(menu).toBeVisible();
+  // Wait for stable pointer coordinates so a click retry cannot scroll the trigger out of view.
+  await expect.poll(() => menu.evaluate((node) => node.getAnimations().length)).toBe(0);
+  return menu;
+}
+
 test('unchanged clock ticks reuse the visible caption elements, including an open menu', async ({ page }) => {
   await openProject(page);
   await expectCaptionWindow(page, 1000);
@@ -57,7 +66,7 @@ test('unchanged clock ticks reuse the visible caption elements, including an ope
   await expect(menu.getByRole('menuitem', { name: 'Lock text', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByLabel('Caption 1 text', { exact: true })).toHaveAttribute('readonly', '');
-  await page.getByRole('button', { name: 'More actions for caption 1', exact: true }).click();
+  await openRowMenu(page, 1);
   await menu.getByRole('menuitem', { name: 'Unlock text', exact: true }).click();
   await expect(page.getByLabel('Caption 1 text', { exact: true })).not.toHaveAttribute('readonly', '');
 });
@@ -69,18 +78,15 @@ test('cached-list menu actions retain a newer independent draft and their curren
   const field = page.getByLabel('Caption 501 text', { exact: true });
   const text = 'កម្ពុជា current independent draft';
   await field.fill(text);
-  const more = page.getByRole('button', { name: 'More actions for caption 1', exact: true });
   await scrollToCaption(page, 1);
-  await more.click();
-  const menu = page.getByRole('menu', { name: 'Caption 1 actions', exact: true });
-  await expect(menu).toBeVisible();
+  const menu = await openRowMenu(page, 1);
   await tick(page, .3);
   await menu.getByRole('menuitem', { name: 'Lock timing', exact: true }).click();
   await expect(page.getByLabel('Caption 1 start time', { exact: true })).toBeDisabled();
   await scrollToCaption(page, 501);
   await expect(field).toHaveValue(text);
   await scrollToCaption(page, 1);
-  await more.click();
+  await openRowMenu(page, 1);
   await menu.getByRole('menuitem', { name: 'Unlock timing', exact: true }).click();
   await expect(page.getByLabel('Caption 1 start time', { exact: true })).toBeEnabled();
   await scrollToCaption(page, 501);

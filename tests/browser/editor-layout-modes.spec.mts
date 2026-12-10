@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import type { RegenerationProposal } from '@kcs/shared';
 import { cleanFixtures, createSyntheticWav, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';
 import { openLayoutTools, openPanelArrangement, resetEditorLayout, toolsButton } from './editor-layout-tools.mjs';

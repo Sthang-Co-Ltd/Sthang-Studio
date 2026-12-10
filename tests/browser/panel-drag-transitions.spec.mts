@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { cleanFixtures, installFixture, openProject, prepareFixtures } from './fixtures.mjs';
 
 type Pane = 'preview' | 'captions' | 'inspector';

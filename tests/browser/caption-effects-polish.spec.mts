@@ -1,4 +1,5 @@
-import { test, expect, type Page, type Request } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { normalizeCaptionAppearance } from '@kcs/shared';
 import { cleanFixtures, expandAppearanceSection, installFixture, openProject, prepareFixtures, seek, type FixtureState } from './fixtures.mjs';
 

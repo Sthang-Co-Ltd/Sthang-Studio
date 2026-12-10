@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import type { CorrectionEvent } from '../../packages/shared/src/index.js';
 import { en } from '../../apps/web/src/i18n/messages/en/index.js';
 import { km } from '../../apps/web/src/i18n/messages/km/index.js';

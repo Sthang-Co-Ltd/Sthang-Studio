@@ -1,4 +1,5 @@
-import { test, expect, type Locator, type Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { createHash } from 'node:crypto';
 import { exportContentBasis, type CaptionProject, type ExportEvidence, type ProcessingJob, type ProjectStorageStatus } from '../../packages/shared/src/index.js';
 import { cleanFixtures, fixtureExportUrl, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';

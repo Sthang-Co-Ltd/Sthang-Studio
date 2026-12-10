@@ -11,6 +11,30 @@ import { addTestNamespace, createHarnessRun, isolatedEnvironment, prepareOwnedSt
 import { cleanupOwnedApiClients, startOwnedApi, stopOwnedApi, type OwnedApi } from './browser/owned-api-harness.mjs';
 import { closeOwnedBrowserContext, installBrowserNetworkGuard } from './browser/owned-browser-routes.mjs';
 
+function assertBrowserContextDrain(specs: Array<{ name: string; source: string }>) {
+  const ownedTest = /^\s*import\s+\{[^}]*\btest\b[^}]*\}\s+from\s+['"]\.\/owned-test\.mjs['"]/m;
+  const explicitDrain = /\bcloseOwnedBrowserContext\s*\(/;
+  const missing = specs.filter(({ source }) => !ownedTest.test(source) && !explicitDrain.test(source));
+  assert.equal(missing.length, 0, 'Browser specs missing context drain: ' + missing.map(({ name }) => name).join(', '));
+}
+
+test('every browser spec drains its owned context', async () => {
+  const directory = new URL('./browser/', import.meta.url);
+  const names = (await fs.readdir(directory, { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.spec.mts'))
+    .map((entry) => entry.name)
+    .sort();
+  assertBrowserContextDrain(await Promise.all(names.map(async (name) => ({
+    name, source: await fs.readFile(new URL(name, directory), 'utf8'),
+  }))));
+});
+
+test('the browser context drain guard reports unprotected spec names', () => {
+  assert.throws(() => assertBrowserContextDrain([
+    { name: 'unprotected.spec.mts', source: "import { test, expect } from '@playwright/test';" },
+  ]), /Browser specs missing context drain: unprotected\.spec\.mts/);
+});
+
 const evidenceRoot = process.env.STHANG_BROWSER_EVIDENCE_ROOT || os.tmpdir();
 await fs.mkdir(evidenceRoot, { recursive: true });
 const suiteRoot = await fs.mkdtemp(path.join(evidenceRoot, 'browser-lifecycle-'));

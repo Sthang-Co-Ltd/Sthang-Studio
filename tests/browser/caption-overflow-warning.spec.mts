@@ -1,4 +1,5 @@
-import { test, expect, type Page, type Route } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { cleanFixtures, installFixture, openProject, prepareFixtures, seek } from './fixtures.mjs';
 
 test.beforeAll(prepareFixtures);

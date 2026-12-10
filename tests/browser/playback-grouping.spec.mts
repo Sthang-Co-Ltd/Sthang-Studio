@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import type { CaptionMode, CorrectionEvent, ProcessingJob, RegenerationProposal, TimedToken } from '@kcs/shared';
 import { segmentTimedTokens } from '../../apps/server/src/services/segmenter.js';
 import { preserveCaptionLocks } from '../../apps/server/src/services/caption-locks.js';

@@ -1,4 +1,5 @@
-import { test, expect, type Page, type Route } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { hydrateCaptionWordTimings, type CaptionProject } from '@kcs/shared';
 import { openAccuracy } from './accuracy-workspace.mjs';
 import { cleanFixtures, fixtureMedia, installFixture, openProject, prepareFixtures, seek, type FixtureState } from './fixtures.mjs';
