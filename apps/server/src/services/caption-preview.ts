@@ -7,6 +7,7 @@ import {
   type VideoResolutionPreset,
 } from '@kcs/shared';
 import { config } from '../config.js';
+import { makeTempDirectory } from './temp-directory.js';
 import { parsePreviewBboxes } from './caption-preview-bbox.js';
 import { validateCaptionOverflow } from './caption-overflow.js';
 import type { CaptionPreviewCapabilities } from './video-export.js';
@@ -137,7 +138,7 @@ export async function renderCaptionPreview(
     await prepareOneShotCaptionPreview(request, signal);
     const parent = path.join(config.exportDir, '.working');
     await fs.mkdir(parent, { recursive: true });
-    workDir = await fs.mkdtemp(path.join(parent, 'preview-'));
+    workDir = await makeTempDirectory(parent, 'preview-');
     fontLease = await preparePreviewFonts(workDir, input.appearance);
     const fonts = fontLease.directory;
     await validateCaptionOverflow({ captions: input.captions, appearance: input.appearance, width, height, fontDirectory: fonts,

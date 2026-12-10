@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PreviewFontCache, type FontLease } from './preview-font-cache.js';
 import { discoverCaptionFonts, invalidateCaptionFontCache } from './font-library.js';
+import { toWindowsExtendedPath } from './temp-directory.js';
 import {
   normalizeCaptionAppearance, captionRenderTime, captionWordBreakOffsets, planCaptionRenderStates, compileHighlightPlan,
   resolveCaptionLayoutMetrics, resolveCaptionMotionGeometry,
@@ -294,6 +295,13 @@ function retimePaint(events: string, startMs: number, endMs: number) {
 
 function filterPath(filePath: string) {
   // Both FFmpeg option parsing and filtergraph parsing consume escaping. No shell is involved.
+  // On Windows, FFmpeg/libass fopen fails at MAX_PATH (260) unless given a \\?\ extended path
+  // with native backslashes. Apply from 235 chars so fontsdir + \regular.ttf also stays covered.
+  // A drive-qualified or UNC path is required. Keep POSIX paths such as /tmp/... literal.
+  if (process.platform === 'win32' && filePath.length >= 235 && /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(filePath)) {
+    const extended = toWindowsExtendedPath(filePath);
+    return extended.replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, "'\\\\\\''");
+  }
   return filePath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "'\\\\\\''");
 }
 

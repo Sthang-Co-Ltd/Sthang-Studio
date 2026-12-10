@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { makeTempDirectory } from './temp-directory.js';
 
 export interface FontFaceFile { source: string; name: string }
 export interface FontEvidence {
@@ -66,7 +67,7 @@ export class PreviewFontCache {
     }
     if (this.entries.size >= this.maxEntries || used + bytes > this.maxBytes) return null;
     await fs.mkdir(root, { recursive: true });
-    const directory = await fs.mkdtemp(path.join(root, 'preview-fonts-'));
+    const directory = await makeTempDirectory(root, 'preview-fonts-');
     const staged = [];
     try {
       for (const { name, data } of files) {

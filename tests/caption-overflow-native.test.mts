@@ -435,3 +435,66 @@ test('whole-overlap partition preserves exact native word, glow, background and 
     assert.deepEqual(partial, full, `at ${atMs}ms the saved full renderer and the native measured subset have identical pixels`);
   }
 });
+
+test('Rise two-pass overflow validation and staged fonts stay verifiable past Windows MAX_PATH', async () => {
+  const { findRiseOverflowFixture } = await import('./helpers/rise-overflow-fixture.mjs');
+  const riseBase = {
+    ...appearance, fontSize1080: 88, outlineWidth1080: 0, shadowWidth1080: 0,
+    bold: false, highlightMode: 'off' as const, motionPreset: 'rise' as const, motionDurationMs: 160,
+  };
+  const capabilities = {
+    supported: true, fonts, subtitlesFilter: true, encoders: [], resolutions: [], availableDiskBytes: 0, warnings: [],
+    source: { width: 360, height: 640, displayWidth: 360, displayHeight: 640, rotation: 0, durationMs: 4000,
+      frameRate: 30, variableFrameRate: false, videoCodec: 'h264', pixelFormat: 'yuv420p', bitDepth: 8, hdr: 'sdr' as const,
+      audioCodecs: [], audioStreams: 0 },
+  };
+  const fixture = await findRiseOverflowFixture(
+    riseBase,
+    { id: 'overflow', text: 'g', startMs: 400, endMs: 3500 },
+    capabilities,
+  );
+  // Exceed both libuv's mkdtemp limit and libass's path limit, even with a short temp root.
+  const deepRoot = path.join(root, 'nested-a'.repeat(10));
+  const deepParent = path.join(deepRoot, 'nested-b'.repeat(10), 'nested-c'.repeat(10), "o'brien [deep]");
+  const deepWorkDir = path.join(deepParent, 'work');
+  const deepFontsDir = path.join(deepParent, 'fonts');
+  assert.ok(path.join(deepWorkDir, 'caption-bounds-123456', 'bounds.ass').length > 265);
+  assert.ok(deepFontsDir.length > 260);
+  try {
+    await fs.mkdir(deepWorkDir, { recursive: true });
+    await fs.mkdir(deepFontsDir, { recursive: true });
+    for (const name of await fs.readdir(fontDirectory)) {
+      await fs.copyFile(path.join(fontDirectory, name), path.join(deepFontsDir, name));
+    }
+    // 1. Fitting Rise caption must pass, not fail closed as unverifiable.
+    await validateCaptionOverflow({
+      captions: [cue('សួស្តី')],
+      appearance: { ...riseBase, fontSize1080: 44, positionBottomPct: 12 },
+      width: 360,
+      height: 640,
+      fontDirectory: deepFontsDir,
+      workDir: deepWorkDir,
+      allowBatches: false,
+    });
+    // 2. Two-pass Rise overflow must report kind === 'overflow', never 'unverifiable'.
+    await assert.rejects(
+      validateCaptionOverflow({
+        captions: fixture.captions,
+        appearance: { ...fixture.appearance, motionPreset: 'rise' },
+        width: 360,
+        height: 640,
+        fontDirectory: deepFontsDir,
+        workDir: deepWorkDir,
+        allowBatches: false,
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof CaptionOverflowError);
+        assert.equal(error.kind, 'overflow');
+        return true;
+      },
+    );
+    assert.deepEqual((await fs.readdir(deepWorkDir)).filter((name) => name.startsWith('caption-bounds-')), []);
+  } finally {
+    await fs.rm(deepRoot, { recursive: true, force: true });
+  }
+});
