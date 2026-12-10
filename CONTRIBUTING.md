@@ -99,6 +99,12 @@ A good PR:
 - does not include generated caches, local projects, media, API keys, or other
   private data.
 
+The Native captions and browser behavior workflow skips its test jobs only when
+every changed path in the PR is a root-level Markdown file, `LICENSE`, a file
+under `docs/`, or a file under `release-notes/`. A rename checks both the old
+and new paths. Pushes, empty or unavailable PR diffs, a failed classifier job,
+and PRs that touch any other path, including workflow files, run the full suite.
+
 Run `npm run test:public`, `npm run check:public`, `npm run typecheck`, and
 `npm run build` before requesting review. Brand verification is included in the
 normal build/typecheck flow.

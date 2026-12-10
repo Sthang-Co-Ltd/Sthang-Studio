@@ -13,12 +13,52 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Check caption suite inputs
+    runs-on: ubuntu-26.04
+    outputs:
+      # Publish a skip only after the whole job succeeds, including checkout cleanup.
+      run_suite: ${{ job.status == 'success' && steps.paths.outputs.run_suite || 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide whether to run the caption suite
+        id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Skip only when every changed PR path is a root Markdown file,
+          # LICENSE, or under docs/ or release-notes/. Pushes, empty or failed
+          # diffs, and a failed classifier job run the full suite.
+          paths="$RUNNER_TEMP/caption-suite-changed-paths"
+          run_suite=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+             git diff --name-only --no-renames -z "$BASE_SHA...$HEAD_SHA" -- > "$paths" &&
+             [[ -s "$paths" ]]; then
+            # Use NUL-delimited paths and check both sides of moves as add/delete.
+            safe_path='^([^/]+\.md|LICENSE)$|^(docs|release-notes)/'
+            run_suite=false
+            while IFS= read -r -d '' changed; do
+              if [[ ! "$changed" =~ $safe_path ]]; then
+                run_suite=true
+                break
+              fi
+            done < "$paths"
+          fi
+          echo "run_suite=$run_suite" >> "$GITHUB_OUTPUT"
   native:
     name: Caption rendering (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run_suite != 'false' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-26.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -26,6 +66,19 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Prepare Windows Khmer fonts
+        id: fonts-prepare
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        with:
+          phase: prepare
+      - name: Install missing Windows Khmer fonts in the background
+        id: fonts-install
+        if: runner.os == 'Windows' && steps.fonts-prepare.outputs.needed == 'true'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        background: true
+        with:
+          phase: install
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -34,7 +87,16 @@ jobs:
         run: npm ci --include=dev --no-audit --no-fund
       - name: Install Linux native caption prerequisites
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
       - name: Prepare reviewed Windows FFmpeg without running the installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -54,32 +116,24 @@ jobs:
           $binary = Get-ChildItem $root -Recurse -Filter ffmpeg.exe | Select-Object -First 1
           if (-not $binary) { throw 'FFmpeg archive is missing its executable' }
           $binary.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Install Windows Khmer supplemental fonts for native rendering tests
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $regular = Join-Path $env:WINDIR 'Fonts\KhmerUI.ttf'
-          $bold = Join-Path $env:WINDIR 'Fonts\KhmerUIB.ttf'
-          if (-not (Test-Path $regular) -or -not (Test-Path $bold)) {
-            $capability = 'Language.Fonts.Khmr~~~und-KHMR~0.0.1.0'
-            $current = Get-WindowsCapability -Online -Name $capability
-            if ($current.State -ne 'Installed') {
-              Add-WindowsCapability -Online -Name $capability | Out-Null
-            }
-          }
-          if (-not (Test-Path $regular) -or -not (Test-Path $bold)) {
-            throw 'Windows Khmer Supplemental Fonts did not provide Khmer UI regular and bold faces.'
-          }
       - name: Browser-compatible media preview tests
         run: npm run test:media-preview
-      - name: Media replacement
-        run: npm run test:media-replacement
       - name: Set up Python for caption handoff
         id: native-python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - wait-all:
+      - name: Install Windows Khmer supplemental fonts for native rendering tests
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        with:
+          phase: finalize
+          needed: ${{ steps.fonts-prepare.outputs.needed }}
+          source: ${{ steps.fonts-prepare.outputs.source }}
+          key: ${{ steps.fonts-prepare.outputs.key }}
+      - name: Media replacement
+        run: npm run test:media-replacement
       - name: Native caption handoff
         env:
           STHANG_TEST_PYTHON: ${{ steps.native-python.outputs.python-path }}
@@ -91,12 +145,14 @@ jobs:
       - name: Native rasterization, cancellation and real MP4 tests
         run: npm run test:caption-renderer
   browser:
-    name: Browser behavior (Ubuntu shard ${{ matrix.shard }}/6)
+    name: Browser behavior (Ubuntu shard ${{ matrix.shard }}/10)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run_suite != 'false' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
-    runs-on: ubuntu-latest
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -110,7 +166,16 @@ jobs:
       - name: Install locked development dependencies
         run: npm ci --include=dev --no-audit --no-fund
       - name: Install Linux native caption prerequisites
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
       - name: Install isolated browser runtime
         run: npx playwright install --with-deps chromium
       - name: Browser isolation and lifecycle regressions
@@ -120,16 +185,23 @@ jobs:
       # Playwright stops first so it can finish its report before the step/job cap.
       - name: Real app interaction and geometry tests
         timeout-minutes: 30
+        shell: bash
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ github.workspace }}/test-results/browser-results.json
           STHANG_BROWSER_EVIDENCE_ROOT: ${{ runner.temp }}/caption-browser-evidence
-        run: npm run test:browser -- --shard=${{ matrix.shard }}/6 --reporter=list,json --global-timeout=1500000
+        run: |
+          FILES=$(node scripts/plan-browser-shards.mjs --shard ${{ matrix.shard }} --total 10)
+          # Split the space-separated paths into Playwright filters without filename expansion.
+          set -f
+          npm run test:browser -- $FILES --reporter=list,json --global-timeout=1500000
+      - name: Verify shard ran exactly its planned files
+        run: node scripts/plan-browser-shards.mjs --verify-report test-results/browser-results.json --shard ${{ matrix.shard }} --total 10
       - name: Retain synthetic browser evidence
         if: ${{ always() }}
         timeout-minutes: 5
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: caption-browser-shard-${{ matrix.shard }}-of-6-${{ github.run_id }}-${{ github.run_attempt }}
+          name: caption-browser-shard-${{ matrix.shard }}-of-10-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             test-results/
             ${{ runner.temp }}/caption-browser-evidence/**/outcomes.json
