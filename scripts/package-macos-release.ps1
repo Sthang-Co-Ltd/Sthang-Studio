@@ -177,7 +177,7 @@ try {
   Invoke-Checked 'Validating runtime-only dependency install...' {
     Push-Location $FilesFolder
     try {
-      npm.cmd ci --omit=dev --ignore-scripts --workspace '@kcs/server' --workspace '@kcs/shared' --include-workspace-root
+      npm.cmd ci --omit=dev --ignore-scripts --workspace '@kcs/server' --workspace '@kcs/shared' --include-workspace-root --no-audit --no-fund
     } finally {
       Pop-Location
     }

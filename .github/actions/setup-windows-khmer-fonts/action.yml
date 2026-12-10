@@ -1,0 +1,135 @@
+name: Set up Windows Khmer fonts
+description: Provide Khmer UI regular and bold for native rendering tests.
+
+runs:
+  using: composite
+  steps:
+    - name: Probe for Khmer UI fonts
+      id: probe
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $regular = Join-Path $env:WINDIR 'Fonts\KhmerUI.ttf'
+        $bold = Join-Path $env:WINDIR 'Fonts\KhmerUIB.ttf'
+        if ((Test-Path -LiteralPath $regular -PathType Leaf) -and (Test-Path -LiteralPath $bold -PathType Leaf)) {
+          'present=true' >> $env:GITHUB_OUTPUT
+          return
+        }
+
+        $version = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name CurrentBuild, UBR
+        $image = $env:ImageOS
+        if ([string]::IsNullOrEmpty($image)) { $image = 'unknown' }
+        "key=win-khmer-ui-v1-$image-$($version.CurrentBuild).$($version.UBR)-Language.Fonts.Khmr-0.0.1.0" >> $env:GITHUB_OUTPUT
+
+    - name: Restore cached Khmer UI fonts
+      id: restore
+      if: steps.probe.outputs.present != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        key: ${{ steps.probe.outputs.key }}
+        path: ${{ runner.temp }}\khmer-ui-fonts
+
+    - name: Verify cached fonts or install the Windows capability
+      id: prepare
+      if: steps.probe.outputs.present != 'true'
+      shell: pwsh
+      env:
+        CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $names = @('KhmerUI.ttf', 'KhmerUIB.ttf')
+        $fonts = Join-Path $env:WINDIR 'Fonts'
+        $runnerTemp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).ProviderPath
+        $cache = Join-Path $runnerTemp 'khmer-ui-fonts'
+        $manifest = Join-Path $cache 'sha256.json'
+        if ($env:CACHE_HIT -eq 'true') {
+          $valid = $false
+          try {
+            $hashes = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable
+            if ($hashes -isnot [System.Collections.IDictionary]) { throw 'Invalid cache manifest.' }
+            foreach ($name in $names) {
+              $path = Join-Path $cache $name
+              $file = Get-Item -LiteralPath $path
+              if ($file.PSIsContainer -or $file.Length -lt 4) { throw 'Invalid cached font size.' }
+              $expected = $hashes[$name]
+              $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($expected -isnot [string] -or $actual -cne $expected) { throw 'Cached font checksum mismatch.' }
+
+              $signature = [byte[]]::new(4)
+              $stream = [System.IO.File]::OpenRead($path)
+              try {
+                $length = $stream.Read($signature, 0, $signature.Length)
+              } finally {
+                $stream.Dispose()
+              }
+              if ($length -ne 4 -or [BitConverter]::ToString($signature) -notin @('00-01-00-00', '74-72-75-65')) {
+                throw 'Invalid cached font signature.'
+              }
+            }
+            $valid = $true
+          } catch {
+            Write-Host '::warning::Cached Khmer UI fonts failed verification. Installing the Windows Khmer font capability.'
+          }
+
+          if ($valid) {
+            foreach ($name in $names) {
+              Copy-Item -LiteralPath (Join-Path $cache $name) -Destination (Join-Path $fonts $name) -Force
+            }
+            'source=cache' >> $env:GITHUB_OUTPUT
+            return
+          }
+        }
+
+        if (Test-Path -LiteralPath $cache) {
+          Remove-Item -LiteralPath $cache -Recurse -Force
+        }
+        $regular = Join-Path $fonts 'KhmerUI.ttf'
+        $bold = Join-Path $fonts 'KhmerUIB.ttf'
+        if (-not (Test-Path $regular) -or -not (Test-Path $bold)) {
+          $capability = 'Language.Fonts.Khmr~~~und-KHMR~0.0.1.0'
+          $current = Get-WindowsCapability -Online -Name $capability
+          if ($current.State -ne 'Installed') {
+            Add-WindowsCapability -Online -Name $capability | Out-Null
+          }
+        }
+        'source=windows-update' >> $env:GITHUB_OUTPUT
+
+        if ((Test-Path -LiteralPath $regular -PathType Leaf) -and (Test-Path -LiteralPath $bold -PathType Leaf)) {
+          New-Item -ItemType Directory -Path $cache -Force | Out-Null
+          $hashes = [ordered]@{}
+          foreach ($name in $names) {
+            $staged = Join-Path $cache $name
+            Copy-Item -LiteralPath (Join-Path $fonts $name) -Destination $staged -Force
+            $hashes[$name] = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
+          $hashes | ConvertTo-Json | Set-Content -LiteralPath $manifest -Encoding utf8
+          'stage=true' >> $env:GITHUB_OUTPUT
+        }
+
+    - name: Save Khmer UI fonts on cache miss
+      if: success() && steps.restore.outputs.cache-hit != 'true' && steps.prepare.outputs.stage == 'true'
+      uses: actions/cache/save@v4
+      with:
+        key: ${{ steps.probe.outputs.key }}
+        path: ${{ runner.temp }}\khmer-ui-fonts
+
+    - name: Assert and report Khmer UI fonts
+      if: always()
+      shell: pwsh
+      env:
+        PRESENT_ON_IMAGE: ${{ steps.probe.outputs.present }}
+        FONT_SOURCE: ${{ steps.prepare.outputs.source }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $regular = Join-Path $env:WINDIR 'Fonts\KhmerUI.ttf'
+        $bold = Join-Path $env:WINDIR 'Fonts\KhmerUIB.ttf'
+        if (-not (Test-Path -LiteralPath $regular -PathType Leaf) -or -not (Test-Path -LiteralPath $bold -PathType Leaf)) {
+          throw 'Windows Khmer Supplemental Fonts did not provide Khmer UI regular and bold faces.'
+        }
+        $source = $env:FONT_SOURCE
+        if ($env:PRESENT_ON_IMAGE -eq 'true') { $source = 'image' }
+        foreach ($path in @($regular, $bold)) {
+          $file = Get-Item -LiteralPath $path
+          $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "$($file.Name) $($file.Length) bytes SHA-256 $hash source=$source"
+        }
