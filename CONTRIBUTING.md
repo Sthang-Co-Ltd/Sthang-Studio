@@ -101,12 +101,9 @@ A good PR:
 
 The Native captions and browser behavior workflow skips its test jobs only when
 every changed path in the PR is a root-level Markdown file, `LICENSE`, a file
-under `docs/` or `release-notes/`, or one of the independent workflows
-`ci.yml`, `windows-acceptance.yml`, `macos-acceptance.yml`,
-`macos-media-acceptance.yml`, and `macos-ffmpeg-runtime.yml` under
-`.github/workflows/`. These paths are outside the caption suite's inputs, and a
-rename checks both the old and new paths. Pushes, empty or unavailable PR diffs,
-and PRs that touch any other path run the full suite.
+under `docs/`, or a file under `release-notes/`. A rename checks both the old
+and new paths. Pushes, empty or unavailable PR diffs, a failed classifier job,
+and PRs that touch any other path, including workflow files, run the full suite.
 
 Run `npm run test:public`, `npm run check:public`, `npm run typecheck`, and
 `npm run build` before requesting review. Brand verification is included in the

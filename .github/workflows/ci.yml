@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-26.04, windows-latest]
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -26,6 +26,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Prepare Windows Khmer fonts
+        id: fonts-prepare
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        with:
+          phase: prepare
+
+      - name: Install missing Windows Khmer fonts in the background
+        id: fonts-install
+        if: runner.os == 'Windows' && steps.fonts-prepare.outputs.needed == 'true'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        background: true
+        with:
+          phase: install
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -47,7 +62,16 @@ jobs:
       # Keep these native prerequisites identical to caption-rendering.yml.
       - name: Install Linux native caption prerequisites
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
       - name: Prepare reviewed Windows FFmpeg without running the installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -67,23 +91,11 @@ jobs:
           $binary = Get-ChildItem $root -Recurse -Filter ffmpeg.exe | Select-Object -First 1
           if (-not $binary) { throw 'FFmpeg archive is missing its executable' }
           $binary.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Install Windows Khmer supplemental fonts for native rendering tests
-        if: runner.os == 'Windows'
-        uses: ./.github/actions/setup-windows-khmer-fonts
-
-      - name: Captioned video export tests
-        run: npm run test:video-export
-
       - name: Set up Python
         id: test-python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
-      - name: Node unit and integration tests
-        env:
-          STHANG_TEST_PYTHON: ${{ steps.test-python.outputs.python-path }}
-        run: npm run test:ci:node
 
       - name: macOS installer compatibility fixtures
         if: runner.os == 'Linux'
@@ -93,17 +105,36 @@ jobs:
         if: runner.os == 'Windows'
         run: npm run test:update-powershell
 
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Build
-        run: npm run build
-
       - name: Check local timing worker syntax
         run: python -m py_compile local-timing/worker.py
 
       - name: Local timing cache and provisioning regressions
         run: npm run test:timing-dependencies
+
+      - wait-all:
+
+      - name: Install Windows Khmer supplemental fonts for native rendering tests
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        with:
+          phase: finalize
+          needed: ${{ steps.fonts-prepare.outputs.needed }}
+          source: ${{ steps.fonts-prepare.outputs.source }}
+          key: ${{ steps.fonts-prepare.outputs.key }}
+
+      - name: Captioned video export tests
+        run: npm run test:video-export
+
+      - name: Node unit and integration tests
+        env:
+          STHANG_TEST_PYTHON: ${{ steps.test-python.outputs.python-path }}
+        run: npm run test:ci:node
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
 
   release-packaging:
     runs-on: windows-latest

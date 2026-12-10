@@ -1,18 +1,45 @@
 name: Set up Windows Khmer fonts
 description: Provide Khmer UI regular and bold for native rendering tests.
 
+inputs:
+  phase:
+    description: Run the prepare, install, or finalize phase.
+    required: true
+  needed:
+    description: Whether prepare required a capability install.
+    required: false
+  source:
+    description: Font source reported by prepare.
+    required: false
+  key:
+    description: Exact cache key reported by prepare on a miss.
+    required: false
+
+outputs:
+  needed:
+    description: Whether the fonts need to be installed.
+    value: ${{ steps.probe.outputs.needed || steps.verify.outputs.needed }}
+  source:
+    description: Where the fonts come from.
+    value: ${{ steps.probe.outputs.source || steps.verify.outputs.source }}
+  key:
+    description: Exact cache key for a required install.
+    value: ${{ steps.verify.outputs.needed == 'true' && steps.probe.outputs.key || '' }}
+
 runs:
   using: composite
   steps:
     - name: Probe for Khmer UI fonts
       id: probe
+      if: inputs.phase == 'prepare'
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
         $regular = Join-Path $env:WINDIR 'Fonts\KhmerUI.ttf'
         $bold = Join-Path $env:WINDIR 'Fonts\KhmerUIB.ttf'
         if ((Test-Path -LiteralPath $regular -PathType Leaf) -and (Test-Path -LiteralPath $bold -PathType Leaf)) {
-          'present=true' >> $env:GITHUB_OUTPUT
+          'needed=false' >> $env:GITHUB_OUTPUT
+          'source=image' >> $env:GITHUB_OUTPUT
           return
         }
 
@@ -23,15 +50,15 @@ runs:
 
     - name: Restore cached Khmer UI fonts
       id: restore
-      if: steps.probe.outputs.present != 'true'
+      if: inputs.phase == 'prepare' && steps.probe.outputs.key != ''
       uses: actions/cache/restore@v4
       with:
         key: ${{ steps.probe.outputs.key }}
         path: ${{ runner.temp }}\khmer-ui-fonts
 
-    - name: Verify cached fonts or install the Windows capability
-      id: prepare
-      if: steps.probe.outputs.present != 'true'
+    - name: Verify restored fonts or request the Windows capability
+      id: verify
+      if: inputs.phase == 'prepare' && steps.probe.outputs.key != ''
       shell: pwsh
       env:
         CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
@@ -75,6 +102,7 @@ runs:
             foreach ($name in $names) {
               Copy-Item -LiteralPath (Join-Path $cache $name) -Destination (Join-Path $fonts $name) -Force
             }
+            'needed=false' >> $env:GITHUB_OUTPUT
             'source=cache' >> $env:GITHUB_OUTPUT
             return
           }
@@ -83,42 +111,38 @@ runs:
         if (Test-Path -LiteralPath $cache) {
           Remove-Item -LiteralPath $cache -Recurse -Force
         }
-        $regular = Join-Path $fonts 'KhmerUI.ttf'
-        $bold = Join-Path $fonts 'KhmerUIB.ttf'
-        if (-not (Test-Path $regular) -or -not (Test-Path $bold)) {
+        'needed=true' >> $env:GITHUB_OUTPUT
+        'source=windows-update' >> $env:GITHUB_OUTPUT
+
+    - name: Install the Windows Khmer font capability
+      if: inputs.phase == 'install'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $regular = Join-Path $env:WINDIR 'Fonts\KhmerUI.ttf'
+        $bold = Join-Path $env:WINDIR 'Fonts\KhmerUIB.ttf'
+        if (-not (Test-Path -LiteralPath $regular -PathType Leaf) -or -not (Test-Path -LiteralPath $bold -PathType Leaf)) {
           $capability = 'Language.Fonts.Khmr~~~und-KHMR~0.0.1.0'
           $current = Get-WindowsCapability -Online -Name $capability
           if ($current.State -ne 'Installed') {
-            Add-WindowsCapability -Online -Name $capability | Out-Null
+            try {
+              Add-WindowsCapability -Online -Name $capability | Out-Null
+            } catch {
+              Write-Host '::warning::Windows Khmer font capability installation failed. Retrying in 30 seconds.'
+              Start-Sleep -Seconds 30
+              Add-WindowsCapability -Online -Name $capability | Out-Null
+            }
           }
         }
-        'source=windows-update' >> $env:GITHUB_OUTPUT
-
-        if ((Test-Path -LiteralPath $regular -PathType Leaf) -and (Test-Path -LiteralPath $bold -PathType Leaf)) {
-          New-Item -ItemType Directory -Path $cache -Force | Out-Null
-          $hashes = [ordered]@{}
-          foreach ($name in $names) {
-            $staged = Join-Path $cache $name
-            Copy-Item -LiteralPath (Join-Path $fonts $name) -Destination $staged -Force
-            $hashes[$name] = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()
-          }
-          $hashes | ConvertTo-Json | Set-Content -LiteralPath $manifest -Encoding utf8
-          'stage=true' >> $env:GITHUB_OUTPUT
+        if (-not (Test-Path -LiteralPath $regular -PathType Leaf) -or -not (Test-Path -LiteralPath $bold -PathType Leaf)) {
+          throw 'Windows Khmer Supplemental Fonts did not provide Khmer UI regular and bold faces.'
         }
-
-    - name: Save Khmer UI fonts on cache miss
-      if: success() && steps.restore.outputs.cache-hit != 'true' && steps.prepare.outputs.stage == 'true'
-      uses: actions/cache/save@v4
-      with:
-        key: ${{ steps.probe.outputs.key }}
-        path: ${{ runner.temp }}\khmer-ui-fonts
 
     - name: Assert and report Khmer UI fonts
-      if: always()
+      if: inputs.phase == 'finalize'
       shell: pwsh
       env:
-        PRESENT_ON_IMAGE: ${{ steps.probe.outputs.present }}
-        FONT_SOURCE: ${{ steps.prepare.outputs.source }}
+        FONT_SOURCE: ${{ inputs.source }}
       run: |
         $ErrorActionPreference = 'Stop'
         $regular = Join-Path $env:WINDIR 'Fonts\KhmerUI.ttf'
@@ -126,10 +150,33 @@ runs:
         if (-not (Test-Path -LiteralPath $regular -PathType Leaf) -or -not (Test-Path -LiteralPath $bold -PathType Leaf)) {
           throw 'Windows Khmer Supplemental Fonts did not provide Khmer UI regular and bold faces.'
         }
-        $source = $env:FONT_SOURCE
-        if ($env:PRESENT_ON_IMAGE -eq 'true') { $source = 'image' }
         foreach ($path in @($regular, $bold)) {
           $file = Get-Item -LiteralPath $path
           $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-          Write-Host "$($file.Name) $($file.Length) bytes SHA-256 $hash source=$source"
+          Write-Host "$($file.Name) $($file.Length) bytes SHA-256 $hash source=$env:FONT_SOURCE"
         }
+
+    - name: Stage fonts for this same-repository PR only
+      id: stage
+      # A pull_request cache is scoped to its merge ref, which other PRs cannot read.
+      if: inputs.phase == 'finalize' && inputs.needed == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $fonts = Join-Path $env:WINDIR 'Fonts'
+        $cache = Join-Path $env:RUNNER_TEMP 'khmer-ui-fonts'
+        New-Item -ItemType Directory -Path $cache -Force | Out-Null
+        $hashes = [ordered]@{}
+        foreach ($name in @('KhmerUI.ttf', 'KhmerUIB.ttf')) {
+          $staged = Join-Path $cache $name
+          Copy-Item -LiteralPath (Join-Path $fonts $name) -Destination $staged -Force
+          $hashes[$name] = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        $hashes | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $cache 'sha256.json') -Encoding utf8
+
+    - name: Save Khmer UI fonts for this same-repository PR only
+      if: steps.stage.outcome == 'success'
+      uses: actions/cache/save@v4
+      with:
+        key: ${{ inputs.key }}
+        path: ${{ runner.temp }}\khmer-ui-fonts

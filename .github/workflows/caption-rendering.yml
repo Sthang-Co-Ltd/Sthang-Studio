@@ -15,9 +15,10 @@ concurrency:
 jobs:
   changes:
     name: Check caption suite inputs
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
-      run_suite: ${{ steps.paths.outputs.run_suite }}
+      # Publish a skip only after the whole job succeeds, including checkout cleanup.
+      run_suite: ${{ job.status == 'success' && steps.paths.outputs.run_suite || 'true' }}
     steps:
       - uses: actions/checkout@v4
         if: github.event_name == 'pull_request'
@@ -31,18 +32,16 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # Always run on pushes or when the PR diff fails or is empty. Skip only
-          # if every path is a root Markdown file, LICENSE, under docs/ or
-          # release-notes/ (none are caption suite inputs), or one of ci.yml,
-          # windows-acceptance.yml, macos-acceptance.yml, macos-media-acceptance.yml,
-          # and macos-ffmpeg-runtime.yml under .github/workflows/ (independent workflows).
+          # Skip only when every changed PR path is a root Markdown file,
+          # LICENSE, or under docs/ or release-notes/. Pushes, empty or failed
+          # diffs, and a failed classifier job run the full suite.
           paths="$RUNNER_TEMP/caption-suite-changed-paths"
           run_suite=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
              git diff --name-only --no-renames -z "$BASE_SHA...$HEAD_SHA" -- > "$paths" &&
              [[ -s "$paths" ]]; then
             # Use NUL-delimited paths and check both sides of moves as add/delete.
-            safe_path='^([^/]+\.md|LICENSE|\.github/workflows/(ci|windows-acceptance|macos-acceptance|macos-media-acceptance|macos-ffmpeg-runtime)\.yml)$|^(docs|release-notes)/'
+            safe_path='^([^/]+\.md|LICENSE)$|^(docs|release-notes)/'
             run_suite=false
             while IFS= read -r -d '' changed; do
               if [[ ! "$changed" =~ $safe_path ]]; then
@@ -55,11 +54,11 @@ jobs:
   native:
     name: Caption rendering (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.run_suite == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.run_suite != 'false' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-26.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -67,6 +66,19 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Prepare Windows Khmer fonts
+        id: fonts-prepare
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        with:
+          phase: prepare
+      - name: Install missing Windows Khmer fonts in the background
+        id: fonts-install
+        if: runner.os == 'Windows' && steps.fonts-prepare.outputs.needed == 'true'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        background: true
+        with:
+          phase: install
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -75,7 +87,16 @@ jobs:
         run: npm ci --include=dev --no-audit --no-fund
       - name: Install Linux native caption prerequisites
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
       - name: Prepare reviewed Windows FFmpeg without running the installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -95,18 +116,24 @@ jobs:
           $binary = Get-ChildItem $root -Recurse -Filter ffmpeg.exe | Select-Object -First 1
           if (-not $binary) { throw 'FFmpeg archive is missing its executable' }
           $binary.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Install Windows Khmer supplemental fonts for native rendering tests
-        if: runner.os == 'Windows'
-        uses: ./.github/actions/setup-windows-khmer-fonts
       - name: Browser-compatible media preview tests
         run: npm run test:media-preview
-      - name: Media replacement
-        run: npm run test:media-replacement
       - name: Set up Python for caption handoff
         id: native-python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - wait-all:
+      - name: Install Windows Khmer supplemental fonts for native rendering tests
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        with:
+          phase: finalize
+          needed: ${{ steps.fonts-prepare.outputs.needed }}
+          source: ${{ steps.fonts-prepare.outputs.source }}
+          key: ${{ steps.fonts-prepare.outputs.key }}
+      - name: Media replacement
+        run: npm run test:media-replacement
       - name: Native caption handoff
         env:
           STHANG_TEST_PYTHON: ${{ steps.native-python.outputs.python-path }}
@@ -120,12 +147,12 @@ jobs:
   browser:
     name: Browser behavior (Ubuntu shard ${{ matrix.shard }}/10)
     needs: changes
-    if: needs.changes.outputs.run_suite == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.run_suite != 'false' }}
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -139,7 +166,16 @@ jobs:
       - name: Install locked development dependencies
         run: npm ci --include=dev --no-audit --no-fund
       - name: Install Linux native caption prerequisites
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 15
+          done
       - name: Install isolated browser runtime
         run: npx playwright install --with-deps chromium
       - name: Browser isolation and lifecycle regressions
@@ -155,7 +191,8 @@ jobs:
           STHANG_BROWSER_EVIDENCE_ROOT: ${{ runner.temp }}/caption-browser-evidence
         run: |
           FILES=$(node scripts/plan-browser-shards.mjs --shard ${{ matrix.shard }} --total 10)
-          # Expand the space-separated paths into individual Playwright filters.
+          # Split the space-separated paths into Playwright filters without filename expansion.
+          set -f
           npm run test:browser -- $FILES --reporter=list,json --global-timeout=1500000
       - name: Verify shard ran exactly its planned files
         run: node scripts/plan-browser-shards.mjs --verify-report test-results/browser-results.json --shard ${{ matrix.shard }} --total 10

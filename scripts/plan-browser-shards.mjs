@@ -8,6 +8,7 @@ const browserDir = 'tests/browser';
 const weightsPath = path.join(root, 'config', 'browser-shard-weights.json');
 // Playwright's default testMatch with this config's explicit testDir.
 const testFile = /\.(spec|test)\.[cm]?[jt]sx?$/i;
+const specPath = /^tests\/browser\/[A-Za-z0-9][A-Za-z0-9._/-]*\.spec\.mts$/;
 
 export function discoverSpecFiles(root) {
   const files = [];
@@ -15,7 +16,10 @@ export function discoverSpecFiles(root) {
     for (const entry of readdirSync(path.join(root, dir), { withFileTypes: true })) {
       const relative = `${dir}/${entry.name}`;
       if (entry.isDirectory() && entry.name !== 'node_modules') visit(relative);
-      if (entry.isFile() && testFile.test(entry.name)) files.push(relative);
+      if (entry.isFile() && testFile.test(entry.name)) {
+        if (!specPath.test(relative)) throw new Error(`Unsupported browser spec path: ${JSON.stringify(relative)}.`);
+        files.push(relative);
+      }
     }
   }
   visit(browserDir);

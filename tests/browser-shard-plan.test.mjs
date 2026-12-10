@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -12,6 +12,15 @@ import {
 const root = fileURLToPath(new URL('..', import.meta.url));
 const files = discoverSpecFiles(root);
 const weights = JSON.parse(readFileSync(path.join(root, 'config', 'browser-shard-weights.json'), 'utf8'));
+
+test('discovery rejects a spec path that cannot be a single shard filter', t => {
+  const temporary = mkdtempSync(path.join(os.tmpdir(), 'studio-browser-shard-test-'));
+  t.after(() => rmSync(temporary, { recursive: true, force: true }));
+  const browser = path.join(temporary, 'tests', 'browser');
+  mkdirSync(browser, { recursive: true });
+  writeFileSync(path.join(browser, 'contains space.spec.mts'), '');
+  assert.throws(() => discoverSpecFiles(temporary), /Unsupported browser spec path: "tests\/browser\/contains space\.spec\.mts"/);
+});
 
 test('each plan from one to sixteen shards covers every file exactly once', () => {
   for (let total = 1; total <= 16; total++) {
