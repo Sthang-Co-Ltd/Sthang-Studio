@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import { planCaptionRenderStates, resolveCaptionMotionGeometry, type CaptionAppearance, type CaptionProject, type CaptionSegment } from '@kcs/shared';
 import { safeFrontendUrl, verifyOwnedStateRoot } from './harness-config.mjs';
 import { startOwnedApi, stopOwnedApi, type OwnedApi } from './owned-api-harness.mjs';
-import { installBrowserNetworkGuard } from './owned-browser-routes.mjs';
+import { fetchOwnedRoute, installBrowserNetworkGuard } from './owned-browser-routes.mjs';
 import { firstCueMs, harness, motionDurationMs, observedApiEntry, prepareMotionFixture, presets, spanEndMs } from './native-preview-motion-playback-fixture.mjs';
 
 type Sample = {
@@ -19,12 +19,15 @@ type Dispatch = {
 type RestingReply = { status: number; capacity: string | null; contentType: string | null; text: string };
 type RestingWatch = { preset: CaptionAppearance['motionPreset']; time: number; reply?: Promise<RestingReply | null> };
 type Probe = { recording: boolean; samples: Sample[]; requests: Dispatch[]; restingWatches: RestingWatch[] };
-type Ink = { alpha: number; centerY: number; ms: number };
+type InkPixels = { alpha: number; centerY: number; nonZeroPixels: number };
+type Ink = InkPixels & { ms: number; mode: string | null; key: string | null };
+type MotionProjection = { scale: number; anchorX: number; anchorY: number; risePixels: number };
 declare global {
   interface Window {
     motionPlaybackProbe: Probe;
     motionInitialRestingWatch?: Pick<RestingWatch, 'preset' | 'time'>;
     captureMotionInk: () => Ink;
+    projectRestingInk: (geometry: MotionProjection, opacity: number) => InkPixels;
   }
 }
 
@@ -100,28 +103,46 @@ test.beforeEach(async ({ page, context }) => {
       return response;
     };
     const imageIds = new Map<string, number>();
+    const inkWidth = 135;
+    const inkHeight = 240;
+    const measureInk = (image: HTMLImageElement, x: number, y: number, width: number, height: number, opacity: number): InkPixels => {
+      const canvas = document.createElement('canvas');
+      canvas.width = inkWidth;
+      canvas.height = inkHeight;
+      const ctx = canvas.getContext('2d')!;
+      ctx.globalAlpha = opacity;
+      ctx.drawImage(image, x, y, width, height);
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let alpha = 0;
+      let weightedY = 0;
+      let nonZeroPixels = 0;
+      for (let i = 3; i < data.length; i += 4) {
+        alpha += data[i];
+        weightedY += data[i] * Math.floor(i / (4 * canvas.width));
+        if (data[i]) nonZeroPixels++;
+      }
+      return { alpha, centerY: weightedY / alpha, nonZeroPixels };
+    };
     window.captureMotionInk = () => {
       const ms = video()!.currentTime * 1000;
       const surface = document.querySelector('.native-caption-surface');
       const image = surface?.querySelector('img');
       if (!surface || !image?.naturalWidth) throw new Error('The current caption is missing its decoded image.');
-      const canvas = document.createElement('canvas');
-      canvas.width = 135;
-      canvas.height = 240;
-      const ctx = canvas.getContext('2d')!;
+      const mode = surface.getAttribute('data-preview-mode');
+      const key = surface.getAttribute('data-paint-key');
       const frame = surface.getBoundingClientRect();
       const ink = image.getBoundingClientRect();
-      ctx.globalAlpha = Number(getComputedStyle(image).opacity);
-      ctx.drawImage(image, (ink.x - frame.x) * canvas.width / frame.width, (ink.y - frame.y) * canvas.height / frame.height,
-        ink.width * canvas.width / frame.width, ink.height * canvas.height / frame.height);
-      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      let alpha = 0;
-      let weightedY = 0;
-      for (let i = 3; i < data.length; i += 4) {
-        alpha += data[i];
-        weightedY += data[i] * Math.floor(i / (4 * canvas.width));
-      }
-      return { alpha, centerY: weightedY / alpha, ms };
+      const pixels = measureInk(image, (ink.x - frame.x) * inkWidth / frame.width, (ink.y - frame.y) * inkHeight / frame.height,
+        ink.width * inkWidth / frame.width, ink.height * inkHeight / frame.height, Number(getComputedStyle(image).opacity));
+      return { ...pixels, ms, mode, key };
+    };
+    window.projectRestingInk = ({ scale, anchorX, anchorY, risePixels }, opacity) => {
+      // Draw the decoded resting PNG with the planner's geometry and opacity
+      // in measurement-canvas coordinates.
+      const image = document.querySelector<HTMLImageElement>('.native-caption-surface[data-preview-mode="composited"] img')!;
+      const x = anchorX * (1 - scale) * inkWidth / image.naturalWidth;
+      const y = (anchorY * (1 - scale) + risePixels) * inkHeight / image.naturalHeight;
+      return measureInk(image, x, y, inkWidth * scale, inkHeight * scale, opacity);
     };
     const sample = () => {
       const media = video();
@@ -371,7 +392,7 @@ for (const preset of presets.slice(1)) {
     const before = await video(page).evaluate(async (element: HTMLVideoElement, { time, entrance }) => {
       element.playbackRate = 0.5;
       await element.play();
-      return await new Promise<Ink & { mode: string | null }>((resolve, reject) => {
+      return await new Promise<Ink>((resolve, reject) => {
         const sample = () => {
           if (element.ended) { reject(new Error('Playback did not reach the entrance.')); return; }
           const ms = element.currentTime * 1000;
@@ -379,11 +400,10 @@ for (const preset of presets.slice(1)) {
           const overlay = document.querySelector('.native-caption-surface');
           const phase = entrance.find((state) => ms >= state.atMs && ms < state.endMs);
           if (phase && overlay?.getAttribute('data-paint-key') !== phase.paintKey) { requestAnimationFrame(sample); return; }
-          const mode = overlay?.getAttribute('data-preview-mode') ?? null;
           // Pause in this callback before the canvas read can advance the clock.
           // The pause event that replaces the composited paint runs afterwards.
           element.pause();
-          try { resolve({ ...window.captureMotionInk(), mode }); } catch (error) { reject(error); }
+          try { resolve(window.captureMotionInk()); } catch (error) { reject(error); }
         };
         requestAnimationFrame(sample);
       });
@@ -392,13 +412,36 @@ for (const preset of presets.slice(1)) {
     expect(before.ms).toBeLessThan(cue.startMs + motionDurationMs);
     await expect(surface(page)).toHaveAttribute('data-preview-mode', 'exact');
     const paused = await page.evaluate(() => window.captureMotionInk());
-    const resumed = await video(page).evaluate(async (element: HTMLVideoElement) => {
+    const steps = timeline.filter((state) => state.atMs >= cue.startMs && state.atMs < cue.endMs).map((state) => ({
+      key: state.paintKey ?? state.key, atMs: state.atMs, endMs: state.endMs,
+      geometry: resolveCaptionMotionGeometry(appearance, 1080, 1920, state), opacity: state.cueOpacities?.[0]?.opacity ?? 1,
+    }));
+    const { resumed, projected, exactFrames, stepIndex } = await video(page).evaluate(async (element: HTMLVideoElement, args) => {
       element.playbackRate = 1;
       await element.play();
-      return await new Promise<Ink>((resolve, reject) => requestAnimationFrame(() => {
-        try { resolve(window.captureMotionInk()); } catch (error) { reject(error); }
-      }));
-    });
+      const exactFrames: Ink[] = [];
+      return await new Promise<{ resumed: Ink; projected: InkPixels; exactFrames: Ink[]; stepIndex: number }>((resolve, reject) => {
+        const sample = () => {
+          try {
+            if (element.ended || element.currentTime * 1000 >= args.endMs) throw new Error('Playback reached the cue end before compositing resumed.');
+            const image = document.querySelector<HTMLImageElement>('.native-caption-surface img');
+            if (image?.naturalWidth) {
+              const resumed = window.captureMotionInk();
+              if (resumed.mode === 'exact' && resumed.key === args.pausedKey) exactFrames.push(resumed);
+              if (resumed.mode === 'composited') {
+                const stepIndex = args.steps.findIndex((step) => step.key === resumed.key);
+                const step = args.steps[stepIndex];
+                if (!step) throw new Error(`Unknown composited paint key: ${resumed.key}`);
+                resolve({ resumed, projected: window.projectRestingInk(step.geometry, step.opacity), exactFrames, stepIndex });
+                return;
+              }
+            }
+            requestAnimationFrame(sample);
+          } catch (error) { reject(error); }
+        };
+        requestAnimationFrame(sample);
+      });
+    }, { endMs: cue.endMs, pausedKey: paused.key, steps });
     await video(page).evaluate((element: HTMLVideoElement) => element.pause());
     const samples = await page.evaluate(() => window.motionPlaybackProbe.samples);
     const transition = samples.filter((sample) => sample.ms >= before.ms && sample.ms <= resumed.ms);
@@ -416,24 +459,20 @@ for (const preset of presets.slice(1)) {
     expect(Math.abs(before.alpha - paused.alpha) / settled.alpha).toBeLessThanOrEqual(opacityStep);
     expect(Math.abs(before.centerY - paused.centerY)).toBeLessThanOrEqual(1 + positionStep);
 
-    const phase = (ms: number) => timeline.find((state) => state.atMs <= ms && state.endMs > ms)!;
-    const expected = (ms: number) => {
-      const state = phase(ms);
-      const geometry = resolveCaptionMotionGeometry(appearance, 1080, 1920, state);
-      const anchorY = geometry.anchorY * 240 / 1920;
-      return {
-        alpha: settled.alpha * (state.cueOpacities?.[0]?.opacity ?? 1) * geometry.scale ** 2,
-        centerY: anchorY + (settled.centerY - anchorY) * geometry.scale + geometry.risePixels * 240 / 1920,
-      };
-    };
-    const atResume = expected(resumed.ms);
-    const previousStep = phase(resumed.ms).atMs - 1;
-    const nextStep = phase(resumed.ms).endMs;
-    const neighbors = [expected(previousStep), expected(nextStep)];
-    expect(Math.abs(resumed.alpha - atResume.alpha)).toBeLessThanOrEqual(
-      Math.max(settled.alpha / 15, ...neighbors.map((item) => Math.abs(item.alpha - atResume.alpha))));
-    expect(Math.abs(resumed.centerY - atResume.centerY)).toBeLessThanOrEqual(
-      1 + Math.max(...neighbors.map((item) => Math.abs(item.centerY - atResume.centerY))));
+    for (const frame of exactFrames) {
+      expect(frame.alpha).toBe(paused.alpha);
+      expect(frame.centerY).toBe(paused.centerY);
+    }
+    const pausedStepIndex = steps.findIndex((step) => step.key === paused.key);
+    expect(pausedStepIndex).toBeGreaterThanOrEqual(0);
+    expect(stepIndex).toBeGreaterThan(pausedStepIndex);
+    const displayed = steps[stepIndex];
+    expect(displayed.atMs).toBeLessThanOrEqual(resumed.ms + 1);
+    expect(resumed.ms - displayed.endMs).toBeLessThan(1000 / 30);
+    // A different 8-bit rounding decision can contribute at most one alpha
+    // level for each pixel of the independent projection that carries ink.
+    expect(Math.abs(resumed.alpha - projected.alpha)).toBeLessThanOrEqual(projected.nonZeroPixels);
+    expect(Math.abs(resumed.centerY - projected.centerY)).toBeLessThanOrEqual(1);
   });
 
   test(`${preset} Replay uses exact opening pixels then composites the moving tail`, async ({ page }) => {
@@ -487,6 +526,65 @@ test('Motion prewarms its first drawable paint while paused before the first cue
   await expect.poll(() => page.evaluate((time) => window.motionPlaybackProbe.requests.some((request) =>
     request.paint === 'resting' && request.status === 200 && !request.playing && request.timesMs.includes(time)), firstCueMs)).toBe(true);
   await expect(surface(page)).toHaveCount(0);
+});
+
+test('a paused resting warm-up survives a render before ratechange is delivered', async ({ page }) => {
+  const project = fixture.projects.find(({ id }) => id === 'cache')!;
+  const restingTime = project.captions[0].wordTiming!.words.at(-1)!.endMs!;
+  const heldReply = Promise.withResolvers<void>();
+  let intercepted = false;
+  let replyReady = false;
+  await page.route('**/api/video-export/cache/preview', async (route) => {
+    const request = route.request();
+    const { paint, timesMs } = request.postDataJSON();
+    if (intercepted || paint !== 'resting' || !timesMs.includes(restingTime)
+        || !request.headers().accept?.includes('application/x-ndjson')) return route.fallback();
+    owned!.assertAlive();
+    intercepted = true;
+    // Keep the original browser fetch pending while the renderer's response
+    // is available to the route. The same response is delivered on release.
+    const response = await fetchOwnedRoute(route, harness);
+    try {
+      replyReady = true;
+      await heldReply.promise;
+      await route.fulfill({ response });
+    } finally {
+      await response.dispose();
+    }
+  });
+  await page.addInitScript((time) => { window.motionInitialRestingWatch = { preset: 'fade', time }; }, restingTime);
+  const targetRequests = () => page.evaluate((time) => window.motionPlaybackProbe.requests.filter((request) =>
+    request.paint === 'resting' && request.timesMs.includes(time)), restingTime);
+  try {
+    await open(page, 'cache');
+    await expect.poll(() => replyReady).toBe(true);
+    const [initial, ...others] = await targetRequests();
+    expect(others).toHaveLength(0);
+    expect(initial).toMatchObject({ playing: false, stream: true });
+    expect(initial.status).toBeUndefined();
+    const changed = await video(page).evaluate(async (element: HTMLVideoElement) => {
+      const deferred = Promise.withResolvers<void>();
+      element.addEventListener('ratechange', (event) => {
+        event.stopImmediatePropagation();
+        deferred.resolve();
+      }, { capture: true, once: true });
+      element.playbackRate = 0.25;
+      // The play listener requests a preview render without advancing the
+      // paused video. Suppress the native ratechange until after that render.
+      element.dispatchEvent(new Event('play'));
+      await Promise.all([deferred.promise, new Promise(requestAnimationFrame).then(() => new Promise(requestAnimationFrame))]);
+      return { paused: element.paused, rate: element.playbackRate };
+    });
+    expect(changed).toEqual({ paused: true, rate: 0.25 });
+    expect((await targetRequests())[0]?.abortedAtMs).toBeUndefined();
+    await video(page).evaluate((element) => element.dispatchEvent(new Event('ratechange')));
+  } finally {
+    heldReply.resolve();
+  }
+  await readRestingFrame(page, 'fade', restingTime);
+  const completed = await targetRequests();
+  expect(completed).toHaveLength(1);
+  expect(completed[0].abortedAtMs).toBeUndefined();
 });
 
 for (const [id, preset] of [['review', 'rise'], ['review-pop', 'soft-pop']] as const) {
@@ -547,15 +645,16 @@ test('text and Review focus changes replace pixels and bounds while Motion plays
 });
 
 test('changing Fade to Rise revalidates the visible resting image without rerendering it', async ({ page }) => {
-  const project = await open(page, 'cache');
+  const project = fixture.projects.find(({ id }) => id === 'cache')!;
   const restingTime = project.captions[0].wordTiming!.words.at(-1)!.endMs;
   if (restingTime === null) throw new Error('The cache fixture must have a measured final word boundary.');
+  await page.addInitScript((time) => { window.motionInitialRestingWatch = { preset: 'fade', time }; }, restingTime);
+  await open(page, 'cache');
+  const fade = await readRestingFrame(page, 'fade', restingTime);
   await openMotion(page);
-  await watchRestingReply(page, 'fade', restingTime);
   await seek(page, restingTime + 100);
   await expect(surface(page)).toHaveAttribute('data-preview-mode', 'exact');
   await beginSlowPlayback(page);
-  const fade = await readRestingFrame(page, 'fade', restingTime);
   const before = await rasterCount();
   expect(before).toBeGreaterThan(0);
   await watchRestingReply(page, 'rise', restingTime);

@@ -536,6 +536,11 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     const activeByMode = activeRequests.current;
     let cancelledPausedCurrent = false;
     for (const [mode, active] of activeByMode) {
+      // The media rate can change before its ratechange event is delivered.
+      // Match the event handler: paused resting warm-up has no playback deadline.
+      if (mode === 'resting' && active.paused && playback && active.playbackEpoch === playbackEpoch.current) {
+        active.playbackRate = playback.playbackRate;
+      }
       const activeSession = sessions[active.mode];
       const pending = activeSession.pending;
       const sameTargets = targetsMatch(active.mode, active.streaming ? active.targets.filter((target) => pending.has(target.key)) : active.targets);
