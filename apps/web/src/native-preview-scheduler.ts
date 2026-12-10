@@ -19,7 +19,7 @@ export function leadingNativePreviewModeBatch(batch: NativePreviewBatch): Native
 export const PREVIEW_WINDOW = 9;
 export const STREAM_PREVIEW_WINDOW = 20;
 export const MAX_STREAM_FRAMES = 16;
-const streamBatchLimit = (advertised: number, highResolution: boolean) => Math.min(advertised, highResolution ? 8 : MAX_STREAM_FRAMES);
+export const streamBatchLimit = (advertised: number, highResolution: boolean) => Math.min(advertised, highResolution ? 8 : MAX_STREAM_FRAMES);
 
 export function nativePreviewWindow(states: readonly CaptionRenderState[], index: number, streamMaxFrames = 0,
   highResolution = false, keyOf = captionPreviewPaintKey) {

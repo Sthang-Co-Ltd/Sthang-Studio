@@ -86,7 +86,7 @@ export function fixtureProject(id: string, preset: CaptionMotionPreset, size: nu
   };
 }
 
-export async function prepareMotionFixture() {
+export async function prepareMotionFixture(extraProjects?: (size: number) => CaptionProject[]) {
   const root = await prepareOwnedStateRoot(harness, 'motion-playback-');
   const uploads = path.join(root, 'uploads');
   const projects = path.join(root, 'data', 'projects');
@@ -161,6 +161,7 @@ export async function prepareMotionFixture() {
     project.transcript!.fullText = project.captions[0].text;
     fixtureProjects.push(project);
   }
+  fixtureProjects.push(...(extraProjects?.(size) ?? []));
   await Promise.all([
     ...fixtureProjects.map((project) => fs.writeFile(path.join(projects, `${project.id}.json`), JSON.stringify(project))),
     fs.writeFile(path.join(projects, 'order.json'), JSON.stringify(fixtureProjects.map((project) => project.id))),
