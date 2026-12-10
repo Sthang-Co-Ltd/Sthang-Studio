@@ -59,19 +59,10 @@ jobs:
 
       # The real Express export-admission regression probes an actual synthetic
       # MP4 and available Khmer caption fonts; it must not silently skip CI.
-      # Keep these native prerequisites identical to caption-rendering.yml.
+      # caption-rendering.yml uses the same shared action.
       - name: Install Linux native caption prerequisites
         if: runner.os == 'Linux'
-        run: |
-          for attempt in 1 2 3; do
-            if sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            sleep 15
-          done
+        uses: ./.github/actions/setup-linux-caption-prerequisites
       - name: Prepare reviewed Windows FFmpeg without running the installer
         if: runner.os == 'Windows'
         shell: pwsh

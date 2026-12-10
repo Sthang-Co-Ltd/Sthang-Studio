@@ -1,0 +1,52 @@
+name: Install Linux native caption prerequisites
+description: >-
+  Install FFmpeg and Noto fonts for native caption rendering. Some hosted Ubuntu
+  runner images ship with only the Microsoft package source configured. When
+  FFmpeg has no install candidate after an index update, the Ubuntu archive is
+  added for the runner's own release and architecture before installing.
+runs:
+  using: composite
+  steps:
+    - name: Install FFmpeg and Noto fonts
+      shell: bash
+      run: |
+        set -uo pipefail
+        fallback=/etc/apt/sources.list.d/ubuntu-ci-fallback.sources
+        installable() { apt-cache policy ffmpeg | grep -q 'Candidate: [0-9]'; }
+        add_ubuntu_sources() {
+          . /etc/os-release
+          local arch archive security
+          arch="$(dpkg --print-architecture)"
+          case "$arch" in
+            amd64|i386) archive=http://archive.ubuntu.com/ubuntu/; security=http://security.ubuntu.com/ubuntu/ ;;
+            *) archive=http://ports.ubuntu.com/ubuntu-ports/; security="$archive" ;;
+          esac
+          echo "::warning::FFmpeg has no install candidate; adding the Ubuntu archive for ${VERSION_CODENAME} (${arch})."
+          # Mirror the image's cloud-init ubuntu.sources (suites and components)
+          # and leave Architectures unset so apt keeps fetching the configured
+          # architecture variant (amd64v3); pinning it forces library downgrades.
+          printf '%s\n' \
+            'Types: deb' "URIs: ${archive}" \
+            "Suites: ${VERSION_CODENAME} ${VERSION_CODENAME}-updates ${VERSION_CODENAME}-backports" \
+            'Components: main universe restricted multiverse' \
+            'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' '' \
+            'Types: deb' "URIs: ${security}" "Suites: ${VERSION_CODENAME}-security" \
+            'Components: main universe restricted multiverse' \
+            'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
+            | sudo tee "$fallback" >/dev/null
+        }
+        for attempt in 1 2 3; do
+          if sudo apt-get update; then
+            if ! installable && [ ! -e "$fallback" ]; then
+              add_ubuntu_sources
+              sudo apt-get update || true
+            fi
+            if sudo apt-get install -y ffmpeg fonts-noto-core; then
+              exit 0
+            fi
+          fi
+          if [ "$attempt" -eq 3 ]; then
+            exit 1
+          fi
+          sleep 15
+        done
