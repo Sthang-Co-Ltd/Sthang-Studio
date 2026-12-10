@@ -7,7 +7,7 @@ import { exactAnchorTransform, handoffWeights } from '../caption-motion-handoff'
 import { normalizeMediaTimeMs } from '../caption-navigation';
 import { admitPreviewSessionBatch, decodePreviewBatch, MAX_CACHED_PREVIEW_BYTES, MAX_DECODE_BYTES, PREFETCH_PRESSURE_BYTES, previewFrameLimit, reservePreviewCache, type ImageFrame } from '../native-preview-cache';
 import { captionPreviewIdentities, captionPreviewSelection, captionPreviewTransform } from '../caption-preview-interaction';
-import { leadingNativePreviewModeBatch, planNativePreviewBatch, planNativePreviewCatchup, nativePreviewCatchupTimeoutMs, retainNativePreviewPrefetch, retainNativePreviewStream, nativePreviewWindow, streamBatchLimit } from '../native-preview-scheduler';
+import { estimateNativePreviewLatencyMs, leadingNativePreviewModeBatch, planNativePreviewBatch, planNativePreviewCatchup, nativePreviewCatchupTimeoutMs, retainNativePreviewPrefetch, retainNativePreviewStream, shouldRequestNativePreviewCatchup, nativePreviewWindow, streamBatchLimit } from '../native-preview-scheduler';
 import { isNativePreviewStream, parseStreamCapabilityHeader, receiveNativePreviewBatch } from '../native-preview-stream';
 import { ApiRequestError } from '../api';
 import { useI18n } from '../i18n';
@@ -195,6 +195,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
   const lastStart = useRef(0);
   const playbackEpoch = useRef(0);
   const catchupDemand = useRef<{ lookSignature: string; epoch: number; durationMs: number; rate: number } | null>(null);
+  const catchupDurations = useRef<{ lookSignature: string; epoch: number; samples: number[] }>({ lookSignature: '', epoch: 0, samples: [] });
   const changedAt = useRef({ lookSignature, time: performance.now() });
   if (changedAt.current.lookSignature !== lookSignature) changedAt.current = { lookSignature, time: performance.now() };
   const [revision, redraw] = useReducer((value: number) => value + 1, 0);
@@ -311,6 +312,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     const reset = (event?: Event) => {
       playbackEpoch.current += 1;
       catchupDemand.current = null;
+      catchupDurations.current = { lookSignature: '', epoch: playbackEpoch.current, samples: [] };
       for (const [mode, request] of activeRequests.current) {
         // A paused warm-up has no playback deadline. A rate chosen just before
         // play can keep its pixels in flight if they still cover the new window.
@@ -556,6 +558,10 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     const playback = media.current;
     if (interacting || playback?.paused !== false || playback.seeking
       || catchupDemand.current?.lookSignature !== lookSignature) catchupDemand.current = null;
+    if (interacting || playback?.paused !== false || playback.seeking
+      || catchupDurations.current.lookSignature !== lookSignature) {
+      catchupDurations.current = { lookSignature, epoch: playbackEpoch.current, samples: [] };
+    }
     const now = performance.now();
     const currentState = states[index];
     const playheadMode = captionPreviewMode(currentState);
@@ -721,11 +727,13 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       || (lastPausedChange.current.rapid && now - lastPausedChange.current.time < PAUSED_SETTLE_MS);
     const delay = Math.max(current.retryAfter - now, interacting ? 40 - (now - lastStart.current)
       : paused && coalescePaused ? PAUSED_SETTLE_MS : 0, 0);
+    const plannedAt = performance.now();
     let catchupDeadline = 0;
     const timer = window.setTimeout(() => {
       request.started = true;
       lastStart.current = performance.now();
-      const startedAt = performance.now();
+      // A zero-delay timer can still wait behind main-thread work.
+      const startedAt = delay === 0 ? plannedAt : performance.now();
       request.startedPlaying = media.current?.paused === false && !media.current.seeking;
       if (kind === 'catchup') {
         // Native preflight can outlive a word (or several cues). Speculation
@@ -792,12 +800,25 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
           current.prefetchBlockedKey = null;
           current.retries = 0;
           const latest = media.current;
-          if ((streamLimitRef.current < 2 || oversizedCanvas) && request.kind === 'current' && request.startedPlaying && sessionRef.current[mode] === current
+          // Only singleton current/catch-up renders measure latency; a
+          // multi-frame prefetch batch would inflate the estimate.
+          if ((streamLimitRef.current < 2 || oversizedCanvas) && request.kind !== 'prefetch'
+            && request.startedPlaying && sessionRef.current[mode] === current
             && request.playbackEpoch === playbackEpoch.current && latest?.paused === false
-            && !latest.seeking && latest.playbackRate === request.playbackRate
-            && normalizeMediaTimeMs(latest.currentTime) >= missing[0].endMs) {
-            catchupDemand.current = { lookSignature, epoch: playbackEpoch.current,
-              durationMs: performance.now() - startedAt, rate: latest.playbackRate };
+            && !latest.seeking && latest.playbackRate === request.playbackRate) {
+            const nowMs = normalizeMediaTimeMs(latest.currentTime);
+            const durationMs = performance.now() - startedAt;
+            const prevSamples = catchupDurations.current.lookSignature === lookSignature && catchupDurations.current.epoch === playbackEpoch.current
+              ? catchupDurations.current.samples : [];
+            const nextSamples = [...prevSamples.slice(-2), durationMs];
+            catchupDurations.current = { lookSignature, epoch: playbackEpoch.current, samples: nextSamples };
+            const estimatedDurationMs = estimateNativePreviewLatencyMs(nextSamples);
+            const liveCached = new Set([...sessionRef.current.exact.cache.keys(), ...sessionRef.current.resting.cache.keys()]);
+            if (shouldRequestNativePreviewCatchup(states, captionPreviewStateIndex(states, nowMs), liveCached,
+              { kind: request.kind, endMs: missing[0].endMs }, nowMs, estimatedDurationMs, latest.playbackRate, temporalPaint, keyOf)) {
+              catchupDemand.current = { lookSignature, epoch: playbackEpoch.current,
+                durationMs: estimatedDurationMs, rate: latest.playbackRate };
+            }
           }
         } catch (reason) {
           if (!controller.signal.aborted && sessionRef.current[mode] === current) {
