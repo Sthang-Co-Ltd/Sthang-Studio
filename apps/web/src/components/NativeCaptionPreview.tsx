@@ -800,7 +800,10 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
           current.prefetchBlockedKey = null;
           current.retries = 0;
           const latest = media.current;
-          if ((streamLimitRef.current < 2 || oversizedCanvas) && request.startedPlaying && sessionRef.current[mode] === current
+          // Only singleton current/catch-up renders measure latency; a
+          // multi-frame prefetch batch would inflate the estimate.
+          if ((streamLimitRef.current < 2 || oversizedCanvas) && request.kind !== 'prefetch'
+            && request.startedPlaying && sessionRef.current[mode] === current
             && request.playbackEpoch === playbackEpoch.current && latest?.paused === false
             && !latest.seeking && latest.playbackRate === request.playbackRate) {
             const nowMs = normalizeMediaTimeMs(latest.currentTime);
