@@ -1,10 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
-import { DEFAULT_CAPTION_APPEARANCE, PRIVACY_UPGRADE_NOTICE_VERSION, isProfileImport, normalizeCaptionAppearance, normalizeVideoExportSettings } from '@kcs/shared';
+import { PRIVACY_UPGRADE_NOTICE_VERSION, isProfileImport, normalizeCaptionAppearance, normalizeVideoExportSettings } from '@kcs/shared';
 import type {
   AppProfile,
-  CaptionAppearance,
   CaptionProject,
   CaptionSegment,
   ConsentState,

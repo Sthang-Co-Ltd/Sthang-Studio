@@ -7,7 +7,7 @@ import { en } from '../apps/web/src/i18n/messages/en/index.js';
 import { km } from '../apps/web/src/i18n/messages/km/index.js';
 import { createTranslator, translate, translatePlural } from '../apps/web/src/i18n/translate.js';
 import type { MessageKey, MessageParams } from '../apps/web/src/i18n/types.js';
-import { playbackFailure, playbackFailureMessage } from '../apps/web/src/media-playback-recovery.js';
+import { playbackFailureKey } from '../apps/web/src/media-playback-recovery.js';
 import { storageCheckFailure } from '../apps/web/src/project-storage.js';
 import { createUploadRecoveryStore } from '../apps/web/src/upload-recovery.js';
 import { projectBinErrorNotice } from '../apps/web/src/use-project-bin.js';
@@ -63,8 +63,7 @@ test('browser media errors preserve the English notice for every code and the de
   ] as const;
   for (const [code, reason] of reasons) {
     const english = `${reason} Retry playback to restart the player. Your source file and captions are unchanged.`;
-    assert.equal(playbackFailureMessage(code), english);
-    expectEnglish(playbackFailure(code), english);
+    expectEnglish({ key: playbackFailureKey(code) }, english);
   }
 });
 

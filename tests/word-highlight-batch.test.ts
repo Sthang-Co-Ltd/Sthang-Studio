@@ -1,34 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCaptionWordTiming, hydrateCaptionWordTimings, resolveCaptionWordTiming, type CaptionProject, type CaptionSegment, type CaptionWordTiming, type TimedToken } from '@kcs/shared';
+import { buildCaptionWordTiming, hydrateCaptionWordTimings, resolveCaptionWordTiming, type CaptionProject, type CaptionSegment, type TimedToken } from '@kcs/shared';
 import { checkedSaveRevision } from '../apps/web/src/save-revision.js';
-import { ApiRequestError, type CaptionWordTimingCandidate } from '../apps/web/src/api.js';
-import {
-  applyWordHighlightBatch,
-  mergePublishedWordHighlightBatch,
-  prepareWordHighlightBatch,
-  undoWordHighlightBatch,
-  wordHighlightBatchSaveBasis,
-  type WordHighlightBatchProgress,
-} from '../apps/web/src/word-highlight-batch.js';
+import { mergePublishedWordHighlightBatch, wordHighlightBatchSaveBasis } from '../apps/web/src/word-highlight-batch.js';
 
 function caption(id: string, text = 'one two', startMs = 1_000): CaptionSegment {
   return { id, text, startMs, endMs: startMs + 1_000, approved: true };
 }
 
-function timingFor(cue: CaptionSegment, options?: { partial?: boolean; collapseGrid?: boolean; overlap?: boolean }): CaptionWordTiming {
-  const parts = cue.text.split(' ');
-  const tokens: TimedToken[] = parts.map((text, index) => {
-    const startMs = options?.collapseGrid && index === 0 ? cue.startMs + 1 : cue.startMs + 100 + index * 300;
-    const endMs = options?.collapseGrid && index === 0 ? cue.startMs + 4 : startMs + 180;
+function timingFor(cue: CaptionSegment) {
+  const tokens: TimedToken[] = cue.text.split(' ').map((text, index) => {
+    const startMs = cue.startMs + 100 + index * 300;
     return {
       id: `${cue.id}-w${index}`,
       text,
-      startMs: options?.overlap && index === 1 ? cue.startMs + 200 : startMs,
-      endMs,
+      startMs,
+      endMs: startMs + 180,
       spaceBefore: index > 0,
-      timingSource: options?.partial && index === parts.length - 1 ? 'interpolated' : 'stt',
-      ...(options?.partial && index === parts.length - 1 ? { alignmentScore: 0 } : {}),
+      timingSource: 'stt',
     };
   });
   const timing = buildCaptionWordTiming(cue, tokens);
@@ -36,219 +25,15 @@ function timingFor(cue: CaptionSegment, options?: { partial?: boolean; collapseG
   return timing;
 }
 
-function candidateFor(cue: CaptionSegment, timing = timingFor(cue)): CaptionWordTimingCandidate {
-  return { basis: structuredClone(cue), wordTiming: timing };
-}
-
-test('prepare skips blank and ready captions, classifies locks, and syncs unresolved cues sequentially', async () => {
-  const blank = caption('blank', '\u200B  ');
-  const readyBase = caption('ready');
-  const ready = { ...readyBase, wordTiming: timingFor(readyBase) };
-  const locked = { ...caption('locked'), timingLocked: true };
-  const first = caption('first');
-  const second = caption('second');
-  const calls: string[] = [];
-  let active = 0;
-  let maxActive = 0;
-  const progress: WordHighlightBatchProgress[] = [];
-
-  const result = await prepareWordHighlightBatch({
-    captions: [blank, ready, locked, first, second],
-    signal: new AbortController().signal,
-    sync: async (cue) => {
-      active += 1;
-      maxActive = Math.max(maxActive, active);
-      calls.push(cue.id);
-      await Promise.resolve();
-      active -= 1;
-      return candidateFor(cue);
-    },
-    onProgress: (value) => progress.push(value),
-  });
-
-  assert.deepEqual(calls, ['first', 'second']);
-  assert.equal(maxActive, 1);
-  assert.equal(result.total, 3);
-  assert.equal(result.completed, 3);
-  assert.equal(result.ready.length, 2);
-  assert.deepEqual(result.needsReview, [{ id: 'locked', reason: 'Caption timing is locked.' }]);
-  assert.equal(result.canceled, false);
-  assert.deepEqual(progress.at(-1), { completed: 3, total: 3, ready: 2, needsReview: 1 });
-});
-
-test('prepare keeps partial/grid-unsafe results for review and continues after per-cue failures', async () => {
-  const partial = caption('partial');
-  const collapsed = caption('collapsed');
-  const failed = caption('failed');
-  const good = caption('good');
-  const result = await prepareWordHighlightBatch({
-    captions: [partial, collapsed, failed, good],
-    signal: new AbortController().signal,
-    sync: async (cue) => {
-      if (cue.id === 'failed') throw new ApiRequestError('secret per-cue details must not escape', 400);
-      if (cue.id === 'partial') return candidateFor(cue, timingFor(cue, { partial: true }));
-      if (cue.id === 'collapsed') return candidateFor(cue, timingFor(cue, { collapseGrid: true }));
-      return candidateFor(cue);
-    },
-  });
-
-  assert.deepEqual(result.ready.map((item) => item.basis.id), ['good']);
-  assert.deepEqual(result.needsReview, [
-    { id: 'partial', reason: 'Word timing still needs review.' },
-    { id: 'collapsed', reason: 'Word timing still needs review.' },
-    { id: 'failed', reason: 'Word timing could not be prepared.' },
-  ]);
-  assert.equal(result.completed, 4);
-});
-
-test('preparation repairs saved evidence before syncing and carries existing manual anchors into ready results', async () => {
-  const repairable = caption('repair');
-  repairable.wordTiming = timingFor(repairable);
-  repairable.wordTiming.words[0].endMs = repairable.wordTiming.words[1].startMs! + 10;
-  const syncable = caption('sync');
-  syncable.wordTiming = timingFor(syncable, { partial: true });
-  const anchor = syncable.wordTiming.words[0];
-  anchor.source = 'manual';
-  anchor.startMs! += 20;
-  const calls: string[] = [];
-  const result = await prepareWordHighlightBatch({
-    captions: [repairable, syncable],
-    signal: new AbortController().signal,
-    sync: async (cue) => {
-      calls.push(cue.id);
-      return candidateFor(cue);
-    },
-  });
-  assert.deepEqual(calls, ['sync']);
-  const { next } = applyWordHighlightBatch([repairable, syncable], result.ready);
-  assert.equal(next[0].wordTiming?.words[0].endMs, repairable.wordTiming.words[1].startMs);
-  assert.deepEqual(next[1].wordTiming?.words[0], anchor);
-  assert.ok(next.every((cue) => cue.approved && resolveCaptionWordTiming(cue).state === 'ready'));
-  assert.equal(resolveCaptionWordTiming(repairable).state, 'partial');
-});
-
-test('prepare rejects a stale candidate basis without accepting its word timing', async () => {
-  const cue = caption('stale');
-  const result = await prepareWordHighlightBatch({
-    captions: [cue],
-    signal: new AbortController().signal,
-    sync: async () => candidateFor({ ...cue, text: 'changed text' }),
-  });
-  assert.equal(result.ready.length, 0);
-  assert.deepEqual(result.needsReview, [{ id: cue.id, reason: 'Caption changed while word timing was prepared.' }]);
-});
-
-test('cancellation stops future sync calls and retains prior safe candidates', async () => {
-  const first = caption('first');
-  const second = caption('second');
-  const third = caption('third');
-  const controller = new AbortController();
-  const calls: string[] = [];
-  const result = await prepareWordHighlightBatch({
-    captions: [first, second, third],
-    signal: controller.signal,
-    sync: async (cue) => {
-      calls.push(cue.id);
-      if (cue.id === 'second') {
-        controller.abort();
-        throw new DOMException('Canceled', 'AbortError');
-      }
-      return candidateFor(cue);
-    },
-  });
-
-  assert.deepEqual(calls, ['first', 'second']);
-  assert.deepEqual(result.ready.map((item) => item.basis.id), ['first']);
-  assert.equal(result.completed, 1);
-  assert.equal(result.total, 3);
-  assert.equal(result.canceled, true);
-  assert.deepEqual(result.needsReview, []);
-});
-
-test('timing busy stops future calls without converting the busy cue or later cues into review failures', async () => {
-  const first = caption('first');
-  const second = caption('second');
-  const third = caption('third');
-  const calls: string[] = [];
-  const result = await prepareWordHighlightBatch({
-    captions: [first, second, third],
-    signal: new AbortController().signal,
-    sync: async (cue) => {
-      calls.push(cue.id);
-      if (cue.id === 'second') {
-        const error = new Error('Local timing is still busy') as Error & { status: number };
-        error.status = 429;
-        throw error;
-      }
-      return candidateFor(cue);
-    },
-  });
-
-  assert.deepEqual(calls, ['first', 'second']);
-  assert.deepEqual(result.ready.map((item) => item.basis.id), ['first']);
-  assert.deepEqual(result.needsReview, []);
-  assert.equal(result.completed, 1);
-  assert.equal(result.total, 3);
-  assert.equal(result.canceled, false);
-  assert.equal(result.interruptedByBusy, true);
-});
-
-test('apply changes only exact ready revisions and rejects locked, stale, partial, overlapping, and duplicate candidates', () => {
-  const good = caption('good');
-  const locked = { ...caption('locked'), timingLocked: true };
-  const stale = caption('stale');
-  const partial = caption('partial');
-  const overlap = caption('overlap');
-  const unrelated = caption('unrelated');
-  const candidates = [
-    candidateFor(good),
-    candidateFor(locked),
-    candidateFor({ ...stale, text: 'older text' }),
-    candidateFor(partial, timingFor(partial, { partial: true })),
-    candidateFor(overlap, timingFor(overlap, { overlap: true })),
-    candidateFor(good),
-  ];
-
-  const result = applyWordHighlightBatch([good, locked, stale, partial, overlap, unrelated], candidates);
-  assert.deepEqual(result.applied.map((item) => item.before.id), ['good']);
-  assert.deepEqual(result.staleIds, ['locked', 'stale', 'partial', 'overlap', 'good']);
-  assert.equal(result.next[5], unrelated);
-  assert.equal(result.next[0].text, good.text);
-  assert.equal(result.next[0].startMs, good.startMs);
-  assert.equal(result.next[0].endMs, good.endMs);
-  assert.equal(result.next[0].approved, true);
-  assert.equal(resolveCaptionWordTiming(result.next[0]).state, 'ready');
-  assert.equal(good.wordTiming, undefined);
-});
-
-test('apply with no candidates is unchanged and undo is atomic across every applied revision', () => {
-  const first = caption('first');
-  const second = caption('second');
-  const unchanged = applyWordHighlightBatch([first, second], []);
-  assert.equal(unchanged.next[0], first);
-  assert.equal(unchanged.next[1], second);
-  assert.deepEqual(unchanged.applied, []);
-
-  const applied = applyWordHighlightBatch([first, second], [candidateFor(first), candidateFor(second)]);
-  const undone = undoWordHighlightBatch(applied.next, applied.applied);
-  assert.ok(undone);
-  assert.equal(undone[0], first);
-  assert.equal(undone[1], second);
-
-  const changedAfterApply = applied.next.map((cue) => cue.id === 'second' ? { ...cue, approved: false } : cue);
-  assert.equal(undoWordHighlightBatch(changedAfterApply, applied.applied), null);
-  assert.equal(changedAfterApply[0], applied.next[0]);
-});
-
 test('published batch merge preserves unrelated local edits while adopting server timing for unchanged targets', () => {
   const target = caption('target');
   const unrelated = caption('unrelated');
-  const applied = applyWordHighlightBatch([target, unrelated], [candidateFor(target)]);
+  const after = { ...target, wordTiming: timingFor(target) };
   const localUnrelated = { ...unrelated, text: 'new local wording', approved: false };
   const local = [target, localUnrelated];
-  const published = applied.next;
+  const published = [after, unrelated];
 
-  const merged = mergePublishedWordHighlightBatch(local, published, applied.applied);
+  const merged = mergePublishedWordHighlightBatch(local, published, [{ before: target, after }]);
   assert.notEqual(merged, local);
   assert.equal(merged[0].text, target.text);
   assert.deepEqual(merged[0].wordTiming, published[0].wordTiming);
@@ -260,11 +45,11 @@ test('published batch merge preserves unrelated local edits while adopting serve
 
 test('published batch merge keeps a target that changed locally during the request', () => {
   const target = caption('target');
-  const applied = applyWordHighlightBatch([target], [candidateFor(target)]);
+  const after = { ...target, wordTiming: timingFor(target) };
   const localChanged = { ...target, text: 'one changed' };
   const local = [localChanged];
 
-  const merged = mergePublishedWordHighlightBatch(local, applied.next, applied.applied);
+  const merged = mergePublishedWordHighlightBatch(local, [after], [{ before: target, after }]);
   assert.equal(merged, local);
   assert.equal(merged[0], localChanged);
   assert.equal(merged[0].wordTiming, undefined);
@@ -272,18 +57,17 @@ test('published batch merge keeps a target that changed locally during the reque
 
 test('published undo merge removes restored word timing and retains local approval', () => {
   const original: CaptionSegment = { id: 'target', text: 'one two', startMs: 1_000, endMs: 2_000 };
-  const applied = applyWordHighlightBatch([original], [candidateFor(original)]);
-  assert.ok(applied.next[0].wordTiming);
-  assert.equal(applied.next[0].approved, undefined);
-  const reverse = applied.applied.map(({ before, after }) => ({ before: after, after: before }));
+  const applied = [{ ...original, wordTiming: timingFor(original) }];
+  assert.ok(applied[0].wordTiming);
+  assert.equal(applied[0].approved, undefined);
   const serverRestored = [{ ...original }];
 
-  const merged = mergePublishedWordHighlightBatch(applied.next, serverRestored, reverse);
-  assert.notEqual(merged, applied.next);
+  const merged = mergePublishedWordHighlightBatch(applied, serverRestored, [{ before: applied[0], after: original }]);
+  assert.notEqual(merged, applied);
   assert.equal(Object.prototype.hasOwnProperty.call(merged[0], 'wordTiming'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(merged[0], 'approved'), false);
-  assert.ok(applied.next[0].wordTiming);
-  assert.equal(applied.next[0].approved, undefined);
+  assert.ok(applied[0].wordTiming);
+  assert.equal(applied[0].approved, undefined);
 });
 
 function wordBatchAuthorityProject(captions: CaptionSegment[]): CaptionProject {
@@ -303,13 +87,13 @@ function wordBatchAuthorityCases() {
     target,
     { ...other, wordTiming: timingFor(other), retainedExtension: { value: 'unchanged' } } as CaptionSegment,
   ]);
-  const applied = applyWordHighlightBatch(basis.captions, [candidateFor(target)]);
-  const appliedProject = { ...basis, captions: applied.next, updatedAt: '2026-10-20T00:00:01.000Z' };
+  const after = { ...target, wordTiming: timingFor(target) };
+  const appliedProject = { ...basis, captions: [after, basis.captions[1]], updatedAt: '2026-10-20T00:00:01.000Z' };
   return [
-    { action: 'apply', basis, changes: applied.applied, returned: appliedProject },
+    { action: 'apply', basis, changes: [{ before: target, after }], returned: appliedProject },
     {
       action: 'undo', basis: appliedProject,
-      changes: applied.applied.map(({ before, after }) => ({ before: after, after: before })),
+      changes: [{ before: after, after: target }],
       returned: { ...basis, updatedAt: '2026-10-20T00:00:02.000Z' },
     },
   ];
@@ -383,11 +167,11 @@ test('a word-batch save basis requires unique targets matching the acknowledged 
 test('word-batch undo authority preserves deletion of omitted or undefined timing and approval', () => {
   const original: CaptionSegment = { id: 'target', text: 'one two', startMs: 1_000, endMs: 2_000 };
   const basis = wordBatchAuthorityProject([original]);
-  const applied = applyWordHighlightBatch(basis.captions, [candidateFor(original)]);
-  const current = { ...basis, captions: applied.next };
+  const before = { ...original, wordTiming: timingFor(original) };
+  const current = { ...basis, captions: [before] };
   const returned = { ...basis, updatedAt: '2026-10-20T00:00:02.000Z' };
   for (const after of [original, { ...original, wordTiming: undefined, approved: undefined }]) {
-    const expected = wordHighlightBatchSaveBasis(current, [{ before: applied.next[0], after }]);
+    const expected = wordHighlightBatchSaveBasis(current, [{ before, after }]);
     assert.ok(expected);
     assert.equal(checkedSaveRevision(expected, returned, 'captions'), returned.updatedAt);
     assert.equal(Object.prototype.hasOwnProperty.call(expected.captions[0], 'wordTiming'), false);

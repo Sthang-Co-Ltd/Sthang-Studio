@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GoogleGenAI } from '@google/genai';
 import { config } from '../../apps/server/src/config.js';
-import { makePromptOnlyInteraction, makeTranscriptionRescueInteraction } from '../../apps/server/src/services/gemini.js';
+import { makePromptOnlyInteraction } from '../../apps/server/src/services/gemini.js';
 
 const uploaded = { uri: 'https://example.invalid/synthetic-audio', mimeType: 'audio/wav' };
-const responseText = '{"language":"km-KH","fullText":"សួស្តី"}';
 
 async function offlineSdk(run: (client: GoogleGenAI) => Promise<void>, transport: typeof fetch) {
   const original = globalThis.fetch;

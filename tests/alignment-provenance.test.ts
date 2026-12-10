@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveCaptionWordTiming } from '@kcs/shared';
+import { resolveCaptionWordTiming, serializeSrt } from '@kcs/shared';
 import { alignGeminiToTiming } from '../apps/server/src/services/alignment.js';
 import { segmentTimedTokens } from '../apps/server/src/services/segmenter.js';
-import { toSrt } from '../apps/server/src/services/srt.js';
 import type { TimingResult, TimingWord } from '../apps/server/src/services/timing-types.js';
 import type { VocabularyEntry } from '../apps/server/src/services/vocabulary.js';
 
@@ -162,7 +161,7 @@ test('faster-whisper fallback 1:1 stays timed but is review-required and keeps c
   const caption = oneCaption(result);
   assert.equal(caption.text, 'hello');
   assert.equal(resolveCaptionWordTiming(caption).state, 'partial');
-  assert.match(toSrt([caption]), /00:00:00,250 --> 00:00:00,700\nhello/u);
+  assert.equal(serializeSrt({ captions: [caption] }).text, '\ufeff1\r\n00:00:00,250 --> 00:00:00,700\r\nhello\r\n');
   assert.equal(result.diagnostics.engine, 'faster-whisper-local');
   assert.equal(result.diagnostics.model, 'fixture-whisper');
   assert.equal(result.diagnostics.directAlignment, false);

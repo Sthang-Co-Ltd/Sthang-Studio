@@ -2,7 +2,7 @@ import { useI18n } from '../i18n';
 import type { MessageKey, MessageParams } from '../i18n/types';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent, type RefObject } from 'react';
 import { checkMediaPreviewCopy, MediaPreviewClientError, needsCompatiblePlayback, requestMediaPreview, type MediaPreviewStatus } from '../media-preview-client';
-import { playbackFailure, recoveryPosition, restoredPosition, watchPlaybackProgress, type PlaybackSettings } from '../media-playback-recovery';
+import { playbackFailureKey, recoveryPosition, restoredPosition, watchPlaybackProgress, type PlaybackSettings } from '../media-playback-recovery';
 import { createMediaClockBinding } from '../media-clock';
 import './source-media.css';
 
@@ -350,14 +350,13 @@ export function SourceMedia({ src, projectId, source, video, playbackRate, media
   };
   const processing = requesting || preview?.state === 'processing';
   const offerCopy = video && (failed || Boolean(preview?.state === 'ready' && preview.message) || playbackSrc === src && (failed || ['hevc', 'h265'].includes(preview?.videoCodec || '') || preview?.state === 'failed' || preview?.state === 'cancelled'));
-  const failure = playbackFailure(failureCode);
   const previewErrorMessage = previewError && ('key' in previewError ? t(previewError.key, previewError.params) : previewError.message);
   const messageIsServerText = previewErrorMessage
     ? previewError && 'message' in previewError && previewError.serverText
     : !processing && preview?.state === 'failed' && Boolean(preview.message);
   const preparation = preview?.progress ? t('media.playback.preparingProgress', { progress: preview.progress }) : t('media.playback.preparing');
   const message = previewErrorMessage || (processing ? preparation
-    : (preview?.state === 'failed' ? preview.message : '') || (recovering ? t('media.playback.restarting') : failed ? (stalled ? t('media.playback.stalled') : (t(failure.key) || failure.message)) : offerCopy ? t('media.playback.missingPicture') : ''));
+    : (preview?.state === 'failed' ? preview.message : '') || (recovering ? t('media.playback.restarting') : failed ? (stalled ? t('media.playback.stalled') : t(playbackFailureKey(failureCode))) : offerCopy ? t('media.playback.missingPicture') : ''));
   return <>
     {video ? <video key={playerGeneration} ref={attach} {...props}/> : <audio key={playerGeneration} ref={attach} {...props}/>}
     {message && <div className="source-media-status" role="status">

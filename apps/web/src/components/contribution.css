@@ -96,17 +96,6 @@
 .privacy-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .privacy-card-title { display: flex; align-items: center; min-width: 0; gap: 8px; }
 .privacy-card-title strong { font-size: 15px; line-height: 1.35; letter-spacing: -.15px; }
-.privacy-country-badge {
-  flex: none;
-  padding: 3px 6px;
-  border: 1px solid color-mix(in srgb, var(--privacy-accent) 36%, #343a42);
-  border-radius: 6px;
-  color: var(--privacy-accent);
-  background: var(--privacy-accent-soft);
-  font-size:10px;
-  font-weight: 700;
-  letter-spacing: .45px;
-}
 .privacy-status-chip {
   min-height: 29px;
   display: inline-flex;

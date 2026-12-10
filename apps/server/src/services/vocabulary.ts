@@ -125,21 +125,6 @@ export function mergeVocabulary(lines: string[]) {
   return parseVocabulary(lines).slice(0, 100).map(({ canonical, aliases }) => [canonical, ...aliases].join(' | '));
 }
 
-export function vocabularyHints(entries: VocabularyEntry[]) {
-  const hints: string[] = [];
-  const seen = new Set<string>();
-  for (const entry of entries) {
-    for (const value of [entry.canonical, ...entry.aliases]) {
-      const cleaned = value.trim();
-      const key = cleaned.toLocaleLowerCase('en');
-      if (!cleaned || seen.has(key)) continue;
-      seen.add(key);
-      hints.push(cleaned);
-    }
-  }
-  return hints;
-}
-
 function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

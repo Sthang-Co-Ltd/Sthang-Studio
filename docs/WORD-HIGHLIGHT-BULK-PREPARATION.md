@@ -6,6 +6,8 @@ Status: **source-only** on the Phase 1 development branch. **Public impact: requ
 before a future release. The public `0.85.6` identity/download representation is
 unchanged, and this document is not evidence of a published feature.
 
+**Current status.** The workflow and code map below describe the Phase 1 revision. Commit `d2630417` replaced client-side sequencing with server-published one-click preparation. The current `word-highlight-batch.ts` only merges published results and computes the save basis.
+
 ## User workflow
 
 Appearance → Spoken word highlight → **Prepare word highlights** checks every

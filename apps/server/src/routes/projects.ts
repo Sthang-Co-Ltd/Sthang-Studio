@@ -3,7 +3,6 @@ import { deleteProject } from './project-bin.js';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { nanoid } from 'nanoid';
 import { serializeSrt, hasWordTimingEvidence, reconcileCaptionWordTiming, resolveCaptionWordTiming, validateMarkedWordTiming,
   type CaptionProject, type CaptionSegment, type CaptionMode, type CaptionWord, type QaProfileSettings, type RegenerationApplyMode } from '@kcs/shared';
 import { config } from '../config.js';
@@ -24,12 +23,9 @@ import { groupingPassage, planGrouping } from '../services/grouping-passage.js';
 import {
   applyRegenerationProposal,
   proposalMatchesProject,
-  createRangeRegenerationProposal,
-  refineRegenerationProposal,
   postprocessProjectTiming,
   StaleProjectMediaError,
   StaleProjectRevisionError,
-  transcribeProject,
 } from '../services/project-processing.js';
 import { historyStore } from '../services/history-store.js';
 import { proposalStore } from '../services/proposal-store.js';
@@ -37,7 +33,7 @@ import { jobAdmission, JobAdmissionError } from '../services/job-admission.js';
 import { jobStore } from '../services/job-store.js';
 import { isCaptionGenerationModel } from '../services/generation-settings.js';
 import { MediaCompatibilityError } from '../services/media-compatibility.js';
-import { assertRetainedTimingCanBeDerived, MediaAlignmentUnverifiedError } from '../services/media-alignment.js';
+import { MediaAlignmentUnverifiedError } from '../services/media-alignment.js';
 import {
   replaceProjectMedia, restoreProjectMedia, listMediaReplacements, discardMediaReplacement,
   MediaReplacementError, type MediaReplacementMode,
@@ -289,34 +285,6 @@ router.delete('/:id/media-replacements/:replacementId', async (req, res) => {
   } catch (error) { return mediaReplacementFailure(res, error); }
 });
 
-/** Compatibility endpoint. v0.7 UI normally uses the persistent background job API. */
-router.post('/:id/transcribe', admitProcessing(async (req, res) => {
-  try {
-    res.json(await transcribeProject(req.params.id, req.body?.transcriptionContext, req.body?.force === true));
-  } catch (error) {
-    if (error instanceof StaleProjectRevisionError) return res.status(409).json({ error: error.message, code: 'CAPTION_REVISION_CHANGED' });
-    console.error('Local hybrid transcription failed:', error);
-    if (error instanceof StaleProjectMediaError) return res.status(409).json({ error: error.message });
-    res.status(500).json({ error: error instanceof Error ? error.message : 'Local hybrid transcription failed' });
-  }
-}));
-
-/** Compatibility endpoint: create a preview and immediately accept it. */
-router.post('/:id/regenerate-range', admitProcessing(async (req, res) => {
-  try {
-    const proposal = await createRangeRegenerationProposal(
-      req.params.id,
-      Number(req.body?.startMs),
-      Number(req.body?.endMs),
-      req.body?.transcriptionContext,
-    );
-    res.json(await applyRegenerationProposal(req.params.id, proposal.id, 'all'));
-  } catch (error) {
-    console.error('Selected-range regeneration failed:', error);
-    res.status(500).json({ error: error instanceof Error ? error.message : 'Selected-range regeneration failed' });
-  }
-}));
-
 router.get('/:id/regeneration-proposals/:proposalId', async (req, res) => {
   const project = await store.get(req.params.id);
   if (!project) return res.status(404).json({ error: 'Project not found' });
@@ -336,20 +304,6 @@ router.post('/:id/regeneration-proposals/:proposalId/apply', async (req, res) =>
     res.status(400).json({ error: error instanceof Error ? error.message : 'Could not apply regeneration proposal' });
   }
 });
-
-/** Compatibility endpoint. The UI normally queues proposal refinement through /api/jobs. */
-router.post('/:id/regeneration-proposals/:proposalId/refine', admitProcessing(async (req, res) => {
-  try {
-    res.json(await refineRegenerationProposal(req.params.id, req.params.proposalId, {
-      strategy: req.body?.strategy,
-      accuracyHint: typeof req.body?.accuracyHint === 'string' ? req.body.accuracyHint : undefined,
-      editedText: typeof req.body?.editedText === 'string' ? req.body.editedText : undefined,
-      useProposalAsBaseline: req.body?.useProposalAsBaseline === true,
-    }));
-  } catch (error) {
-    res.status(400).json({ error: error instanceof Error ? error.message : 'Could not refine regeneration proposal' });
-  }
-}));
 
 router.get('/:id/normalized-audio.wav', async (req, res, next) => {
   try {

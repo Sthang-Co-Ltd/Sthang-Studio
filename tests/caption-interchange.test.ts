@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import type { CaptionSegment } from '../packages/shared/src/index.js';
 import {
   CAPTION_DATA_LIMITS,
-  analyzeCaptionInterchange,
   createCaptionData,
   parseCaptionData,
   serializeCaptionFile,
@@ -14,6 +13,7 @@ import {
   serializeWordVtt,
 } from '../packages/shared/src/caption-interchange.js';
 import { DEFAULT_CAPTION_APPEARANCE } from '../packages/shared/src/caption-settings.js';
+import { resolveCaptionWordTiming, resolveWordExport } from '../packages/shared/src/word-timing.js';
 
 function cue(overrides: Partial<CaptionSegment> = {}): CaptionSegment {
   return {
@@ -387,7 +387,7 @@ test('data parser preserves valid partial/null word state and rejects unknown ap
   assert.throws(() => parseCaptionData(JSON.stringify({ ...input, appearance: { alignment: 'center', apiKey: 'nope' } })), /unsupported field/i);
 });
 
-test('analysis reports ready/partial/missing/stale word timing without mutating captions', () => {
+test('word export only accepts ready tracks without mutating captions', () => {
   const ready = readyLiteralCue();
   const partial = structuredClone(ready);
   partial.id = 'partial';
@@ -397,15 +397,11 @@ test('analysis reports ready/partial/missing/stale word timing without mutating 
   stale.id = 'stale';
   stale.startMs = 4_000; stale.endMs = 5_000;
   stale.wordTiming!.text = 'different';
-  const before = structuredClone([ready, partial, missing, stale]);
-  const analysis = analyzeCaptionInterchange([ready, partial, missing, stale]);
-  assert.deepEqual({
-    ready: analysis.readyWordCaptionCount,
-    partial: analysis.partialWordCaptionCount,
-    missing: analysis.missingWordCaptionCount,
-    stale: analysis.staleWordCaptionCount,
-  }, { ready: 1, partial: 1, missing: 1, stale: 1 });
-  assert.deepEqual([ready, partial, missing, stale], before);
+  const captions = [ready, partial, missing, stale];
+  const before = structuredClone(captions);
+  assert.deepEqual(captions.map((caption) => resolveCaptionWordTiming(caption).state), ['ready', 'partial', 'missing', 'stale']);
+  assert.deepEqual(captions.map((caption) => resolveWordExport(caption).ready), [true, false, false, false]);
+  assert.deepEqual(captions, before);
 });
 
 test('shared dispatcher exposes only implemented formats at runtime', () => {

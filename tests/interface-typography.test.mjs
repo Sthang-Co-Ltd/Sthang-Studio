@@ -68,13 +68,13 @@ test('explicit font shorthands cannot reintroduce Inter anywhere in web source',
     if (!/\.(?:css|tsx?|html)$/.test(name)) continue;
     assert.doesNotMatch(fs.readFileSync(new URL(name, web), 'utf8'), /\bInter\b/, name);
   }
-  for (const selector of ['.quality-dot', '.row-actions .micro', '.zoom-label', '.menu-micro', '.review-focus-label']) {
+  for (const selector of ['.quality-dot', '.row-actions .micro', '.menu-micro', '.review-focus-label']) {
     assert.match(declarations(selector), /font:[^;]*var\(--studio-interface-font\)/, selector);
   }
 });
 
 test('caption-content stacks stay Khmer-first while timing remains monospace', () => {
-  for (const selector of ['.caption-row textarea', '.correction-pair p', '.find-preview p', '.diff-pair p', '.regen-comparison p', '.regen-comparison textarea', '.regen-candidates article p']) {
+  for (const selector of ['.caption-row textarea', '.correction-pair p', '.find-preview p', '.regen-comparison p', '.regen-comparison textarea', '.regen-candidates article p']) {
     assert.match(declarations(selector), /font(?:-family)?:[^;]*'Noto Sans Khmer','Plus Jakarta Sans',sans-serif/, selector);
   }
   assert.match(waveform, /ctx\.font = '11px "Noto Sans Khmer", "Plus Jakarta Sans", sans-serif'/);

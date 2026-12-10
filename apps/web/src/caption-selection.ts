@@ -20,12 +20,6 @@ export function reconcileDraftCaptionRows(previous: CaptionSegment[], next: Capt
   });
 }
 
-/** Preserve the existing first-in-array fallback, including overlaps and gaps. */
-export function playbackSelectionIndex(captions: CaptionSegment[], timeMs: number) {
-  const index = captions.findIndex((caption) => timeMs < caption.endMs);
-  return index >= 0 ? index : captions.length - 1;
-}
-
 // Prefix maxima find the first cue whose end is past the clock, including
 // nested overlaps. Older unsorted projects retain their array-order authority.
 export function captionClockIndex(captions: CaptionSegment[]) {

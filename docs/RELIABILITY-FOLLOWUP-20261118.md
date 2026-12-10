@@ -240,6 +240,8 @@ fault. The diagnostic design above stays ready if the warning recurs. A
 kernel-level loopback capture would still need separate administrator
 authorization.
 
+**December 8, 2026 update.** The eager-rendering findings below apply to `1ca9a5a`, where the retired harness is still available. Caption-row windowing shipped in `8d767f36`.
+
 ## 4. Large-project responsiveness
 
 All measurements below are synthetic. They use 5,000 Khmer/mixed captions and

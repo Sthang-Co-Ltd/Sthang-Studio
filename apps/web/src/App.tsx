@@ -85,7 +85,7 @@ import { captureProjectCollectionBasis, reconcileProjectCollection } from './pro
 import { HomeToolsDisclosure } from './components/HomeToolsDisclosure';
 import { WorkspaceToolsMenu } from './components/WorkspaceToolsMenu';
 import { UpdatePanel } from './components/UpdatePanel';
-import { isVideoProject, isExportJobType, normalizeCaptionAppearance, summarizeProject, hydrateCaptionWordTimings, reconcileCaptionWordTiming, createCaptionData, exportContentBasis } from '@kcs/shared';
+import { isVideoProject, isExportJobType, normalizeCaptionAppearance, summarizeProject, hydrateCaptionWordTimings, createCaptionData, exportContentBasis } from '@kcs/shared';
 import { NativeCaptionPreview, type NativeCaptionPreviewHandle } from './components/NativeCaptionPreview';
 import { captionNavigationTimeMs, normalizeMediaTimeMs } from './caption-navigation';
 import { useStudioConfirm } from './components/ConfirmationDialog';

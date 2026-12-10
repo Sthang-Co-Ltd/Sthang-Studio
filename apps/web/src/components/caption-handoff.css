@@ -88,11 +88,3 @@
   .handoff-advanced > summary span { margin-left: 0; }
   .handoff-local-note, .handoff-time-note, .handoff-destination-guide p { font-size: 12px; }
 }
-.export-workspace-active .media-stage { height: min(24vh, 240px); min-height: 170px; flex: none; }
-@media (min-width: 901px) {
-  .stage-column.export-workspace-active { display: flex; flex-direction: column; overflow: hidden; }
-  .export-workspace-active .export-workspace { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
-}
-@media (max-width: 900px) {
-  .export-workspace-active .media-stage { height: min(24vh, 220px); min-height: 160px; }
-}
