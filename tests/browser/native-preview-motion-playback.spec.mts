@@ -105,13 +105,12 @@ test.beforeEach(async ({ page, context }) => {
     const imageIds = new Map<string, number>();
     const inkWidth = 135;
     const inkHeight = 240;
-    const measureInk = (image: HTMLImageElement, x: number, y: number, width: number, height: number, opacity: number): InkPixels => {
+    const measureInk = (draw: (ctx: CanvasRenderingContext2D) => void): InkPixels => {
       const canvas = document.createElement('canvas');
       canvas.width = inkWidth;
       canvas.height = inkHeight;
       const ctx = canvas.getContext('2d')!;
-      ctx.globalAlpha = opacity;
-      ctx.drawImage(image, x, y, width, height);
+      draw(ctx);
       const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
       let alpha = 0;
       let weightedY = 0;
@@ -131,9 +130,17 @@ test.beforeEach(async ({ page, context }) => {
       const mode = surface.getAttribute('data-preview-mode');
       const key = surface.getAttribute('data-paint-key');
       const frame = surface.getBoundingClientRect();
-      const ink = image.getBoundingClientRect();
-      const pixels = measureInk(image, (ink.x - frame.x) * inkWidth / frame.width, (ink.y - frame.y) * inkHeight / frame.height,
-        ink.width * inkWidth / frame.width, ink.height * inkHeight / frame.height, Number(getComputedStyle(image).opacity));
+      const pixels = measureInk((ctx) => {
+        for (const layer of surface.querySelectorAll('img')) {
+          if (!layer.complete || !layer.naturalWidth) continue;
+          const ink = layer.getBoundingClientRect();
+          const style = getComputedStyle(layer);
+          ctx.globalAlpha = Number(style.opacity);
+          ctx.globalCompositeOperation = style.mixBlendMode === 'plus-lighter' ? 'lighter' : 'source-over';
+          ctx.drawImage(layer, (ink.x - frame.x) * inkWidth / frame.width, (ink.y - frame.y) * inkHeight / frame.height,
+            ink.width * inkWidth / frame.width, ink.height * inkHeight / frame.height);
+        }
+      });
       return { ...pixels, ms, mode, key };
     };
     window.projectRestingInk = ({ scale, anchorX, anchorY, risePixels }, opacity) => {
@@ -142,7 +149,10 @@ test.beforeEach(async ({ page, context }) => {
       const image = document.querySelector<HTMLImageElement>('.native-caption-surface[data-preview-mode="composited"] img')!;
       const x = anchorX * (1 - scale) * inkWidth / image.naturalWidth;
       const y = (anchorY * (1 - scale) + risePixels) * inkHeight / image.naturalHeight;
-      return measureInk(image, x, y, inkWidth * scale, inkHeight * scale, opacity);
+      return measureInk((ctx) => {
+        ctx.globalAlpha = opacity;
+        ctx.drawImage(image, x, y, inkWidth * scale, inkHeight * scale);
+      });
     };
     const sample = () => {
       const media = video();
@@ -416,11 +426,21 @@ for (const preset of presets.slice(1)) {
       key: state.paintKey ?? state.key, atMs: state.atMs, endMs: state.endMs,
       geometry: resolveCaptionMotionGeometry(appearance, 1080, 1920, state), opacity: state.cueOpacities?.[0]?.opacity ?? 1,
     }));
-    const { resumed, projected, exactFrames, stepIndex } = await video(page).evaluate(async (element: HTMLVideoElement, args) => {
+    const { resumed, projected, exactFrames, rampFrames, stepIndex } = await video(page).evaluate(async (element: HTMLVideoElement, args) => {
+      // Keep the initial real pause probe, then advance every planned step so
+      // a 30 fps source frame cannot skip the first paint after the exact one.
+      let clock = element.currentTime;
+      Object.defineProperty(element, 'currentTime', { configurable: true, get: () => clock });
+      const start = args.steps.findIndex((step) => step.key === args.pausedKey);
+      if (start < 0) throw new Error('The paused paint is outside the planned ramp.');
+      let nextIndex = start;
       element.playbackRate = 1;
       await element.play();
       const exactFrames: Ink[] = [];
-      return await new Promise<{ resumed: Ink; projected: InkPixels; exactFrames: Ink[]; stepIndex: number }>((resolve, reject) => {
+      const rampFrames: Ink[] = [];
+      type Resumed = { resumed: Ink; projected: InkPixels; exactFrames: Ink[]; rampFrames: Ink[]; stepIndex: number };
+      let composited: Resumed | undefined;
+      const result = await new Promise<Resumed>((resolve, reject) => {
         const sample = () => {
           try {
             if (element.ended || element.currentTime * 1000 >= args.endMs) throw new Error('Playback reached the cue end before compositing resumed.');
@@ -428,12 +448,22 @@ for (const preset of presets.slice(1)) {
             if (image?.naturalWidth) {
               const resumed = window.captureMotionInk();
               if (resumed.mode === 'exact' && resumed.key === args.pausedKey) exactFrames.push(resumed);
-              if (resumed.mode === 'composited') {
-                const stepIndex = args.steps.findIndex((step) => step.key === resumed.key);
-                const step = args.steps[stepIndex];
+              const stepIndex = args.steps.findIndex((step) => step.key === resumed.key);
+              const step = args.steps[stepIndex];
+              if (step && !rampFrames.some(({ key }) => key === resumed.key) && !rampFrames.some(({ key }) => args.steps.find((item) => item.key === key)?.opacity === 1)) rampFrames.push(resumed);
+              if (!composited && resumed.mode === 'composited') {
                 if (!step) throw new Error(`Unknown composited paint key: ${resumed.key}`);
-                resolve({ resumed, projected: window.projectRestingInk(step.geometry, step.opacity), exactFrames, stepIndex });
+                composited = { resumed, projected: window.projectRestingInk(step.geometry, step.opacity), exactFrames, rampFrames, stepIndex };
+              }
+              if (composited && step?.opacity === 1) {
+                resolve(composited);
                 return;
+              }
+              if (stepIndex === nextIndex) {
+                const next = args.steps[++nextIndex];
+                if (!next) throw new Error('Playback reached the cue end before compositing resumed.');
+                clock = (next.atMs + 1) / 1000;
+                element.dispatchEvent(new Event('timeupdate'));
               }
             }
             requestAnimationFrame(sample);
@@ -441,6 +471,9 @@ for (const preset of presets.slice(1)) {
         };
         requestAnimationFrame(sample);
       });
+      element.pause();
+      Reflect.deleteProperty(element, 'currentTime');
+      return result;
     }, { endMs: cue.endMs, pausedKey: paused.key, steps });
     await video(page).evaluate((element: HTMLVideoElement) => element.pause());
     const samples = await page.evaluate(() => window.motionPlaybackProbe.samples);
@@ -473,6 +506,12 @@ for (const preset of presets.slice(1)) {
     // level for each pixel of the independent projection that carries ink.
     expect(Math.abs(resumed.alpha - projected.alpha)).toBeLessThanOrEqual(projected.nonZeroPixels);
     expect(Math.abs(resumed.centerY - projected.centerY)).toBeLessThanOrEqual(1);
+    const ramp = [paused, ...rampFrames];
+    expect(steps.find(({ key }) => key === ramp.at(-1)!.key)?.opacity).toBe(1);
+    for (let i = 1; i < ramp.length; i++) {
+      expect(ramp[i].alpha - ramp[i - 1].alpha, ramp.map(({ alpha }) => alpha).join(' → '))
+        .toBeGreaterThanOrEqual(-Math.max(ramp[i].nonZeroPixels, ramp[i - 1].nonZeroPixels));
+    }
   });
 
   test(`${preset} Replay uses exact opening pixels then composites the moving tail`, async ({ page }) => {

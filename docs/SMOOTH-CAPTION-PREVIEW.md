@@ -35,14 +35,26 @@ During playback, the browser can composite Fade, Rise, and Soft Pop for a single
 caption from its settled native image, including the current spoken-word color.
 The video clock samples the shared motion states. The image carries the opacity
 and its wrapper carries the geometry. Review focus follows that geometry at full
-opacity. Whole-image opacity and raster scaling can differ slightly from export
-during the 80–400 ms transitions.
+opacity. Native rendering fades the fill, outline, and shadow individually.
+Outlined or shadowed captions can therefore be noticeably brighter in exact
+frames than in whole-image compositing at the same point in a fade.
 
-Settled, paused, and overlapping frames use exact native pixels. Replay can use
-prepared exact opening frames before moving to composited playback. Resting
-warm-up is limited to the opening, and normal playback schedules the tail. A
-paused gap can warm upcoming resting paints without showing captions early. Each
-request keeps the authored appearance and caption context for overflow validation.
+Pausing refines the visible frame to exact native pixels. The caption can
+visibly brighten as those pixels arrive mid-ramp. When streaming is available,
+the paused request delivers the visible frame first, then warms a bounded tail
+of exact frames for that cue and ramp. Resting image warm-up follows.
+
+Playback can continue through decoded exact frames, including Replay's prepared
+opening. If playback runs past them mid-ramp, it blends the last exact frame
+into the settled native image on entrance, or fades the last exact frame to
+transparent on exit. This handoff uses cached pixels and follows the current
+motion geometry. A highlighted-word change can still cause a small step because
+the handoff ends when the visible word changes. Playback that is already
+compositing a ramp ignores exact frames cached from a previous pause.
+
+Overlap frames stay exact, and the handoff stops at overlap edges. A paused gap
+can warm upcoming resting paints without showing captions early. Each request
+keeps the authored appearance and caption context for overflow validation.
 Validated resting images can share server-side pixels across motion presets.
 Export continues to use the existing native render path.
 

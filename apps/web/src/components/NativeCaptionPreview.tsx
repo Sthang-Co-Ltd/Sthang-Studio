@@ -2,11 +2,12 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, u
 import { flushSync } from 'react-dom';
 import { normalizeCaptionAppearance, planCaptionRenderStates, resolveCaptionMotionGeometry, resolveVideoDimensions, type CaptionAppearance, type CaptionProject, type CaptionSegment, type CaptionRenderState, type VideoResolutionPreset } from '@kcs/shared';
 import { captionPreviewPaintKey, captionPreviewReplayStates, captionPreviewStateIndex, containedVideoFrame } from '../caption-preview-plan';
-import { captionMotionCompositeStyle, captionPreviewMode, captionPreviewRequestTime, planMotionPlaybackStates, type CaptionPreviewMode } from '../caption-preview-motion';
+import { captionMotionCompositeStyle, captionPreviewMode, captionPreviewRequestTime, pausedExactRampTail, planMotionPlaybackStates, singleCueMotion, type CaptionPreviewMode } from '../caption-preview-motion';
+import { exactAnchorTransform, handoffWeights } from '../caption-motion-handoff';
 import { normalizeMediaTimeMs } from '../caption-navigation';
 import { admitPreviewSessionBatch, decodePreviewBatch, MAX_CACHED_PREVIEW_BYTES, MAX_DECODE_BYTES, PREFETCH_PRESSURE_BYTES, previewFrameLimit, reservePreviewCache, type ImageFrame } from '../native-preview-cache';
 import { captionPreviewIdentities, captionPreviewSelection, captionPreviewTransform } from '../caption-preview-interaction';
-import { leadingNativePreviewModeBatch, planNativePreviewBatch, planNativePreviewCatchup, nativePreviewCatchupTimeoutMs, retainNativePreviewPrefetch, retainNativePreviewStream, nativePreviewWindow } from '../native-preview-scheduler';
+import { leadingNativePreviewModeBatch, planNativePreviewBatch, planNativePreviewCatchup, nativePreviewCatchupTimeoutMs, retainNativePreviewPrefetch, retainNativePreviewStream, nativePreviewWindow, streamBatchLimit } from '../native-preview-scheduler';
 import { isNativePreviewStream, parseStreamCapabilityHeader, receiveNativePreviewBatch } from '../native-preview-stream';
 import { ApiRequestError } from '../api';
 import { useI18n } from '../i18n';
@@ -69,6 +70,15 @@ interface PresentedFrame {
   continuityKey: string;
   image: ImageFrame;
 }
+
+type MotionAnchor = { image: ImageFrame; key: string; state: CaptionRenderState; opacity: number };
+type PresentedMotion = MotionAnchor & {
+  scope: string;
+  cue: CaptionSegment;
+  restingKey: string;
+  direction: 'entrance' | 'exit';
+  anchor: MotionAnchor | undefined;
+};
 
 const MAX_BUSY_PREVIEW_RETRIES = 3;
 const MAX_RECONNECT_PREVIEW_RETRIES = 6;
@@ -180,6 +190,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
   const activeRequests = useRef(new Map<CaptionPreviewMode, ActivePreviewRequest>());
   const replayPreparation = useRef<{ controller: AbortController; lookSignature: string; targets: { atMs: number; key: string; mode: CaptionPreviewMode }[] } | null>(null);
   const lastPresented = useRef<PresentedFrame | null>(null);
+  const presentedMotion = useRef<PresentedMotion | undefined>(undefined);
   const lastPausedChange = useRef({ anchorKey: '', time: -Infinity, rapid: false });
   const lastStart = useRef(0);
   const playbackEpoch = useRef(0);
@@ -207,6 +218,8 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     if (presented?.image.mode === mode) for (const [key, image] of sessions[mode].cache) {
       if (image === presented.image) pinned.add(key);
     }
+    const bridgeAnchor = presentedMotion.current?.anchor;
+    if (mode === 'exact' && bridgeAnchor) pinned.add(bridgeAnchor.key);
     return pinned;
   };
 
@@ -223,36 +236,69 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     const scheduledKey = scheduledMode === 'resting' ? resting : exact;
     const scheduled = sessions[scheduledMode];
     const error = scheduled.blockedCueKey !== null && scheduled.blockedCueKey !== scheduledKey ? null : scheduled.error;
-    const readyImage = exactSession.cache.get(exact) ?? restingSession.cache.get(resting);
+    const ramp = singleCueMotion(motionState, captions);
+    const scope = ramp && JSON.stringify([lookSignature, playbackEpoch.current, focusKey, focusLabel, exactIdentities.needsFocus(motionState)]);
+    const hidden = error?.code === 'CAPTION_OVERFLOW' || scheduled.pendingFocusKey === scheduledKey;
+    const previous = presentedMotion.current;
+    const continuing = playingNow && !interacting && !error && !hidden && ramp && previous
+      && previous.scope === scope && previous.cue === ramp.cue && previous.state.atMs <= motionState.atMs
+      && (previous.direction === ramp.direction || (ramp.direction === 'exit' && (previous.opacity === 1 || ramp.opacity === 1))) ? previous : undefined;
+    const midRamp = ramp && ramp.opacity > 0 && ramp.opacity < 1;
+    const restingImage = restingSession.cache.get(resting);
+    const exactImage = exactSession.cache.get(exact);
+    // Exact playback can continue from a pause or the start of a prepared
+    // Replay opening. Once a ramp is composited, ignore incidental cache hits.
+    const bridge = continuing && continuing.restingKey === resting ? continuing.anchor : undefined;
+    const preferResting = bridge || (midRamp && continuing?.image.mode === 'resting');
+    const readyImage = preferResting ? restingImage : exactImage ?? restingImage;
+    const anchor = midRamp && readyImage?.mode === 'resting' && continuing && continuing.restingKey === resting
+      ? bridge ?? (continuing.image.mode === 'exact' ? continuing : undefined) : undefined;
     const retained = lastPresented.current;
     const retainedKey = retained?.image.mode === 'resting' ? resting : exact;
     const retainedImage = retainedKey && retained?.continuityKey === continuityFor(retainedKey) && retained.image.resolution === resolution
       ? retained.image : undefined;
     // Only the current cue/word and focus mask can bridge an in-flight exact
     // request. Overflow and missing focus evidence still hide the pixels.
-    const image = error?.code === 'CAPTION_OVERFLOW' || scheduled.pendingFocusKey === scheduledKey ? undefined : readyImage ?? retainedImage;
+    const image = hidden ? undefined : readyImage ?? retainedImage;
     const visualKey = image?.mode === 'resting' ? resting : exact;
-    return { motionState, exactIndex, error, readyImage, image, visualKey, scheduledKey };
+    const motion: PresentedMotion | undefined = ramp && scope && resting && !error && !interacting && image && image === readyImage
+      ? { scope, cue: ramp.cue, state: motionState, restingKey: resting, direction: ramp.direction, opacity: ramp.opacity, key: visualKey, image, anchor } : undefined;
+    return { motionState, exactIndex, error, readyImage, image, visualKey, scheduledKey, motion, anchor };
   };
   const rendered = readPresentation(liveTimeMs, playing);
   const surface = useRef<HTMLDivElement>(null);
   const motionWrapper = useRef<HTMLDivElement>(null);
   const captionImage = useRef<HTMLImageElement>(null);
-  type MotionPaint = Pick<ReturnType<typeof readPresentation>, 'image' | 'motionState'>;
-  const motionStyle = ({ image, motionState }: MotionPaint) => image?.mode === 'resting' && motionState && frame
-    ? captionMotionCompositeStyle(motionState, resolveCaptionMotionGeometry(image.appearance, image.width, image.height, motionState),
-      image.width, image.height, frame.width, frame.height) : { transform: 'none', transformOrigin: '0 0', opacity: 1 };
+  const anchorImage = useRef<HTMLImageElement>(null);
+  type MotionPaint = ReturnType<typeof readPresentation>;
+  const motionStyle = ({ image, motionState, motion, anchor }: MotionPaint) => {
+    const style = image?.mode === 'resting' && motionState && frame
+      ? captionMotionCompositeStyle(motionState, resolveCaptionMotionGeometry(image.appearance, image.width, image.height, motionState),
+        image.width, image.height, frame.width, frame.height) : { transform: 'none', transformOrigin: '0 0', opacity: 1 };
+    if (!anchor || !motion || !frame) return { ...style, anchorStyle: undefined };
+    const { image: exact, state, opacity } = anchor;
+    const weights = handoffWeights(motion.direction, opacity, motion.opacity);
+    const transform = exactAnchorTransform(resolveCaptionMotionGeometry(exact.appearance, exact.width, exact.height, state),
+      frame.width / exact.width, frame.height / exact.height);
+    return { ...style, opacity: weights.resting, anchorStyle: { opacity: weights.exact, transform } };
+  };
   const applyMotion = (paint: MotionPaint) => {
     if (!motionWrapper.current || !captionImage.current) return;
     const composite = motionStyle(paint);
     motionWrapper.current.style.transform = composite.transform;
     motionWrapper.current.style.transformOrigin = composite.transformOrigin;
     captionImage.current.style.opacity = String(composite.opacity);
+    if (anchorImage.current && composite.anchorStyle) {
+      anchorImage.current.style.opacity = String(composite.anchorStyle.opacity);
+      anchorImage.current.style.transform = composite.anchorStyle.transform;
+    }
+    presentedMotion.current = paint.motion;
     if (surface.current && paint.motionState?.key) surface.current.dataset.paintKey = captionPreviewPaintKey(paint.motionState);
   };
   const committed = useRef(rendered);
   useLayoutEffect(() => {
     committed.current = rendered;
+    if (!frame || !rendered.image) presentedMotion.current = undefined;
     applyMotion(rendered);
   });
   const paintAt = useRef({ readPresentation, applyMotion, motionActive });
@@ -302,7 +348,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       const { readPresentation, applyMotion, motionActive } = paintAt.current;
       const next = readPresentation(atMs, !video.paused && !video.seeking && !video.ended);
       const previous = committed.current;
-      if (next.scheduledKey === previous.scheduledKey && next.visualKey === previous.visualKey && next.image === previous.image
+      if (next.scheduledKey === previous.scheduledKey && next.visualKey === previous.visualKey && next.image === previous.image && next.anchor === previous.anchor
         && (motionActive || next.exactIndex === previous.exactIndex)) {
         if (next.image?.mode === 'resting') applyMotion(next);
         return;
@@ -529,10 +575,15 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
     const cachedKeys = new Set([...exactSession.cache.keys(), ...restingSession.cache.keys()]);
     if (playheadSession.confirmCurrentKey !== key || cachedKeys.has(key)) playheadSession.confirmCurrentKey = undefined;
     const streamMaxFrames = playheadSession.confirmCurrentKey ? 0 : negotiatedLimit;
+    const tail = motionActive && paused && !playback?.seeking && !interacting && !playheadSession.error
+      && streamMaxFrames > 1 ? pausedExactRampTail(states, index, captions, streamBatchLimit(streamMaxFrames, highResolution)) : [];
+    const missingTail = tail.find((target) => !cachedKeys.has(keyOf(target)));
+    const warmingExact = missingTail && (missingTail === currentState
+      || exactSession.prefetchBlockedKey !== streamBlockKey(anchorKey, keyOf(missingTail)));
     const warmingResting = motionActive && paused && !playback?.seeking && !interacting
-      && !playheadSession.error && (!key || cachedKeys.has(key));
-    const schedulingStates = warmingResting ? playbackStates : states;
-    const schedulingIndex = warmingResting ? captionPreviewStateIndex(schedulingStates, liveTimeMs) : index;
+      && !playheadSession.error && !warmingExact && (!key || cachedKeys.has(key));
+    const schedulingStates = warmingExact ? tail : warmingResting ? playbackStates : states;
+    const schedulingIndex = warmingExact ? 0 : warmingResting ? captionPreviewStateIndex(schedulingStates, liveTimeMs) : index;
     const activeByMode = activeRequests.current;
     let cancelledPausedCurrent = false;
     for (const [mode, active] of activeByMode) {
@@ -817,7 +868,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
   }, [sessions, states, exactIdentities, restingIdentities, index, paused, playing, revision, continuityKey, interacting, temporalPaint, highResolution, negotiatedLimit]);
 
   const current = sessions[captionPreviewMode(state)];
-  const { image, readyImage, error, motionState, visualKey } = rendered;
+  const { image, readyImage, error, motionState, visualKey, anchor } = rendered;
   const exactImage = image === readyImage && image?.mode === 'exact';
   const composited = image === readyImage && image?.mode === 'resting';
   useEffect(() => {
@@ -831,6 +882,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
   const errorMessage = error?.messageMetadata ? t(error.messageMetadata.key, error.messageMetadata.params) : error?.message;
   const transform = image !== readyImage && image && frame ? captionPreviewTransform(image.appearance, payload.appearance, image.width, image.height, image.bounds, frame.width, frame.height) : undefined;
   const composite = motionStyle(rendered);
+  const primary = image && <img className="native-caption-image" ref={captionImage} src={`data:image/png;base64,${image.png}`} alt={motionState?.text || ''} draggable={false} style={{ opacity: composite.opacity }}/>;
   const box = focusMask
     ? motionState?.key && exactIdentities.needsFocus(motionState) ? image?.focusBounds : undefined
     : image?.bounds;
@@ -848,10 +900,13 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
   };
 
   return <>
-    {frame && image && <div className="native-caption-surface" ref={surface} data-preview-mode={exactImage ? 'exact' : composited ? 'composited' : transform ? 'interpolated' : 'pending'} data-paint-key={motionState?.key ? captionPreviewPaintKey(motionState) : ''} style={{ left: frame.x, top: frame.y, width: frame.width, height: frame.height }}>
+    {frame && image && <div className="native-caption-surface" ref={surface} data-preview-mode={anchor ? 'bridged' : exactImage ? 'exact' : composited ? 'composited' : transform ? 'interpolated' : 'pending'} data-paint-key={motionState?.key ? captionPreviewPaintKey(motionState) : ''} style={{ left: frame.x, top: frame.y, width: frame.width, height: frame.height }}>
       <div className="native-caption-canvas" style={{ transform, transformOrigin: '0 0' }}>
         <div className="native-caption-motion" ref={motionWrapper} style={{ transform: composite.transform, transformOrigin: composite.transformOrigin }}>
-          <img className="native-caption-image" ref={captionImage} src={`data:image/png;base64,${image.png}`} alt={motionState?.text || ''} draggable={false} style={{ opacity: composite.opacity }}/>
+          {anchor ? <div className="native-caption-blend">
+            {primary}
+            <img className="native-caption-anchor" ref={anchorImage} src={`data:image/png;base64,${anchor.image.png}`} alt="" aria-hidden="true" draggable={false} style={composite.anchorStyle}/>
+          </div> : primary}
           {reviewFocus && box && <div key={focusKey} className="native-caption-focus" style={{ left: `${box.x / image.width * 100}%`, top: `${box.y / image.height * 100}%`, width: `${box.width / image.width * 100}%`, height: `${box.height / image.height * 100}%` }} aria-hidden="true">
             <div className="review-focus-frame">
               {focusLabel && <span className="review-focus-label">{t('media.caption.reviewing')}</span>}
