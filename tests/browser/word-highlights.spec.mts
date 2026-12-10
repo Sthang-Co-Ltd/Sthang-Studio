@@ -1,5 +1,6 @@
 import { stubHighlightRoutes } from './word-highlight-routes.mjs';
-import { test, expect, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { translate } from '../../apps/web/src/i18n/translate.js';
 import { buildCaptionWordTiming, type CaptionProject, type CaptionSegment, type TimedToken } from '../../packages/shared/src/index.js';
 import { cleanFixtures, createSyntheticWav, expandAppearanceSection, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { webSourceIdentity } from '../../scripts/web-runtime-identity.mjs';
 import { cleanFixtures, installFixture, openProject, prepareFixtures } from './fixtures.mjs';
 

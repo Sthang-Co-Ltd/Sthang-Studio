@@ -1,4 +1,5 @@
-import { test, expect, type Response } from '@playwright/test';
+import type { Response } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { planCaptionRenderStates, resolveCaptionWordTiming, type CaptionSegment } from '../../packages/shared/src/index.js';
 import { cleanFixtures, installFixture, prepareFixtures } from './fixtures.mjs';
 

@@ -1,4 +1,5 @@
-import { test, expect, type Download, type Page } from '@playwright/test';
+import type { Download, Page } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { createCaptionData, hydrateCaptionWordTimings, parseCaptionData, resolveCaptionWordTiming, serializeCaptionFile, type CaptionProject, type CaptionSegment, type SharedCaptionFileFormat } from '../../packages/shared/src/index.js';
 import { cleanFixtures, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';
 

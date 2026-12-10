@@ -108,6 +108,13 @@ test('latest timing and approval actions compose without losing another native f
   await expectCaptionWindow(page, 1000);
 });
 
+async function openRowMenu(page: Page, captionNumber: number) {
+  await page.getByRole('button', { name: `More actions for caption ${captionNumber}`, exact: true }).click();
+  const menu = page.getByRole('menu', { name: `Caption ${captionNumber} actions`, exact: true });
+  await expect(menu).toBeVisible();
+  await expect.poll(() => menu.evaluate((node) => node.getAnimations().length)).toBe(0);
+}
+
 test('a heavy-list row menu reopened after another cue edit keeps both current changes', async ({ page }) => {
   await openProject(page);
   const middle = row(page, 'heavy-500');
@@ -123,15 +130,14 @@ test('a heavy-list row menu reopened after another cue edit keeps both current c
   await scrollToCaption(page, 1);
   await page.getByLabel('Caption 1 text', { exact: true }).fill(otherText);
   await scrollToCaption(page, 501);
-  await middle.getByRole('button', { name: 'More actions for caption 501', exact: true }).click();
-  await expect(menu).toBeVisible();
+  await openRowMenu(page, 501);
   await menu.getByRole('menuitem', { name: 'Lock text', exact: true }).click();
   await scrollToCaption(page, 1);
   await expect(page.getByLabel('Caption 1 text', { exact: true })).toHaveValue(otherText);
   await scrollToCaption(page, 501);
   await expect(middle.getByLabel('Caption 501 text', { exact: true })).toHaveAttribute('readonly', '');
   await scrollToCaption(page, 501);
-  await middle.getByRole('button', { name: 'More actions for caption 501', exact: true }).click();
+  await openRowMenu(page, 501);
   await expect(menu.getByRole('menuitem', { name: 'Unlock text', exact: true })).toBeVisible();
   await menu.getByRole('menuitem', { name: 'Unlock text', exact: true }).click();
   await expect(middle.getByLabel('Caption 501 text', { exact: true })).not.toHaveAttribute('readonly', '');

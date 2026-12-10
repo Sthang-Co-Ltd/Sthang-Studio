@@ -1,4 +1,5 @@
-import { test, expect, type Page, type Request } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import fs from 'node:fs/promises';
 import { planCaptionRenderStates, resolveCaptionMotionGeometry, type CaptionAppearance, type CaptionProject, type CaptionSegment } from '@kcs/shared';
 import { safeFrontendUrl, verifyOwnedStateRoot } from './harness-config.mjs';

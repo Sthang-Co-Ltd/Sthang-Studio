@@ -1,4 +1,5 @@
-import { test, expect, type Locator, type Page, type Request } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import fs from 'node:fs/promises';
 import { hydrateCaptionWordTimings, type CaptionProject, type CaptionSegment, type ProcessingJob, type RegenerationProposal, type TranscriptionContext } from '@kcs/shared';
 import { cleanFixtures, fixtureExportUrl, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';

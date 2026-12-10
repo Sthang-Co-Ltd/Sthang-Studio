@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import { createHash } from 'node:crypto';
 import { createCaptionData, exportContentBasis, hydrateCaptionWordTimings, serializeCaptionFile } from '../../packages/shared/src/index.js';
 import { cleanFixtures, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';

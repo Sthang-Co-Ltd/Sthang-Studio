@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './owned-test.mjs';
 import fs from 'node:fs/promises';
 import { cleanFixtures, fixtureExportUrl, fixtureMedia, installFixture, openProject, prepareFixtures, seek, type FixtureState } from './fixtures.mjs';
 import type { ProcessingJob } from '@kcs/shared';
