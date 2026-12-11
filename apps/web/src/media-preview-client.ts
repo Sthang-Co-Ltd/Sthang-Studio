@@ -25,42 +25,64 @@ const unavailable = () => new MediaPreviewClientError(mediaMessages.playback.req
 
 async function withPreviewDeadline<T>(signal: AbortSignal | undefined, timeoutMs: number, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
-  const abort = () => controller.abort(signal?.reason);
-  if (signal?.aborted) abort();
-  else signal?.addEventListener('abort', abort, { once: true });
   let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const abort = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    controller.abort(signal?.reason);
+  };
+  if (signal?.aborted) abort();
+  else {
+    signal?.addEventListener('abort', abort, { once: true });
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (controller.signal.aborted) return;
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
   try {
     return await request(controller.signal);
   } catch (error) {
     if (timedOut) throw new MediaPreviewClientError(mediaMessages.playback.requestTimeout, { key: 'media.playback.requestTimeout' });
     throw error;
   } finally {
-    clearTimeout(timer); signal?.removeEventListener('abort', abort);
+    if (timer !== undefined) clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
     // Also stop a rejected/oversized body instead of leaving it downloading.
     controller.abort();
   }
 }
 
-async function readPreviewStatus(response: Response): Promise<Record<string, unknown>> {
-  if (Number(response.headers.get('content-length')) > MAX_PREVIEW_STATUS_BYTES || !response.body) {
-    void response.body?.cancel().catch(() => {});
+async function readPreviewStatus(response: Response, signal: AbortSignal): Promise<Record<string, unknown>> {
+  const { body } = response;
+  if (signal.aborted || Number(response.headers.get('content-length')) > MAX_PREVIEW_STATUS_BYTES || !body) {
+    void body?.cancel(signal.reason).catch(() => {});
+    signal.throwIfAborted();
     throw unavailable();
   }
-  const reader = response.body.getReader();
+  const reader = body.getReader();
+  const onAbort = () => { void reader.cancel(signal.reason).catch(() => {}); };
+  signal.addEventListener('abort', onAbort, { once: true });
   const chunks: Uint8Array[] = [];
   let length = 0;
   let complete = false;
   try {
     for (;;) {
+      signal.throwIfAborted();
       const chunk = await reader.read();
+      signal.throwIfAborted();
       if (chunk.done) { complete = true; break; }
       length += chunk.value.byteLength;
       if (length > MAX_PREVIEW_STATUS_BYTES) throw unavailable();
       chunks.push(chunk.value);
     }
   } finally {
-    if (!complete) void reader.cancel().catch(() => {});
+    signal.removeEventListener('abort', onAbort);
+    if (!complete && !signal.aborted) void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
   const bytes = new Uint8Array(length);
@@ -93,7 +115,7 @@ export async function requestMediaPreview(projectId: string, source: string, met
       ...(method === 'GET' ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source, ...(force ? { force: true } : {}) }) }),
     });
     // The same deadline covers headers AND a stalled response body.
-    const value = await readPreviewStatus(response);
+    const value = await readPreviewStatus(response, ownedSignal);
     if (!response.ok) {
       if (typeof value.error === 'string' && value.error.length <= 4096) throw new MediaPreviewClientError(value.error);
       throw unavailable();
