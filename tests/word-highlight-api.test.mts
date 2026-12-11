@@ -198,18 +198,17 @@ function pythonForFixture() {
   throw new Error('Python is required for the local timing transport fixture.');
 }
 
-test('Node retries a failed daemon transport through the one-shot CLI with identical request and results', async () => {
-  const fixture = path.join(root, 'fixture-worker.py');
-  const audio = path.join(root, 'fixture.wav');
-  const requestFile = path.join(root, 'transport-request.json');
-  const windowRequest: AlignWindowsRequest = {
-    budgets: { maxIds: 512, maxCells: 1_000_000, maxCellsTargetOnly: 8_000_000 },
-    targets: [{
-      id: 'target',
-      variants: [{ name: 'target', startMs: 0, endMs: 1000, lines: [{ owner: 'target', text: 'word', target: true }] }],
-    }],
-  };
-  await fs.writeFile(fixture, `
+const windowRequest: AlignWindowsRequest = {
+  budgets: { maxIds: 512, maxCells: 1_000_000, maxCellsTargetOnly: 8_000_000 },
+  targets: [{
+    id: 'target',
+    variants: [{ name: 'target', startMs: 0, endMs: 1000, lines: [{ owner: 'target', text: 'word', target: true }] }],
+  }],
+};
+
+async function writeWindowTimingFixture(directory: string) {
+  const fixture = path.join(directory, 'fixture-worker.py');
+  await fs.writeFile(fixture, String.raw`
 import json
 from pathlib import Path
 import sys
@@ -233,10 +232,19 @@ if sys.argv[1] == "--server":
         print(json.dumps({"id": identifier, "ok": True, "result": simulate(request)}), flush=True)
 else:
     assert sys.argv[1] == "--align-windows-request" and sys.argv[3] == "--output"
+    if sys.platform == "win32" and len(sys.argv[2]) >= 260:
+        assert sys.argv[2].startswith("\\\\?\\") and sys.argv[4].startswith("\\\\?\\")
     request = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
     assert request == json.loads(record.read_text(encoding="utf-8"))
     Path(sys.argv[4]).write_text(json.dumps(simulate(request)), encoding="utf-8")
 `, 'utf8');
+  return fixture;
+}
+
+test('Node retries a failed daemon transport through the one-shot CLI with identical request and results', async () => {
+  const fixture = await writeWindowTimingFixture(root);
+  const audio = path.join(root, 'fixture.wav');
+  const requestFile = path.join(root, 'transport-request.json');
   const previous = { worker: config.localTimingWorker, python: config.localTimingPython };
   try {
     config.localTimingWorker = fixture;
@@ -257,3 +265,29 @@ else:
     config.localTimingPython = previous.python;
   }
 });
+
+test('one-shot window timing supports a Windows working directory longer than MAX_PATH',
+  { skip: process.platform !== 'win32' && 'Windows MAX_PATH regression' }, async () => {
+    const directory = await fs.mkdtemp(path.join(root, 'long-window-'));
+    const fixture = await writeWindowTimingFixture(directory);
+    const audio = path.join(directory, 'fixture.wav');
+    const workingDir = path.join(directory, 'working'.padEnd(130, 'x'), 'job'.padEnd(130, 'y'));
+    assert.ok(workingDir.length > 260);
+    const previous = {
+      worker: config.localTimingWorker, python: config.localTimingPython, workingDir: config.workingDir,
+    };
+    try {
+      config.localTimingWorker = fixture;
+      config.localTimingPython = pythonForFixture();
+      config.workingDir = workingDir;
+      const daemon = await alignWindowsLocally(audio, 'fixture-namespace', windowRequest);
+      assert.equal(daemon.targets[0].words?.[0].startFrame, 5);
+      assert.deepEqual(await alignWindowsLocally(audio, 'fixture-namespace', windowRequest), daemon);
+      assert.deepEqual(await fs.readdir(workingDir), []);
+    } finally {
+      await closeLocalTimingWorker();
+      config.localTimingWorker = previous.worker;
+      config.localTimingPython = previous.python;
+      config.workingDir = previous.workingDir;
+    }
+  });

@@ -10,6 +10,7 @@ import { projectCacheDir } from './cache.js';
 import { hashExportFile } from './export-publication.js';
 import { atomicJobWrite } from './job-persistence.js';
 import { runCommand } from './media.js';
+import { makeTempDirectory } from './temp-directory.js';
 
 export const SMART_RENDER_SCHEMA_VERSION = 1;
 export const SMART_RENDER_GRID_SECONDS = 4;
@@ -897,7 +898,7 @@ export async function trySmartReExport(input: SmartReExportInput): Promise<{ use
     if (!decision.eligible) return { used: false, reason: decision.reason };
 
     // Keep optional files separate from ASS/fonts and the publishable partial.
-    scratch = await fs.mkdtemp(path.join(input.workDir, 'smart-splice-'));
+    scratch = await makeTempDirectory(input.workDir, 'smart-splice-');
     const scratchInput = { ...input, workDir: scratch };
     const pieces: SplicePiece[] = [];
     let cursor = 0;

@@ -7,6 +7,7 @@ import { config } from '../config.js';
 import type { TimingResult, TimingWord } from './timing-types.js';
 import { levenshteinSimilarity, normalizeForMatch, tokenizeText } from './tokenizer.js';
 import { splitRange } from './alignment.js';
+import { makeTempDirectory, toWindowsExtendedPath } from './temp-directory.js';
 
 interface WorkerResult extends TimingResult {
   detectedLanguage?: string;
@@ -543,14 +544,17 @@ async function runWindowRequest(
   } catch (error) {
     if (!(error instanceof LocalTimingWorkerTransportError)) throw new Error('Local window timing failed.');
     await fs.mkdir(config.workingDir, { recursive: true });
-    const workDir = await fs.mkdtemp(path.join(config.workingDir, 'window-timing-'));
+    const workDir = await makeTempDirectory(config.workingDir, 'window-timing-');
     try {
       const input = path.join(workDir, 'request.json');
       const output = path.join(workDir, 'response.json');
       await fs.writeFile(input, JSON.stringify({ ...payload, options: timingOptions(cacheNamespace, alignOptions) }), 'utf8');
       try {
+        // Python's ordinary Windows paths need the system long-path opt-in.
         await runOneShot(config.localTimingPython, [
-          '-I', '-B', config.localTimingWorker, '--align-windows-request', input, '--output', output,
+          '-I', '-B', config.localTimingWorker,
+          '--align-windows-request', input.length >= 260 ? toWindowsExtendedPath(input) : input,
+          '--output', output.length >= 260 ? toWindowsExtendedPath(output) : output,
         ], 'Local window timing');
       } catch (fallbackError) {
         const message = fallbackError instanceof Error ? fallbackError.message : '';

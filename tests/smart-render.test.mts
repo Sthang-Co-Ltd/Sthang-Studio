@@ -19,8 +19,6 @@ const {
   recordSmartRenderManifest, shouldEmitSmartRenderGrid, trySmartReExport,
 } = await import('../apps/server/src/services/smart-render.js');
 
-after(() => fs.rm(root, { recursive: true, force: true }));
-
 const header = `[Script Info]
 ScriptType: v4.00+
 PlayResX: 160
@@ -352,6 +350,19 @@ for (const encoder of ['libx264', 'h264_nvenc', 'hevc_nvenc']) {
     });
 }
 
+test('native smart splice supports a Windows work directory longer than MAX_PATH',
+  { skip: process.platform !== 'win32' && 'Windows MAX_PATH regression' }, async () => {
+    const { assPath, coldPath, input, manifest } = await coldFixture('libx264');
+    const workDir = path.join(root, "creator's export".padEnd(130, 'x'), 'job'.padEnd(130, 'y'));
+    assert.ok(workDir.length > 260);
+    await fs.mkdir(workDir, { recursive: true });
+    await fs.writeFile(assPath, editedAss);
+    const partialPath = path.join(workDir, 'partial.mp4');
+    assert.deepEqual(await trySmartReExport({ ...input, workDir, partialPath, assDocument: editedAss }), { used: true });
+    assertSplice(coldPath, partialPath, manifest, editedAss);
+    assert.deepEqual(await fs.readdir(workDir), ['partial.mp4']);
+  });
+
 test('native manifest writes are atomic, bounded to three, and fail open on inaccessible cache',
   { skip: nativeAvailable ? false : 'Windows FFmpeg and ffprobe are required' }, async () => {
     // This fixture is created after the splice tests, which deliberately tamper with theirs.
@@ -376,3 +387,5 @@ test('native manifest writes are atomic, bounded to three, and fail open on inac
     assert.equal(await recordSmartRenderManifest({ ...record, projectId: blockedProject }), null);
     assert.equal((await fs.stat(coldPath)).isFile(), true);
   });
+
+after(() => fs.rm(root, { recursive: true, force: true }));
