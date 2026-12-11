@@ -359,6 +359,22 @@ test('default mixed Khmer and Latin captions stay on one line until appearance n
   assert.ok(narrowed.frames[0].bounds!.height > defaultWidth.frames[0].bounds!.height * 1.35, 'reducing Max width should still allow the creator to produce a wrapped layout');
 });
 
+test('native filter paths preserve short Windows and POSIX escaping byte for byte', () => {
+  assert.equal(
+    buildAssCaptionFilter(String.raw`C:\Creator's [clips]\captions.ass`, String.raw`C:\Creator's [clips]\fonts`),
+    String.raw`ass=filename='C\:/Creator'\\\''s [clips]/captions.ass':fontsdir='C\:/Creator'\\\''s [clips]/fonts':shaping=complex:alpha=1`,
+  );
+  assert.equal(
+    buildAssCaptionFilter("/tmp/Creator's [clips]/captions.ass", "/tmp/Creator's [clips]/fonts"),
+    String.raw`ass=filename='/tmp/Creator'\\\''s [clips]/captions.ass':fontsdir='/tmp/Creator'\\\''s [clips]/fonts':shaping=complex:alpha=1`,
+  );
+  const longPosixDirectory = `/tmp/${'captions/'.repeat(30)}[clips]`;
+  assert.equal(
+    buildAssCaptionFilter(`${longPosixDirectory}/captions.ass`, `${longPosixDirectory}/fonts`),
+    `ass=filename='${longPosixDirectory}/captions.ass':fontsdir='${longPosixDirectory}/fonts':shaping=complex:alpha=1`,
+  );
+});
+
 test('native filter paths survive apostrophes, spaces and filtergraph punctuation', async () => {
   const dir = path.join(root, "creator's [captions], v2;");
   await fs.mkdir(dir);

@@ -24,6 +24,7 @@ import {
 import { buildAssDocument, preparePreviewFonts } from './caption-renderer.js';
 import { CaptionOverflowError, validateCaptionOverflow } from './caption-overflow.js';
 import { config } from '../config.js';
+import { makeTempDirectory } from './temp-directory.js';
 import { historyStore } from './history-store.js';
 import { jobStore } from './job-store.js';
 import { runCommand } from './media.js';
@@ -700,7 +701,7 @@ export function defaultCaptionHandoffDependencies(): CaptionHandoffDependencies 
         const normalized = normalizeCaptionAppearance(appearance);
         const parent = path.join(config.exportDir, '.working');
         await fs.mkdir(parent, { recursive: true });
-        workDir = await fs.mkdtemp(path.join(parent, 'handoff-layout-'));
+        workDir = await makeTempDirectory(parent, 'handoff-layout-');
         lease = await preparePreviewFonts(workDir, normalized);
         await validateCaptionOverflow({ captions, appearance: normalized, width, height, fontDirectory: lease.directory, workDir, cacheScope, signal });
         return buildAssDocument(captions, normalized, width, height);

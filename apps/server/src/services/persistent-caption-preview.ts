@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { CaptionPreviewResult } from '@kcs/shared';
 import { config } from '../config.js';
 import { invalidateCaptionOverflowCache } from './caption-overflow.js';
@@ -91,7 +91,7 @@ export async function renderPersistentCaptionPreview(input: FrameInput, width: n
   const invalidationSignal = AbortSignal.any([invalidation, request.invalidation.signal]);
   const signal = AbortSignal.any([clientSignal, invalidationSignal]);
   const parent = path.join(config.exportDir, '.working');
-  const directory = path.join(parent, `preview-session-${randomUUID()}`);
+  const directory = path.join(parent, `preview-session-${randomBytes(8).toString('hex')}`);
   let lease: FontLease | undefined;
   let transferred = false;
   try {

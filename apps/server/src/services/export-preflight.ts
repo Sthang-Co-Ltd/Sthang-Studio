@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { resolveVideoDimensions, type CaptionLayoutCheckInput, type CaptionLayoutCheckResult, type VideoExportCapabilities } from '@kcs/shared';
 import { config } from '../config.js';
+import { makeTempDirectory } from './temp-directory.js';
 import { parseCaptionPreviewInput } from './caption-preview.js';
 import { prepareCaptionFonts, requireCaptionFont } from './caption-renderer.js';
 import { CaptionOverflowError, validateCaptionOverflow } from './caption-overflow.js';
@@ -81,7 +82,7 @@ export async function checkCaptionLayout(
     const parent = path.join(config.exportDir, '.working');
     await fs.mkdir(parent, { recursive: true });
     signal?.throwIfAborted();
-    workDir = await fs.mkdtemp(path.join(parent, 'layout-check-'));
+    workDir = await makeTempDirectory(parent, 'layout-check-');
     const fontDirectory = await prepareCaptionFonts(workDir, input.appearance);
     signal?.throwIfAborted();
     await validateCaptionOverflow({ captions: input.captions, appearance: input.appearance, width, height,

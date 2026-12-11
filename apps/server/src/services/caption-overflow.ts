@@ -7,6 +7,7 @@ import { config } from '../config.js';
 import type { FontEvidence } from './preview-font-cache.js';
 import { VerifiedCaptionLayouts, type CaptionBounds } from './verified-caption-layouts.js';
 import { buildAssCaptionFilter, buildAssDocument } from './caption-renderer.js';
+import { makeTempDirectory } from './temp-directory.js';
 import { CaptionOverflowBatchBudgetError, MAX_CAPTION_OVERFLOW_BATCH_CHARACTERS, MAX_CAPTION_OVERFLOW_TOTAL_CHARACTERS,
   planCaptionOverflowBatches } from './caption-overflow-batches.js';
 
@@ -689,7 +690,7 @@ async function validateCaptionOverflowDocument(input: CaptionOverflowInput): Pro
     if (directory) return directory;
     try {
       await fs.mkdir(workDir, { recursive: true });
-      directory = await fs.mkdtemp(path.join(workDir, 'caption-bounds-'));
+      directory = await makeTempDirectory(workDir, 'caption-bounds-');
       return directory;
     } catch { throw unverifiable(); }
   };
@@ -752,7 +753,7 @@ async function validateCaptionOverflowDocument(input: CaptionOverflowInput): Pro
     if (pass2.length) {
       if (pass1.length + pass2.length > MAX_STATES) throw unverifiable();
       const dir = await ensureDirectory();
-      const file = path.join(dir, 'bounds-pass2.ass');
+      const file = path.join(dir, 'pass2.ass');
       const probeDoc = probeDocument(probe.paddedHeader, pass2.map(({ state }) => state));
       const output = await measure(file, probeDoc, fontDirectory, canvasWidth, canvasHeight, pass2.length, signal, shouldCancel);
       checkMeasuredBatch(pass2, parseCaptionOverflowBounds(output, pass2.length));

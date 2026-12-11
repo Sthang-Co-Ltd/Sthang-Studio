@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { resolveVideoDimensions, type CaptionPreviewFrame } from '@kcs/shared';
 import { config } from '../config.js';
+import { makeTempDirectory } from './temp-directory.js';
 import { checkCaptionOverflowBudget, validateCaptionOverflow } from './caption-overflow.js';
 import type { parseCaptionPreviewInput } from './caption-preview.js';
 import { buildPreviewAssDocuments, captionPreviewPaintAppearance, preparePreviewFonts, requireCaptionFont } from './caption-renderer.js';
@@ -49,7 +50,7 @@ export async function renderCaptionPreviewStream(input: ReturnType<typeof parseC
     await prepareOneShotCaptionPreview(request, signal);
     const parent = path.join(config.exportDir, '.working');
     await fs.mkdir(parent, { recursive: true });
-    directory = await fs.mkdtemp(path.join(parent, 'preview-stream-'));
+    directory = await makeTempDirectory(parent, 'preview-stream-');
     lease = await preparePreviewFonts(directory, input.appearance);
     const alphaMode = await probeSetparamsAlphaMode(config.ffmpegPath);
     const fontSignature = await stagedFontSignature(lease);
