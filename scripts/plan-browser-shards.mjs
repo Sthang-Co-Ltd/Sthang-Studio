@@ -26,11 +26,18 @@ export function discoverSpecFiles(root) {
   return files.sort();
 }
 
+function medianSeconds(values) {
+  if (!values.length || values.some(weight => !Number.isFinite(weight) || weight < 0)) {
+    throw new Error('Browser shard weights must be non-negative seconds.');
+  }
+  values.sort((a, b) => a - b);
+  return (values[Math.floor(values.length / 2)] + values[Math.floor((values.length - 1) / 2)]) / 2;
+}
+
 function weightLookup(weights) {
-  const known = Object.values(weights).sort((a, b) => a - b);
-  const middle = Math.floor(known.length / 2);
-  const median = known.length ? (known[middle] + known[Math.floor((known.length - 1) / 2)]) / 2 : 0;
-  return file => Object.hasOwn(weights, file) ? weights[file] : median;
+  const known = Object.values(weights);
+  const fallback = known.length ? medianSeconds(known) : 1;
+  return file => Object.hasOwn(weights, file) ? weights[file] : fallback;
 }
 
 export function estimateShardSeconds(files, weights) {
@@ -64,11 +71,9 @@ function reportFile(suite) {
   return path.posix.join(browserDir, suite.file.replaceAll('\\', '/'));
 }
 
-function* suiteResults(suite) {
-  for (const spec of suite.specs ?? []) {
-    for (const test of spec.tests) yield* test.results;
-  }
-  for (const child of suite.suites ?? []) yield* suiteResults(child);
+function* suiteTests(suite) {
+  for (const spec of suite.specs ?? []) yield* spec.tests;
+  for (const child of suite.suites ?? []) yield* suiteTests(child);
 }
 
 export function weightsFromReports(files, reports) {
@@ -76,10 +81,12 @@ export function weightsFromReports(files, reports) {
   for (const report of reports) {
     let previousEnd = Date.parse(report.stats?.startTime);
     if (!Number.isFinite(previousEnd)) throw new Error('Report is missing a valid stats.startTime.');
+    const finish = previousEnd + report.stats.duration;
+    if (report.config?.workers > 1) throw new Error('Calibrate from single-worker browser reports only.');
     const results = [];
     for (const suite of report.suites) {
       const file = reportFile(suite);
-      for (const result of suiteResults(suite)) {
+      for (const result of [...suiteTests(suite)].flatMap(test => test.results)) {
         const start = Date.parse(result.startTime);
         if (!Number.isFinite(start) || !Number.isFinite(result.duration) || result.duration < 0) {
           throw new Error(`Report is missing valid result timing for ${file}.`);
@@ -90,10 +97,14 @@ export function weightsFromReports(files, reports) {
     results.sort((a, b) => a.start - b.start);
     for (const [index, result] of results.entries()) {
       if (results[index + 1]?.file === result.file) continue;
-      // Include time between files, such as the next file's beforeAll hooks.
-      const elapsed = result.end - previousEnd;
+      // Playwright starts the first case before beforeAll, but omits hook time
+      // from its duration. Use the next file's start (or report end) as the
+      // boundary. Older reports without a wall duration only have result ends.
+      const boundary = Number.isFinite(finish) ? results[index + 1]?.start ?? finish : result.end;
+      const elapsed = boundary - previousEnd;
+      if (elapsed < 0) throw new Error('Browser report contains out-of-order timing.');
       milliseconds.set(result.file, (milliseconds.get(result.file) ?? 0) + elapsed);
-      previousEnd = result.end;
+      previousEnd = boundary;
     }
   }
   return Object.fromEntries([...files].sort().filter(file => milliseconds.has(file))
@@ -101,8 +112,6 @@ export function weightsFromReports(files, reports) {
 }
 
 export function verifyReport(report, planned) {
-  // Playwright lists selected tests in their file suites even when results are
-  // empty or skipped. A file absent from the report cannot satisfy the plan.
   const reported = new Set(report.suites.map(reportFile));
   const expected = new Set(planned);
   const missing = planned.filter(file => !reported.has(file)).sort();
@@ -110,6 +119,39 @@ export function verifyReport(report, planned) {
   if (missing.length || extra.length) {
     throw new Error(`Browser report does not match the plan. Missing files: ${missing.join(', ') || 'none'}. Extra files: ${extra.join(', ') || 'none'}.`);
   }
+  if (reported.size !== report.suites.length) throw new Error('Duplicate browser file suite.');
+  // A file can be listed even if its tests were skipped or never ran.
+  let executed = 0;
+  for (const suite of report.suites) {
+    const tests = [...suiteTests(suite)];
+    if (!tests.length || tests.some(test => test.expectedStatus !== 'passed' || test.status !== 'expected'
+      || test.results?.length !== 1 || test.results[0].status !== 'passed')) {
+      throw new Error(`Incomplete browser results for ${reportFile(suite)}.`);
+    }
+    executed += tests.length;
+  }
+  const { stats } = report;
+  if (report.errors?.length || stats?.expected !== executed || stats.skipped !== 0 || stats.unexpected !== 0 || stats.flaky !== 0) {
+    throw new Error('Browser totals do not match the completed cases.');
+  }
+}
+
+// Accept one full run, or several full runs with different assignments.
+// Verify every input before replacing the reviewed weights on disk.
+export function calibratedWeights(files, reports) {
+  const samples = new Map(files.map(file => [file, []]));
+  for (const report of reports) {
+    const members = report.suites.map(reportFile);
+    if (!members.length || members.some(file => !samples.has(file))) throw new Error('Unexpected browser files in calibration.');
+    verifyReport(report, members);
+    const weights = weightsFromReports(members, [report]);
+    for (const file of members) samples.get(file).push(weights[file]);
+  }
+  const rounds = samples.values().next().value?.length;
+  if (!rounds || [...samples.values()].some(values => values.length !== rounds)) {
+    throw new Error('Provide complete browser runs with the same number of samples per file.');
+  }
+  return Object.fromEntries([...samples].map(([file, values]) => [file, Math.round(medianSeconds(values) * 10) / 10]));
 }
 
 function readJson(file) {
@@ -132,7 +174,7 @@ function main() {
     if (!positionals.length || values.shard || values.total || report) {
       throw new Error('Use --update-weights <report.json...> by itself.');
     }
-    const weights = weightsFromReports(files, positionals.map(readJson));
+    const weights = calibratedWeights(files, positionals.map(readJson));
     writeFileSync(weightsPath, `${JSON.stringify(weights, null, 2)}\n`);
     return;
   }

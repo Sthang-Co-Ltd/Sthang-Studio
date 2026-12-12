@@ -10,6 +10,7 @@ import { chromium, type BrowserContext, type Page } from '@playwright/test';
 import { addTestNamespace, createHarnessRun, isolatedEnvironment, prepareOwnedStateRoot, stripTestNamespace, type HarnessConfig } from './browser/harness-config.mjs';
 import { cleanupOwnedApiClients, startOwnedApi, stopOwnedApi, type OwnedApi } from './browser/owned-api-harness.mjs';
 import { closeOwnedBrowserContext, installBrowserNetworkGuard } from './browser/owned-browser-routes.mjs';
+import { createLongPreviewSource, startLongPreviewSource } from './browser/long-preview-source.mjs';
 
 function assertBrowserContextDrain(specs: Array<{ name: string; source: string }>) {
   const ownedTest = /^\s*import\s+\{[^}]*\btest\b[^}]*\}\s+from\s+['"]\.\/owned-test\.mjs['"]/m;
@@ -75,6 +76,28 @@ async function assertPortReleased(port: number) {
   try { await listen(probe, port); assert.equal(probe.listening, true); }
   finally { await close(probe); }
 }
+
+test('long preview creation fails closed and removes incomplete inputs on failure or cancellation', async () => {
+  const cfg = await createHarnessRun(suiteRoot);
+  const root = await prepareOwnedStateRoot(cfg, 'long-input-');
+  const args = ['tests/browser/media-preview-native.spec.mts', 'tests/browser/other.spec.mts'];
+  const destination = path.join(root, 'source.mp4');
+  const before = (await fs.readdir(cfg.runRoot)).sort();
+  const badEnv = { ...isolatedEnvironment(cfg, root), FFMPEG_PATH: path.join(root, 'no-encoder') };
+  const cleanup = startLongPreviewSource(args, badEnv);
+  assert.ok(cleanup);
+  try {
+    await assert.rejects(createLongPreviewSource(destination, badEnv), /could not be prepared/);
+    await assert.rejects(fs.stat(destination), { code: 'ENOENT' });
+  } finally {
+    await cleanup();
+  }
+  assert.deepEqual((await fs.readdir(cfg.runRoot)).sort(), before);
+  const cancel = startLongPreviewSource(args, isolatedEnvironment(cfg, root));
+  assert.ok(cancel);
+  await cancel();
+  assert.deepEqual((await fs.readdir(cfg.runRoot)).sort(), before);
+});
 
 test('held context forwarding drains after page closure without losing route ownership', async () => {
   const cfg = await createHarnessRun(suiteRoot);

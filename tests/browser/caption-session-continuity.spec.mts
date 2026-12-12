@@ -3,6 +3,7 @@ import { hydrateCaptionWordTimings, type CaptionProject, type CaptionSegment, ty
 import { createUnfinishedEditRecoveryStore, type RecoveryEntry } from '../../apps/web/src/unfinished-edit-recovery.js';
 import { cleanFixtures, installFixture, openProject, prepareFixtures, seek, type FixtureState } from './fixtures.mjs';
 import { closeOwnedBrowserContext } from './owned-browser-routes.mjs';
+import { expectAccuracyOpen } from './accuracy-workspace.mjs';
 
 const test = base.extend({ context: async ({ context }, use) => {
   try { await use(context); } finally { await closeOwnedBrowserContext(context); }
@@ -348,7 +349,7 @@ test('Accuracy-only recovery omits caption evidence and preserves unrelated newe
   await insert(page, [entry]); await openProject(page); await rememberEditor(page);
   await expect(notice(page).getByRole('button', { name: 'Restore draft', exact: true })).toBeEnabled();
   await restore(page);
-  const fields = await accuracy(page);
+  const fields = await expectAccuracyOpen(page);
   await expect(fields.description).toHaveValue(entry.draft.accuracy!.description);
   await expect(fields.vocabulary).toHaveValue(entry.draft.accuracy!.vocabulary);
   expect(f.contexts).toEqual([]); expect(f.captions).toEqual([]);

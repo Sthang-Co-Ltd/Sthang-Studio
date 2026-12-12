@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHarnessRun, isolatedEnvironment, prepareOwnedStateRoot } from '../tests/browser/harness-config.mts';
+import { startLongPreviewSource } from '../tests/browser/long-preview-source.mts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Resolve installed browser locations before redirecting credential-store paths.
@@ -28,6 +29,14 @@ async function run(args) {
 }
 const guards = await run(['--import', 'tsx', '--test', '--test-concurrency=1', 'tests/browser-api-isolation.test.mts', 'tests/browser-lifecycle.test.mts']);
 let result = guards;
-if (guards === 0) result = await run(['--import', 'tsx', 'node_modules/@playwright/test/cli.js', 'test', ...process.argv.slice(2)]);
+if (guards === 0) {
+  const args = process.argv.slice(2);
+  const cleanup = startLongPreviewSource(args, env);
+  try {
+    result = await run(['--import', 'tsx', 'node_modules/@playwright/test/cli.js', 'test', ...args]);
+  } finally {
+    await cleanup?.();
+  }
+}
 await fs.writeFile(path.join(cfg.runRoot, 'run-result.json'), JSON.stringify({ exitCode: result, apiPort: cfg.apiPort, webPort: cfg.webPort }));
 process.exitCode = result;
