@@ -2789,7 +2789,7 @@ export default function App() {
         }
         return;
       }
-      const control = target?.closest('button, select, summary, .review-reasons, [role="button"], [role="slider"], [role="combobox"]');
+      const control = target?.closest('button, select, summary, .review-evidence, [role="button"], [role="slider"], [role="combobox"]');
       const ownReviewShortcut = reviewMode && !proposal && control?.matches('.review-active .review-actions button[aria-keyshortcuts]:enabled')
         && control.getAttribute('aria-keyshortcuts') === event.key.toUpperCase();
       if (typing || !project || target?.matches('[data-media-preview-focus]') || (control && !ownReviewShortcut)) return;
@@ -5370,23 +5370,25 @@ export default function App() {
               }}
               onExport={() => chooseWorkspaceTool('export')}/>}
             {riskyIds.length > 0 && <>
-            <div className="review-card-head">
-              <div className="review-score"><ListChecks size={22}/><strong>{tn('review.card.remaining', riskyIds.length)}</strong></div>
-            </div>
-            <div className="review-caption" role="group" aria-label={t('review.card.captionText')}>
-              <p className={`review-caption-text${selection.captions[0]?.text ? '' : ' review-caption-empty'}`}>
-                {selection.captions[0]?.text || (selection.captions.length ? t('review.card.emptyCaption') : t('review.card.selectCaption'))}
-              </p>
-              <button type="button" className="review-caption-edit" aria-keyshortcuts="E" onClick={() => selection.ids[0] && editor.current?.focusCaption(selection.ids[0])} disabled={!selection.ids.length}>
-                <PencilLine size={15} aria-hidden="true"/>
-                {t('review.card.editText')}
-              </button>
-              <div className="review-selection">
-                <b>{selection.captions.length ? t('review.card.selection', { number: reviewCaptionNumber, range: rangeLabel(selection.startMs, selection.endMs) }) : t('review.card.noSelection')}</b>
-                {selection.captions.length > 1 && <span>{t('review.card.moreSelected', { count: selection.captions.length - 1 })}</span>}
+            <div className="review-evidence" key={selection.ids[0]} tabIndex={0} role="region" aria-labelledby="review-remaining">
+              <div className="review-card-head">
+                <div className="review-score"><ListChecks size={22}/><strong id="review-remaining">{tn('review.card.remaining', riskyIds.length)}</strong></div>
               </div>
+              <div className="review-caption" role="group" aria-label={t('review.card.captionText')}>
+                <p className={`review-caption-text${selection.captions[0]?.text ? '' : ' review-caption-empty'}`}>
+                  {selection.captions[0]?.text || (selection.captions.length ? t('review.card.emptyCaption') : t('review.card.selectCaption'))}
+                </p>
+                <button type="button" className="review-caption-edit" aria-keyshortcuts="E" onClick={() => selection.ids[0] && editor.current?.focusCaption(selection.ids[0])} disabled={!selection.ids.length}>
+                  <PencilLine size={15} aria-hidden="true"/>
+                  {t('review.card.editText')}
+                </button>
+                <div className="review-selection">
+                  <b>{selection.captions.length ? t('review.card.selection', { number: reviewCaptionNumber, range: rangeLabel(selection.startMs, selection.endMs) }) : t('review.card.noSelection')}</b>
+                  {selection.captions.length > 1 && <span>{t('review.card.moreSelected', { count: selection.captions.length - 1 })}</span>}
+                </div>
+              </div>
+              {!!selectedReviewReasons?.length && <ul className="review-reasons" role="list" aria-label={t('review.card.reasons')}>{selectedReviewReasons.map(({ code, params }, index) => <li key={`${code}:${index}`}><strong>{t(`review.reason.${code}.label`, params)}</strong> <span>{t(`review.reason.${code}.hint`, params)}</span></li>)}</ul>}
             </div>
-            {!!selectedReviewReasons?.length && <ul className="review-reasons" role="list" aria-label={t('review.card.reasons')}>{selectedReviewReasons.map(({ code, params }, index) => <li key={`${code}:${index}`}><strong>{t(`review.reason.${code}.label`, params)}</strong> <span>{t(`review.reason.${code}.hint`, params)}</span></li>)}</ul>}
             <div className="review-actions review-nav-actions">
               <button onClick={() => selectRisk(-1)} disabled={reviewPosition <= 0}><ChevronUp size={15}/>{t('review.card.previous')}</button>
               <button onClick={replaySelection} disabled={!selection.captions.length} aria-keyshortcuts="R"><Play size={15}/>{t('review.card.replay')}<kbd className="review-keycap" aria-hidden="true">R</kbd></button>

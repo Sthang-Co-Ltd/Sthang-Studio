@@ -76,6 +76,22 @@
   .review-keycap { display: inline-block; }
 }
 .inspector-content .review-card-head{display:grid;gap:6px}
+/* Keep the playback and decision rows at the same height between captions.
+   Longer wording and its review reasons share one keyboard-scrollable region. */
+.review-evidence{
+  display:grid;
+  align-content:start;
+  gap:inherit;
+  block-size:clamp(11rem,24dvh,18rem);
+  overflow:auto;
+  scrollbar-gutter:stable;
+  scrollbar-width:thin;
+}
+.review-evidence:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+@media(min-width:1200px){
+  .inspector-content:has(>.review-active .review-evidence){scrollbar-gutter:stable}
+  .review-evidence{block-size:clamp(10rem,42dvh,28rem)}
+}
 .inspector-content .review-selection{grid-column:1/-1;text-align:start;font-size:13px;line-height:1.5;color:var(--muted);font-variant-numeric:tabular-nums}
 .inspector-content .review-selection b{font-weight:500}
 .inspector-content .review-score{font-variant-numeric:tabular-nums}
@@ -224,7 +240,6 @@
      heading and playback controls on entry to a pending Review decision. */
   .editor-workbench:has(.review-active .review-approve-next){--mobile-preview-height:clamp(120px,16dvh,240px)}
   .inspector-content .review-card{padding:4px;gap:8px}
-  .inspector-content .review-reasons{max-block-size:64px;overflow:auto;scrollbar-width:thin}
   .inspector-content .review-nav-actions,.inspector-content .review-decision-actions{display:grid}
   .inspector-content .review-autoplay-toggle{grid-column:auto}
   @container review-controls (min-width: 20rem) {

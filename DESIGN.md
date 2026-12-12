@@ -492,10 +492,12 @@ The Review decision card shows the remaining count, the selected caption's
 position and time range, its exact text, the reasons it was flagged, and the
 decision bar. **Edit text** uses the same focus and reveal behavior as **E** to
 open the selected caption's existing field in the list. The card reflects the
-live draft. At every width, the decision row (**Improve…** and **Approve & next**)
-stays pinned to the bottom of the visible area while any part of the card is in
-view; it never covers the caption list or the preview. Previous, Replay and Skip
-scroll with the card. In Review the card sits beside the preview (see Editor).
+live draft. The count, wording, and reasons share a scrollable reading area that
+starts at the top for each new caption. Previous, Replay, Skip, and the decision
+row (**Improve…** and **Approve & next**) keep their positions as captions change.
+When the card itself scrolls, the decision row sticks to the bottom of the visible
+area within the card. The caption list and preview stay clear. In Review the
+card sits beside the preview on desktop (see Editor).
 Keep navigation and decisions visually distinct.
 
 ```text

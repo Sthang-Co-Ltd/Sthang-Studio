@@ -21,6 +21,12 @@ async function enterReview(page: Page) {
   await expect(review(page)).toBeVisible();
 }
 
+async function waitForReviewLayout(page: Page) {
+  // Measure caption changes only after the workspace's entrance transform ends.
+  await page.evaluate(() => document.fonts.ready);
+  await expect.poll(() => page.locator('.review-card').evaluate(node => node.getAnimations().length)).toBe(0);
+}
+
 async function capture(page: Page, filename: string) {
   await expect.poll(() => page.locator('video').evaluate((video: HTMLVideoElement) =>
     video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !video.seeking)).toBe(true);
@@ -82,10 +88,9 @@ test('the card presents exact Khmer text, position, reasons and decisions in ord
   expect(await cardText(page).textContent()).toBe(wording);
   await expect(review(page).getByRole('list', { name: 'Review reasons' })).toBeVisible();
   await expect(actions(page)).toBeVisible();
-  expect(await review(page).evaluate((root) => {
-    const parts = ['.review-card-head', '.review-caption', '.review-reasons', '.review-nav-actions'];
-    return parts.map((selector) => Array.from(root.querySelector('.review-active')!.children).indexOf(root.querySelector(selector)!));
-  })).toEqual([0, 1, 2, 3]);
+  const parts = ['review-card-head', 'review-caption', 'review-reasons', 'review-nav-actions'];
+  await expect(review(page).locator(parts.map(part => `.${part}`).join(', ')))
+    .toHaveClass(parts.map(part => new RegExp(`\\b${part}\\b`)));
 
   const edit = await decision(page, 'Improve…').boundingBox();
   const approve = await decision(page, 'Approve & next').boundingBox();
@@ -122,10 +127,17 @@ test('live card text adds no caption writes to the existing edit and save path',
   for (const [target, fixture, inReview] of [[control, baseline, false], [page, state, true]] as const) {
     fixture.profile.preferences.autosaveDelayMs = 60_000;
     await openProject(target);
-    if (inReview) await enterReview(target);
+    if (inReview) {
+      await enterReview(target);
+      await waitForReviewLayout(target);
+    }
     expect(captionWrites(fixture)).toHaveLength(0);
+    const decisionY = inReview ? (await actions(target).boundingBox())!.y : undefined;
     await field(target).fill(wording);
-    if (inReview) expect(await cardText(target).textContent()).toBe(wording);
+    if (inReview) {
+      expect(await cardText(target).textContent()).toBe(wording);
+      expect((await actions(target).boundingBox())!.y).toBe(decisionY);
+    }
     expect(captionWrites(fixture)).toHaveLength(0);
     await target.locator('.stage-rail').getByRole('button', { name: 'Captions', exact: true }).focus();
     await expect.poll(() => captionWrites(fixture).length).toBe(1);
@@ -182,6 +194,52 @@ test('row selection, approval, Skip, Previous and Undo show their current target
   await page.locator('.review-undo-toast').getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(cardText(page)).toHaveText(captions[0].text);
 });
+
+for (const [width, height, locale] of [
+  [1440, 1000, 'en'], [1200, 800, 'km'], [1280, 720, 'en'], [1920, 1080, 'en'],
+  [900, 1200, 'en'], [390, 844, 'en'], [320, 844, 'km'],
+] as const) {
+  test(`Review approvals stay under the pointer across changing reasons and wrapping at ${width}x${height} in ${locale}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const state = await installFixture(page);
+    state.profile.preferences.interfaceLanguage = locale;
+    state.profile.preferences.autoPlayNextReview = true;
+    const captions = state.projects[0].captions;
+    captions[2].text = longCaption;
+    captions.push({ ...captions[1], id: 'c4', startMs: 3400, endMs: 4000, text: 'កម្ពុជា' });
+    await openProject(page);
+    await page.locator('[data-stage="review"]').click();
+    const card = page.locator('.review-card');
+    const evidence = card.locator('.review-evidence');
+    const approve = card.locator('.review-approve-next');
+    await expect(card.locator('.review-reasons li')).toHaveCount(2);
+    await waitForReviewLayout(page);
+    await expect(approve).toBeInViewport({ ratio: 1 });
+    const start = (await approve.boundingBox())!;
+    const improve = card.locator('.review-improve');
+    const improveStart = await improve.boundingBox();
+    const x = start.x + start.width / 2;
+    const y = start.y + start.height / 2;
+    await capture(page, `review-pending-${width}x${height}.png`);
+
+    // A locator click would follow a moving button and hide the regression.
+    for (const caption of captions.slice(1)) {
+      await page.mouse.click(x, y);
+      await expect(card.locator('.review-caption-text')).toHaveText(caption.text);
+      expect(await evidence.evaluate(node => node.scrollTop)).toBe(0);
+      if (caption === captions[1]) await expect(card.locator('.review-reasons li')).toHaveCount(1);
+      if (caption === captions[2]) {
+        await evidence.evaluate(node => { node.scrollTop = node.scrollHeight; });
+        expect(await evidence.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+      }
+      await expect(page.locator('.review-undo-toast')).toBeVisible();
+      expect(await approve.boundingBox()).toEqual(start);
+      expect(await improve.boundingBox()).toEqual(improveStart);
+      expect(await approve.evaluate((button, point) =>
+        button.contains(document.elementFromPoint(point.x, point.y)), { x, y })).toBe(true);
+    }
+  });
+}
 
 test('phone Review keeps Undo clear of the next keyboard approval', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -295,10 +353,14 @@ test('More review options keeps the profile request and existing advanced contro
   const state = await installFixture(page);
   await openProject(page);
   await enterReview(page);
+  await waitForReviewLayout(page);
   const options = review(page).locator('.advanced-review-tools');
+  const approve = decision(page, 'Approve & next');
+  const approveY = (await approve.boundingBox())!.y;
   const profile = options.getByRole('combobox', { name: 'Review profile', exact: true });
   await expect(profile).toBeHidden();
   await options.getByText('More review options', { exact: true }).click();
+  expect((await approve.boundingBox())!.y).toBeCloseTo(approveY, 0);
   await expect(profile).toBeVisible();
   await expect(options.getByRole('combobox', { name: 'Review focus', exact: true })).toBeVisible();
   for (const name of ['Play with context', 'Lock text', 'Lock timing', 'Unlock']) {
@@ -351,34 +413,30 @@ test('long content leaves the desktop decision bar fully visible at scroll zero'
   state.projects[0].captions[0].text = wording;
   await openProject(page);
   await enterReview(page);
+  await waitForReviewLayout(page);
   await expect(review(page).getByRole('list', { name: 'Review reasons' }).getByRole('listitem')).toHaveCount(3);
   expect(await cardText(page).textContent()).toBe(wording);
   expect(await decision(page, 'Approve & next').evaluate((node) => {
     const port = node.closest('.inspector-content')!;
     const box = node.getBoundingClientRect();
     const bounds = port.getBoundingClientRect();
-    return port.scrollHeight > port.clientHeight && port.scrollTop === 0
+    return port.scrollTop === 0
       && box.top >= bounds.top && box.bottom <= bounds.bottom && box.bottom <= innerHeight
       && node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
   })).toBe(true);
   await capture(page, 'review-1366x768.png');
 
-  const positions = () => actions(page).evaluate((bar) => {
-    const navigation = bar.previousElementSibling!;
-    return {
-      scroll: bar.closest('.inspector-content')!.scrollTop,
-      previous: navigation.querySelector('button:first-child')!.getBoundingClientRect().top,
-      skip: navigation.querySelector('button:nth-child(3)')!.getBoundingClientRect().top,
-      bottom: bar.getBoundingClientRect().bottom,
-    };
-  });
+  const positions = () => review(page).locator('.review-nav-actions button, .review-decision-actions button')
+    .evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().top));
   const before = await positions();
-  await review(page).locator('.inspector-content').evaluate((port) => port.scrollTo({ top: 24, behavior: 'instant' }));
-  const after = await positions();
-  expect(after.scroll).toBe(24);
-  expect(after.previous).toBeCloseTo(before.previous - after.scroll, 0);
-  expect(after.skip).toBeCloseTo(before.skip - after.scroll, 0);
-  expect(after.bottom).toBeCloseTo(before.bottom, 0);
+  const evidence = review(page).locator('.review-evidence');
+  await evidence.press('ArrowDown');
+  await expect.poll(() => evidence.evaluate(port => port.scrollTop)).toBeGreaterThan(0);
+  await expect(cardText(page)).toHaveText(wording);
+  await evidence.evaluate(port => port.scrollTo({ top: port.scrollHeight, behavior: 'instant' }));
+  expect(await evidence.evaluate(port => port.scrollTop)).toBeGreaterThan(0);
+  await expect(evidence.getByRole('listitem').last()).toBeInViewport({ ratio: 0.99 });
+  expect(await positions()).toEqual(before);
   await expect(decision(page, 'Approve & next')).toBeInViewport({ ratio: 1 });
 });
 

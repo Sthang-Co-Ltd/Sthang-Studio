@@ -38,11 +38,15 @@ test('phone Review keeps approval in view while keyboard scrolling reads the rea
   await page.locator('.stage-rail').getByRole('button', { name: /^Review\b/ }).click();
   await expect(page.getByRole('button', { name: 'Approve & next', exact: true })).toBeInViewport({ ratio: 1 });
   const reasons = page.getByRole('list', { name: 'Review reasons', exact: true });
-  await page.getByRole('button', { name: 'Close tool', exact: true }).press('Tab'); await expect(page.getByRole('button', { name: 'Edit text', exact: true })).toBeFocused();
-  await page.keyboard.press('Tab'); await expect(reasons).toBeFocused();
+  const evidence = page.locator('.review-evidence');
+  await page.getByRole('button', { name: 'Close tool', exact: true }).press('Tab');
+  await expect(evidence).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect.poll(() => reasons.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => evidence.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
   await expect(reasons.getByText('Timing may be off', { exact: true })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Approve & next', exact: true })).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Edit text', exact: true })).toBeFocused();
 });
 
 for (const width of [1280, 390]) test(`Render remains visible and leaves keyboard focus clear at ${width}px`, async ({ page }) => {
