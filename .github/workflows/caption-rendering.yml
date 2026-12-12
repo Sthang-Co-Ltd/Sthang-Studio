@@ -136,28 +136,36 @@ jobs:
       - name: Native rasterization, cancellation and real MP4 tests
         run: npm run test:caption-renderer
   browser:
-    name: Browser behavior (Ubuntu shard ${{ matrix.shard }}/10)
+    name: Browser behavior (Ubuntu shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run_suite != 'false' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        # Leave room for both validation jobs, both native jobs and packaging.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    env:
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_TOTAL: ${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      # Run apt alongside Node setup. Finish before Playwright invokes apt.
+      - name: Install Linux native caption prerequisites
+        id: native-prerequisites
+        uses: ./.github/actions/setup-linux-caption-prerequisites
+        background: true
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
       - name: Install locked development dependencies
         run: npm ci --include=dev --no-audit --no-fund
-      - name: Install Linux native caption prerequisites
-        uses: ./.github/actions/setup-linux-caption-prerequisites
+      - wait-all:
       - name: Install isolated browser runtime
         run: npx playwright install --with-deps chromium
       - name: Browser isolation and lifecycle regressions
@@ -172,18 +180,18 @@ jobs:
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ github.workspace }}/test-results/browser-results.json
           STHANG_BROWSER_EVIDENCE_ROOT: ${{ runner.temp }}/caption-browser-evidence
         run: |
-          FILES=$(node scripts/plan-browser-shards.mjs --shard ${{ matrix.shard }} --total 10)
+          FILES=$(node scripts/plan-browser-shards.mjs --shard "$SHARD_INDEX" --total "$SHARD_TOTAL")
           # Split the space-separated paths into Playwright filters without filename expansion.
           set -f
           npm run test:browser -- $FILES --reporter=list,json --global-timeout=1500000
       - name: Verify shard ran exactly its planned files
-        run: node scripts/plan-browser-shards.mjs --verify-report test-results/browser-results.json --shard ${{ matrix.shard }} --total 10
+        run: node scripts/plan-browser-shards.mjs --verify-report test-results/browser-results.json --shard "$SHARD_INDEX" --total "$SHARD_TOTAL"
       - name: Retain synthetic browser evidence
         if: ${{ always() }}
         timeout-minutes: 5
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: caption-browser-shard-${{ matrix.shard }}-of-10-${{ github.run_id }}-${{ github.run_attempt }}
+          name: caption-browser-shard-${{ matrix.shard }}-of-${{ strategy.job-total }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             test-results/
             ${{ runner.temp }}/caption-browser-evidence/**/outcomes.json

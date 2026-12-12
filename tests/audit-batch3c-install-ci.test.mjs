@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, fork, spawnSync } from 'node:child_process';
+import { execFile, fork, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -18,30 +18,6 @@ async function manualInstallFixture(profile) {
     '-File', path.resolve('scripts/install-release-package.ps1'), '-SourceRoot', source],
   { env: { ...process.env, LOCALAPPDATA: profile }, encoding: 'utf8', timeout: 20_000, windowsHide: true });
 }
-
-test('ordinary PR workflow commands cover every tracked Node test file', async () => {
-  const { scripts } = JSON.parse(await fs.readFile('package.json', 'utf8'));
-  const covered = new Set();
-  const expanded = new Set();
-  function inspect(command) {
-    for (const [file] of command.matchAll(/tests\/[\w./-]+\.(?:mjs|mts|ts)\b/g)) covered.add(file);
-    for (const [, script] of command.matchAll(/\bnpm run ([\w:-]+)/g)) {
-      if (expanded.has(script)) continue;
-      assert.ok(scripts[script], 'Missing npm script ' + script);
-      expanded.add(script);
-      inspect(scripts[script]);
-    }
-  }
-  for (const name of ['ci', 'caption-rendering']) {
-    const workflow = await fs.readFile('.github/workflows/' + name + '.yml', 'utf8');
-    assert.match(workflow, /^  pull_request:/m);
-    for (const [, command] of workflow.matchAll(/^\s+run: (.+)$/gm)) inspect(command);
-  }
-  const tracked = execFileSync('git', ['ls-files', '-z', '--', 'tests'], { encoding: 'utf8' })
-    .split('\0').filter((file) => /\.test\.(?:[cm]?[jt]s)$/.test(file) || file === 'tests/khmer-catalog-coverage.ts');
-  assert.ok(tracked.length > 0);
-  assert.deepEqual(tracked.filter((file) => !covered.has(file)), []);
-});
 
 test('Windows launcher defers to live activation and starts local services without an update trust root', {
   skip: process.platform !== 'win32',

@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import express from 'express';
 import { prepareFixtures, cleanFixtures, installFixture, project, setPlaybackFixtureHandler } from './fixtures.mjs';
 import { closeOwnedBrowserContext, continueOwnedRoute } from './owned-browser-routes.mjs';
+import { createLongPreviewSource } from './long-preview-source.mjs';
 
 const test = base.extend({ context: async ({ context }, use) => {
   try { await use(context); } finally { await closeOwnedBrowserContext(context); }
@@ -25,7 +26,7 @@ test.beforeAll(async () => {
   mediaPath = path.join(config.uploadDir, 'landscape.mp4');
   cachePath = path.join(config.cacheDir, 'media-previews', 'landscape');
   // Three minutes of generated moving video/audio. No user footage or cloud calls.
-  execFileSync(config.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=25:d=180', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=180', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'pools=2:frame-threads=2:log-level=error', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', mediaPath], { timeout: 180_000, stdio: 'ignore', windowsHide: true });
+  await createLongPreviewSource(mediaPath);
   originalHash = await hash(mediaPath);
   projectValue = project(); projectValue.media.size = (await fs.stat(mediaPath)).size;
   const { store } = await import('../../apps/server/src/services/store.js');
