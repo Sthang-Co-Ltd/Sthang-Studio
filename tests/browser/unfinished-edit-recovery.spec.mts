@@ -5,6 +5,7 @@ import { hydrateCaptionWordTimings, type CaptionProject, type CaptionSegment, ty
 import { cleanFixtures, fixtureExportUrl, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';
 import type { RecoveryDraft } from '../../apps/web/src/unfinished-edit-recovery.js';
 import { expectRecoveryOfferReachable } from './recovery-layout.mjs';
+import { expectAccuracyOpen } from './accuracy-workspace.mjs';
 
 test.beforeAll(prepareFixtures);
 test.afterAll(cleanFixtures);
@@ -498,7 +499,7 @@ test('Accuracy-only edits block failed navigation and recover independently of s
   await expect(recoveryNotice(page)).toBeVisible();
   expect(f.state.projects[0].transcriptionContext).toEqual(f.original.transcriptionContext);
   await recoveryNotice(page).getByRole('button', { name: 'Restore draft', exact: true }).click();
-  const restoredFields = await openAccuracy(page);
+  const restoredFields = await expectAccuracyOpen(page);
   await expect(restoredFields.description).toHaveValue(description);
   await expect(restoredFields.vocabulary).toHaveValue(vocabulary);
   expect(f.contextWrites).toHaveLength(1);
@@ -719,7 +720,7 @@ test('a delayed Accuracy acknowledgment retains newer context in the editor and 
     expect(await hasUnloadGuard(page)).toBe(true);
     await reloadAndReopen(page);
     await recoveryNotice(page).getByRole('button', { name: 'Restore draft', exact: true }).click();
-    const restoredFields = await openAccuracy(page);
+    const restoredFields = await expectAccuracyOpen(page);
     await expect(restoredFields.description).toHaveValue(newer);
     expect(f.contextWrites).toHaveLength(1);
     expect(f.captionWrites).toEqual([]);

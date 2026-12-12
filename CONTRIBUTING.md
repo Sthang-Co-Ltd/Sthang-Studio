@@ -21,11 +21,25 @@ Windows is the primary supported development environment.
 
 ```text
 npm ci --include=dev
+npm run test:ci:quick
 npm run test:public
 npm run check:public
 npm run typecheck
 npm run build
 ```
+
+Run `npm run test:ci:quick` after editing to check test registration, brand assets,
+browser sharding, caption effects and the media clock. Stage new tests first so
+Git can see them. The registration check also runs on a fresh checkout with
+`node --test tests/ci-coverage.test.mjs`. Keep running the full checks before review.
+
+Use `npm run test:ci:node` for the full Node validation sequence. CI runs the
+same two commands separately so that Windows can install fonts during
+`test:ci:core`. Keep tests that require real rendering in `test:regressions`
+or a native suite after font setup. The core runner builds the shared library
+once and groups adjacent test commands with the same Node flags. Add new files
+to the individual npm test scripts. The registration check rejects unsupported
+commands and missing test files.
 
 Use a complete Git clone with the relevant branches and tags fetched before
 running `check:public`. The guard checks current and historical paths, including
@@ -86,6 +100,26 @@ Linux state roots use physical `/tmp` so nested evidence or inherited temp paths
 cannot overflow Chromium's Unix socket path. Ownership markers, state/vault
 containment and isolated child environments still apply; metadata and outcomes
 remain in the requested evidence directory.
+
+### Browser timing and coverage
+
+The hosted matrix assigns whole spec files to 15 independent launchers. Each
+uses one Playwright worker. The planner uses measured file times and assigns the
+median to new files. Each job checks its report against its assignment and
+rejects skipped, empty, retried or unexpected results. Keep the matrix indices
+consecutive from 1 when changing capacity.
+
+To refresh `config/browser-shard-weights.json`, download every shard's
+`browser-results.json` from a successful run. Pass the report paths together to
+`node scripts/plan-browser-shards.mjs --update-weights`. Several complete runs
+on the same test set give a per-file median. Review the resulting diff and run
+`npm run test:browser-shards` before committing it.
+
+For a multi-file selection that includes `tests/browser/media-preview-native.spec.mts`,
+the launcher starts generating the three-minute synthetic input after the
+isolation checks. Only the finished input is copied into the test project.
+The compatible video is still created from an empty preview cache on every run.
+Running that spec alone generates the input during setup.
 
 ## Pull requests
 

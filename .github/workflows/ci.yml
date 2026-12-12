@@ -27,6 +27,15 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Check tracked tests are registered in PR workflows
+        run: node --test tests/ci-coverage.test.mjs
+
       - name: Prepare Windows Khmer fonts
         id: fonts-prepare
         if: runner.os == 'Windows'
@@ -41,12 +50,6 @@ jobs:
         background: true
         with:
           phase: install
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
 
       - name: Public-readiness regression tests
         run: npm run test:public
@@ -102,6 +105,19 @@ jobs:
       - name: Local timing cache and provisioning regressions
         run: npm run test:timing-dependencies
 
+      # These tests and builds do not need the Windows supplemental fonts.
+      # Keep them sequential because they share TypeScript build outputs.
+      - name: Node unit and integration tests
+        env:
+          STHANG_TEST_PYTHON: ${{ steps.test-python.outputs.python-path }}
+        run: npm run test:ci:core
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
       - wait-all:
 
       - name: Install Windows Khmer supplemental fonts for native rendering tests
@@ -116,16 +132,10 @@ jobs:
       - name: Captioned video export tests
         run: npm run test:video-export
 
-      - name: Node unit and integration tests
+      - name: Regression tests including native media export
         env:
           STHANG_TEST_PYTHON: ${{ steps.test-python.outputs.python-path }}
-        run: npm run test:ci:node
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Build
-        run: npm run build
+        run: npm run test:regressions
 
   release-packaging:
     runs-on: windows-latest
@@ -147,19 +157,11 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Package Windows recovery ZIP
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-        run: npm run package:windows -- -SkipValidation
-
-      - name: Package unsigned Windows OTA ZIP
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-        run: npm run package:ota -- -SkipValidation
-
-      - name: Generate macOS build evidence from archived source
+      # This build writes only to its own clean archive. Both Windows packages
+      # must finish reading the original HEAD before the evidence commit.
+      - name: Build archived source for macOS evidence
+        id: macos-build
+        background: true
         run: |
           # Match the packager's clean Git archive build, including line endings.
           . ./scripts/windows-archive.ps1
@@ -179,6 +181,23 @@ jobs:
             Pop-Location
           }
 
+      - name: Package Windows recovery ZIP
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: npm run package:windows -- -SkipValidation
+
+      - name: Package unsigned Windows OTA ZIP
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: npm run package:ota -- -SkipValidation
+
+      - wait-all:
+
+      - name: Generate macOS build evidence from archived source
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP 'sthang-build-source'
           # The macOS packager reads evidence from a clean, committed tree.
           # Commit only refreshed evidence on the runner's detached HEAD.
           git switch --detach
