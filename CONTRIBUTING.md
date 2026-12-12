@@ -103,7 +103,7 @@ remain in the requested evidence directory.
 
 ### Browser timing and coverage
 
-The hosted matrix assigns whole spec files to 14 independent launchers. Each
+The hosted matrix assigns whole spec files to 15 independent launchers. Each
 uses one Playwright worker. The planner uses measured file times and assigns the
 median to new files. Each job checks its report against its assignment and
 rejects skipped, empty, retried or unexpected results. Keep the matrix indices
