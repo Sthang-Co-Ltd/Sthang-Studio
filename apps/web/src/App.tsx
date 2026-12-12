@@ -91,7 +91,7 @@ import { captionNavigationTimeMs, normalizeMediaTimeMs } from './caption-navigat
 import { useStudioConfirm } from './components/ConfirmationDialog';
 import { ReplaceMediaDialog, RestoreMediaDialog } from './components/ReplaceMediaDialog';
 import { GroupingPreview } from './components/GroupingPreview';
-import { analyzeCaptions, QA_PROFILES, resolveQaProfile } from './review';
+import { deriveCaptionReview, QA_PROFILES, resolveQaProfile, reviewAfterApproval } from './review';
 import { formatTimestamp } from './timestamp';
 import { reconcileDraftCaptionRows } from './caption-selection';
 import { captionTextForEditing, distributePreviewText } from './caption-text';
@@ -1645,15 +1645,9 @@ export default function App() {
   const qaSettings = useMemo(() => resolveQaProfile(profile?.preferences.qaProfileId, profile?.preferences.qaCustom), [profile?.preferences.qaProfileId, profile?.preferences.qaCustom]);
   const mediaDurationMs = loadedMediaDurationMs || project?.transcript?.timing?.audioDurationMs;
   useEffect(() => { setLoadedMediaDurationMs(0); }, [mediaKey]);
-  const issues = useMemo(() => analyzeCaptions(draft, vocabularyLines, qaSettings, mediaDurationMs), [draft, vocabularyLines, qaSettings, mediaDurationMs]);
-  const issueMap = useMemo(() => new Map(issues.map((issue) => [issue.captionId, issue])), [issues]);
-  const riskyIds = useMemo(() => draft.filter((caption) => !caption.approved && issueMap.has(caption.id)).map((caption) => caption.id), [draft, issueMap]);
-  // Approval suppresses some informational flags. Reconsider the same captions
-  // only for completion copy; the review queue and export checks keep
-  // their existing analysis and approval semantics.
-  const reviewedFlags = useMemo(() => reviewMode && !riskyIds.length && draft.some((caption) => caption.approved)
-    && analyzeCaptions(draft.map((caption) => caption.approved ? { ...caption, approved: false } : caption), vocabularyLines, qaSettings, mediaDurationMs).length > 0,
-  [reviewMode, riskyIds.length, draft, vocabularyLines, qaSettings, mediaDurationMs]);
+  const review = useMemo(() => deriveCaptionReview(draft, vocabularyLines, qaSettings, mediaDurationMs),
+    [draft, vocabularyLines, qaSettings, mediaDurationMs]);
+  const { issues, issueMap, queueIds: riskyIds } = review;
   const pendingCorrections = profile?.correctionEvents.filter((event) => event.status === 'pending').length || 0;
   const activeJobs = jobs.filter((job) => ['queued', 'running'].includes(job.status));
   const currentProjectAnyActiveJob = project ? activeJobs.find((job) => job.projectId === project.id) : undefined;
@@ -1670,10 +1664,11 @@ export default function App() {
     onApply={saveGenerationModel}/> : null;
 
   const playheadMs = normalizeMediaTimeMs(time);
-  const { active, selection } = useCaptionSelection(draft, selectionAnchor, selectionEnd, playheadMs);
+  const { active, selection, indices: captionIndexMap } = useCaptionSelection(draft, selectionAnchor, selectionEnd, playheadMs);
+  const reviewPosition = useMemo(() => reviewMode || workspaceTool === 'review'
+    ? riskyIds.findIndex((id) => selection.idSet.has(id)) : -1, [reviewMode, workspaceTool, riskyIds, selection.idSet]);
   function structureReviewQueue(rows: CaptionSegment[]) {
-    const flagged = new Set(analyzeCaptions(rows, vocabularyLines, qaSettings, mediaDurationMs).map(({ captionId }) => captionId));
-    return rows.filter((caption) => !caption.approved && flagged.has(caption.id)).map(({ id }) => id);
+    return deriveCaptionReview(rows, vocabularyLines, qaSettings, mediaDurationMs).queueIds;
   }
   function offerStructureUndo(edit: CaptionStructureEdit, previous: CaptionSegment[], recoveryStored: boolean, preferred?: string) {
     const ticket = projectScope.current.capture();
@@ -1747,7 +1742,9 @@ export default function App() {
   }, [draft]);
   const selectedReviewReasons = issueMap.get(selection.captions[0]?.id)?.reasons;
   const selectionIntent = useRef({ ids: [] as string[], startMs: 0, endMs: 0 });
-  selectionIntent.current = { ids: [...selection.ids], startMs: selection.startMs, endMs: selection.endMs };
+  selectionIntent.current = useMemo(() => ({
+    ids: [...selection.ids], startMs: selection.startMs, endMs: selection.endMs,
+  }), [selection]);
 
   const proposedPreviewRange = useMemo(() => {
     if (!proposal) return [] as CaptionSegment[];
@@ -1847,18 +1844,20 @@ export default function App() {
   const reviewFocusIndices = useMemo(() => reviewMode && reviewFocusMode !== 'off'
     ? videoCaptions.flatMap((caption, index) => (proposal
       ? caption.endMs > proposal.startMs && caption.startMs < proposal.endMs
-      : selection.ids.includes(caption.id)) ? [index] : [])
-    : [], [reviewMode, reviewFocusMode, videoCaptions, proposal, selection.ids]);
+      : selection.idSet.has(caption.id)) ? [index] : [])
+    : [], [reviewMode, reviewFocusMode, videoCaptions, proposal, selection.idSet]);
+  const selectionKey = useMemo(() => selection.ids.join(','), [selection.ids]);
   const reviewFocusKey = proposal
     ? `${proposal.id}:${proposalPreviewMode}:${videoActive?.id || 'none'}`
-    : `${selection.ids.join(',')}:${videoActive?.id || 'none'}`;
+    : `${selectionKey}:${videoActive?.id || 'none'}`;
 
   useEffect(() => {
+    if (selectionAnchor && selectionEnd && captionIndexMap.has(selectionAnchor) && captionIndexMap.has(selectionEnd)) return;
     const current = { anchor: selectionAnchor, end: selectionEnd };
     const valid = reconcileCaptionSelection(draft, current, playheadMs);
     if (valid.anchor !== selectionAnchor) setSelectionAnchor(valid.anchor);
     if (valid.end !== selectionEnd) setSelectionEnd(valid.end);
-  }, [draft, selectionAnchor, selectionEnd, playheadMs]);
+  }, [draft, captionIndexMap, selectionAnchor, selectionEnd, playheadMs]);
 
   const refreshProfile = async () => {
     const basis = profile;
@@ -2709,15 +2708,14 @@ export default function App() {
   };
   const selectRisk = (delta: number, play = false) => {
     if (!riskyIds.length) return;
-    const current = riskyIds.findIndex((id) => selection.ids.includes(id));
-    const nextIndex = current + delta;
+    const nextIndex = reviewPosition + delta;
     // Keyboard navigation shares the disabled Previous/Skip boundaries.
     if (nextIndex < 0 || nextIndex >= riskyIds.length) return;
     moveToReviewCaption(riskyIds[nextIndex], play);
   };
   const shiftSelection = (delta: number) => {
     if (!selection.ids.length) return;
-    const selected = new Set(selection.ids);
+    const selected = selection.idSet;
     const targets = draftRef.current.filter((caption) => selected.has(caption.id));
     if (!targets.length) return;
     if (targets.some((caption) => caption.timingLocked)) { setNotice(t('notices.timing.unlockSelection')); return; }
@@ -3781,7 +3779,7 @@ export default function App() {
     const intent = captureOperationIntent();
     const editRevision = draftEditRevision.current;
     const contextRevision = accuracyDraft.current.editRevision;
-    const selected = { ...selectionIntent.current, ids: [...selectionIntent.current.ids] };
+    const selected = selectionIntent.current;
     const selectedKey = selectionIntentKey(selected);
     const requestContext = contextPayload();
     if (selected.endMs - selected.startMs > 90_000) {
@@ -3978,7 +3976,7 @@ export default function App() {
   };
 
   const patchSelected = (patch: Partial<CaptionSegment>, message: string) => {
-    const ids = new Set(selection.ids);
+    const ids = selection.idSet;
     if (!ids.size) return;
     updateDraft(draft.map((caption) => ids.has(caption.id) ? { ...caption, ...patch } : caption), undefined, 'metadata');
     setNotice(message);
@@ -3986,16 +3984,11 @@ export default function App() {
 
   const approveAndNext = () => {
     if (!selection.ids.length || !riskyIds.length) return;
-    const selectedIds = new Set(selection.ids);
+    const selectedIds = selection.idSet;
     const changed = selection.captions.filter((caption) => !caption.approved);
     if (!changed.length) return;
     const restoreSelectionId = selection.ids[0];
-    const draftIndex = new Map(draft.map((caption, index) => [caption.id, index]));
-    const lastSelectedIndex = Math.max(...selection.ids.map((id) => draftIndex.get(id) ?? -1));
-    const remaining = riskyIds.filter((id) => !selectedIds.has(id));
-    const later = remaining.find((id) => (draftIndex.get(id) ?? -1) > lastSelectedIndex);
-    const nextId = later || remaining[0] || null;
-    const wrapped = Boolean(nextId && !later);
+    const { nextId, wrapped, remainingCount } = reviewAfterApproval(draft, captionIndexMap, riskyIds, selectedIds);
     const nextDraft = draft.map((caption) => selectedIds.has(caption.id) ? { ...caption, approved: true } : caption);
     updateDraft(nextDraft, nextId || restoreSelectionId, 'metadata');
     const appliedById = new Map(draftRef.current.map((caption) => [caption.id, caption]));
@@ -4003,7 +3996,7 @@ export default function App() {
 
     const message = nextId
       ? wrapped
-        ? tn('review.undo.wrapped', remaining.length)
+        ? tn('review.undo.wrapped', remainingCount)
         : t('review.undo.advanced')
       : t('review.undo.complete');
     setReviewUndo({ items: undoItems, restoreSelectionId, message });
@@ -4538,8 +4531,7 @@ export default function App() {
   const showGeneration = !proposal && !hasHybrid && !workspaceTool && !exportRepair;
   const stage: Stage = workspaceTool === 'review' || workspaceTool === 'appearance' || workspaceTool === 'export'
     ? workspaceTool : 'captions';
-  const reviewCaptionNumber = useMemo(() => stage === 'review'
-    ? draft.findIndex(({ id }) => id === selection.ids[0]) + 1 : 0, [stage, draft, selection.ids]);
+  const reviewCaptionNumber = stage === 'review' ? (captionIndexMap.get(selection.ids[0]) ?? -1) + 1 : 0;
   const usesReviewFooter = stage === 'review' && riskyIds.length > 0;
   const lastRevealedReviewUndo = useRef<typeof reviewUndo>(null);
   const structureUndoActionId = structureUndoHeld ? structureUndoToast?.offer.id : undefined;
@@ -5211,7 +5203,8 @@ export default function App() {
       ) : null}
       captions={
         <CaptionEditor key={mediaKey} ref={editor} captions={draft} durationMs={mediaDurationMs} highlightEnabled={previewAppearance.highlightMode === 'word'} onWordTiming={openWordTiming} onNotice={setNotice}
-        active={active?.id || null} playheadMs={playheadMs} selectedIds={selection.ids} issues={issues} reviewMode={reviewMode} onChange={updateDraft} onSeek={seek} onSelect={selectCaption} onTextCommit={() => void saveDraft(true, 'text-edit', true)} onEditCommit={() => { if (reviewMode && selection.captions.length) schedulePlayback(replaySelection); }} onReviewComplete={() => { cancelPlayback(); media.current?.pause(); }} onEditingChange={setTextEditing}/>
+        active={active?.id || null} playheadMs={playheadMs} selection={selection} captionIndexMap={captionIndexMap} review={review}
+        reviewMode={reviewMode} onChange={updateDraft} onSeek={seek} onSelect={selectCaption} onTextCommit={() => void saveDraft(true, 'text-edit', true)} onEditCommit={() => { if (reviewMode && selection.captions.length) schedulePlayback(replaySelection); }} onReviewComplete={() => { cancelPlayback(); media.current?.pause(); }} onEditingChange={setTextEditing}/>
       }
     >
         {proposal && <RegenerationReviewDock
@@ -5369,7 +5362,7 @@ export default function App() {
 
           {workspaceTool === 'review' && !draft.length && <p className="muted-copy">{t('review.card.noCaptions')}</p>}
           {workspaceTool === 'review' && draft.length > 0 && <div className="review-card review-active">
-            {!riskyIds.length && draft.length > 0 && <ReviewCompletion reviewed={reviewedFlags} exportDisabled={Boolean(busy)}
+            {!riskyIds.length && draft.length > 0 && <ReviewCompletion reviewed={reviewMode && review.reviewedFlags} exportDisabled={Boolean(busy)}
               onShowAll={() => {
                 const returnTo = document.querySelector<HTMLButtonElement>('.stage-rail button[aria-pressed="true"]');
                 chooseWorkspaceTool('review');
@@ -5395,9 +5388,9 @@ export default function App() {
             </div>
             {!!selectedReviewReasons?.length && <ul className="review-reasons" role="list" aria-label={t('review.card.reasons')}>{selectedReviewReasons.map(({ code, params }, index) => <li key={`${code}:${index}`}><strong>{t(`review.reason.${code}.label`, params)}</strong> <span>{t(`review.reason.${code}.hint`, params)}</span></li>)}</ul>}
             <div className="review-actions review-nav-actions">
-              <button onClick={() => selectRisk(-1)} disabled={!riskyIds.length || riskyIds.findIndex((id) => selection.ids.includes(id)) <= 0}><ChevronUp size={15}/>{t('review.card.previous')}</button>
+              <button onClick={() => selectRisk(-1)} disabled={reviewPosition <= 0}><ChevronUp size={15}/>{t('review.card.previous')}</button>
               <button onClick={replaySelection} disabled={!selection.captions.length} aria-keyshortcuts="R"><Play size={15}/>{t('review.card.replay')}<kbd className="review-keycap" aria-hidden="true">R</kbd></button>
-              <button onClick={() => selectRisk(1, profile?.preferences.autoPlayNextReview ?? true)} disabled={!riskyIds.length || riskyIds.findIndex((id) => selection.ids.includes(id)) === riskyIds.length - 1} aria-keyshortcuts="S"><ChevronDown size={15}/>{t('review.card.skip')}<kbd className="review-keycap" aria-hidden="true">S</kbd></button>
+              <button onClick={() => selectRisk(1, profile?.preferences.autoPlayNextReview ?? true)} disabled={reviewPosition === riskyIds.length - 1} aria-keyshortcuts="S"><ChevronDown size={15}/>{t('review.card.skip')}<kbd className="review-keycap" aria-hidden="true">S</kbd></button>
               <label className="review-autoplay-toggle"><input type="checkbox" checked={profile?.preferences.autoPlayNextReview ?? true} onChange={(event) => void setAutoPlayNext(event.target.checked)}/>{t('review.card.autoPlayNext')}</label>
             </div>
             <div className="review-actions review-decision-actions">

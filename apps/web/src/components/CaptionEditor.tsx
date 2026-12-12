@@ -27,11 +27,10 @@ import {
   Scissors,
   Trash2,
 } from 'lucide-react';
-import type { ReviewIssue, ReviewReason } from '../review';
+import { visibleReviewIndices, type CaptionReview, type ReviewReason } from '../review';
 import { MIN_CAPTION_MS } from '../timing-edit';
 import { PanelHeaderGrip } from './PanelHeaderGrip';
 import { isFocusPreservingCaptionViewport } from '../caption-field-viewport';
-import { captionIndices } from '../caption-selection';
 import { useCaptionWindow } from './use-caption-window';
 import type { InvalidTimestampDrafts } from './TimestampInput';
 import { CaptionRow, type CaptionRowEvent } from './CaptionRow';
@@ -56,8 +55,9 @@ interface CaptionEditorProps {
   captions: CaptionSegment[];
   active: string | null;
   playheadMs: number;
-  selectedIds: string[];
-  issues: ReviewIssue[];
+  selection: { ids: string[]; idSet: ReadonlySet<string> };
+  captionIndexMap: ReadonlyMap<string, number>;
+  review: CaptionReview;
   reviewMode: boolean;
   durationMs?: number;
   highlightEnabled?: boolean;
@@ -87,8 +87,9 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   captions,
   active,
   playheadMs,
-  selectedIds,
-  issues,
+  selection: { ids: selectedIds, idSet: selected },
+  captionIndexMap,
+  review,
   reviewMode,
   durationMs,
   highlightEnabled,
@@ -126,7 +127,6 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   const menuPresence = useSurfacePresence(openMenuId, actionMenu, 'menu');
   const menuKeyboard = useMenuKeyboard(openMenuId, actionMenu, () => openMenuId ? rowsByKey.current.get(openMenuId)?.querySelector<HTMLButtonElement>('.row-more') : null, () => setOpenMenuId(null));
   const [menuPlacement, setMenuPlacement] = useState({ up: false, height: 400 });
-  const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
   const mediaLimit = durationMs && Number.isFinite(durationMs) ? durationMs : Number.MAX_SAFE_INTEGER;
   const liveRowAction = useRef<(index: number, event: CaptionEditorAction) => boolean | void>(() => {});
   const dispatchRowAction = useCallback((index: number, event: CaptionEditorAction) => liveRowAction.current(index, event), []);
@@ -137,15 +137,14 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   }, []);
   // Run before the viewport/focus layout effects, which can synchronously focus a row.
   useLayoutEffect(() => { liveRowAction.current = committedRowAction; });
-  const issueMap = useMemo(() => new Map(issues.map((issue) => [issue.captionId, issue])), [issues]);
+  const { issueMap } = review;
   const [focusedRow, setFocusedRow] = useState<string | null>(null);
   const [editingRow, setEditingRow] = useState<string | null>(null);
   const [destination, setDestination] = useState<string | null>(null);
   const pendingReveal = useRef<{ id: string; behavior: ScrollBehavior; center: boolean } | null>(null);
   const reviewIncludes = (caption: CaptionSegment) => issueMap.has(caption.id) && !caption.approved;
-  const reviewIndices = useMemo(() => reviewMode
-    ? captions.flatMap((caption, i) => reviewIncludes(caption) || caption.id === editingRow && !caption.approved ? [i] : [])
-    : null, [captions, issueMap, reviewMode, editingRow]);
+  const reviewIndices = useMemo(() => reviewMode ? visibleReviewIndices(captions, review, editingRow) : null,
+    [captions, review, reviewMode, editingRow]);
   const visible = useMemo(() => reviewIndices ? reviewIndices.map(i => captions[i]) : captions, [captions, reviewIndices]);
   const menuOwnerId = menuPresence.value?.slice(menuPresence.value.indexOf(':') + 1) ?? null;
   const windowed = useCaptionWindow(list, visible, reviewMode, focusedRow, menuOwnerId, selectedIds[0], destination);
@@ -167,7 +166,6 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     const fallback = next ? rows.current[next]?.querySelector<HTMLButtonElement>('.row-more') : addButton.current;
     fallback?.focus({ preventScroll: true });
   }, [openMenuId, selectedIds, visible]);
-  const captionIndexMap = useMemo(() => captionIndices(captions), [captions]);
   // A legacy duplicate has no stable logical identity through filtering or reordering.
   // Keep its invalid text in the mounted field only; never restore it to a twin.
   const duplicateCaptionIds = useMemo(() => {
@@ -418,9 +416,10 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
 
   useImperativeHandle(ref, () => ({
     focusCaption(id: string) {
-      const caption = captions.find((item) => item.id === id);
+      const index = captionIndexMap.get(id);
+      const caption = index === undefined ? undefined : captions[index];
       const field = textareas.current[id];
-      if (!selectedIds.includes(id) || !caption || caption.textLocked || !field?.isConnected || field.readOnly
+      if (!selected.has(id) || !caption || caption.textLocked || !field?.isConnected || field.readOnly
         || !field.getClientRects().length || document.querySelector('[aria-modal="true"]')) return;
       setFollowPlayback(false);
       reveal(id, 'smooth', true);

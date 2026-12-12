@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { CaptionSegment } from '@kcs/shared';
-import type { ReviewIssue } from '../apps/web/src/review.js';
+import { deriveCaptionReview } from '../apps/web/src/review.js';
+import { captionIndices } from '../apps/web/src/caption-selection.js';
 
 // Polyfill React global for tsx-loaded JSX components
 (globalThis as unknown as { React: typeof React }).React = React;
@@ -16,17 +17,21 @@ function makeCaption(id: string, text: string, startMs: number, endMs: number, e
   return { id, text, startMs, endMs, ...extra };
 }
 
-const defaultEditorProps = {
-  active: null,
-  playheadMs: 0,
-  selectedIds: [] as string[],
-  issues: [] as ReviewIssue[],
-  reviewMode: false,
-  onChange: () => {},
-  onSeek: () => {},
-  onSelect: () => {},
-  onTextCommit: () => {},
-};
+function renderEditor(captions: CaptionSegment[], reviewMode = false) {
+  return renderToStaticMarkup(React.createElement(CaptionEditor, {
+    captions,
+    active: null,
+    playheadMs: 0,
+    selection: { ids: [], idSet: new Set<string>() },
+    captionIndexMap: captionIndices(captions),
+    review: deriveCaptionReview(captions, []),
+    reviewMode,
+    onChange: () => {},
+    onSeek: () => {},
+    onSelect: () => {},
+    onTextCommit: () => {},
+  }));
+}
 
 // ---------------------------------------------------------------------------
 // Item 1: CaptionEditor render-path indexing
@@ -39,12 +44,7 @@ test('CaptionEditor displays row numbers matching original caption indices', () 
     makeCaption('c-3', 'Caption 3', 2000, 3000),
   ];
 
-  const html = renderToStaticMarkup(
-    React.createElement(CaptionEditor, {
-      ...defaultEditorProps,
-      captions,
-    })
-  );
+  const html = renderEditor(captions);
 
   assert.ok(html.includes('<span class="row-index">1</span>'), 'Row 1 index is 1');
   assert.ok(html.includes('<span class="row-index">2</span>'), 'Row 2 index is 2');
@@ -58,12 +58,7 @@ test('CaptionEditor numbers duplicate IDs by their own source rows', () => {
     makeCaption('dup-1', 'Second instance with duplicate ID', 2000, 3000),
   ];
 
-  const html = renderToStaticMarkup(
-    React.createElement(CaptionEditor, {
-      ...defaultEditorProps,
-      captions,
-    })
-  );
+  const html = renderEditor(captions);
 
   const matches = [...html.matchAll(/<span class="row-index">(\d+)<\/span>/g)].map((m) => m[1]);
   assert.deepEqual(matches, ['1', '2', '3']);
@@ -72,24 +67,12 @@ test('CaptionEditor numbers duplicate IDs by their own source rows', () => {
 test('CaptionEditor in review mode displays original caption array indices for filtered subset', () => {
   const captions: CaptionSegment[] = [
     makeCaption('c-1', 'Clean caption 1', 0, 1000, { approved: true }),
-    makeCaption('c-2', 'Issue caption 2', 1000, 2000, { approved: false }),
+    makeCaption('c-2', 'Fast caption number two', 1100, 1600, { approved: false }),
     makeCaption('c-3', 'Clean caption 3', 2000, 3000, { approved: true }),
-    makeCaption('c-4', 'Issue caption 4', 3000, 4000, { approved: false }),
+    makeCaption('c-4', 'Overlapping caption', 2900, 4000, { approved: false }),
   ];
 
-  const issues: ReviewIssue[] = [
-    { captionId: 'c-2', severity: 'warning', reasons: [{ code: 'fast-reading', label: 'Too fast to read', hint: 'Consider making it longer.', params: {} }] },
-    { captionId: 'c-4', severity: 'error', reasons: [{ code: 'overlap', label: 'Overlaps previous', hint: 'Check the boundary.', params: {} }] },
-  ];
-
-  const html = renderToStaticMarkup(
-    React.createElement(CaptionEditor, {
-      ...defaultEditorProps,
-      captions,
-      issues,
-      reviewMode: true,
-    })
-  );
+  const html = renderEditor(captions, true);
 
   // Visible rows should only be c-2 and c-4, but their row numbers should be 2 and 4
   const matches = [...html.matchAll(/<span class="row-index">(\d+)<\/span>/g)].map((m) => m[1]);
@@ -102,12 +85,7 @@ test('CaptionEditor initially mounts a bounded window with the full logical coun
     makeCaption(`cap-${i}`, `Caption text ${i}`, i * 1000, (i + 1) * 1000)
   );
 
-  const html = renderToStaticMarkup(
-    React.createElement(CaptionEditor, {
-      ...defaultEditorProps,
-      captions,
-    })
-  );
+  const html = renderEditor(captions);
 
   const matches = [...html.matchAll(/<span class="row-index">(\d+)<\/span>/g)].map((m) => m[1]);
   assert.ok(matches.length >= 10 && matches.length < 32);

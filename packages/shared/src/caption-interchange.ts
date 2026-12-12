@@ -1,4 +1,5 @@
 import { captionRenderTime, DEFAULT_CAPTION_APPEARANCE, type CaptionAppearance } from './caption-settings.js';
+import { captionGraphemes } from './khmer-word-segmentation.js';
 import type { CaptionSegment, TimingQuality, TimingSource } from './index.js';
 import {
   CAPTION_DATA_LIMITS, hasWordTimingEvidence, resolveCaptionWordTiming,
@@ -88,7 +89,7 @@ function assertAllowedKeys(value: Record<string, unknown>, allowed: readonly str
 }
 
 function graphemeCount(value: string) {
-  if (typeof Intl.Segmenter === 'function') return Array.from(new Intl.Segmenter('km', { granularity: 'grapheme' }).segment(value)).length;
+  if (typeof Intl.Segmenter === 'function') return Array.from(captionGraphemes(value)).length;
   return Array.from(value).length;
 }
 

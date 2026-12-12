@@ -19,6 +19,22 @@ test('explicit replay preparation excludes gaps and unrelated captions and stays
   assert.deepEqual(captionPreviewReplayStates(states, 2700, 2800), []);
 });
 
+test('late replay seeks to its first intersecting state and skips gaps and already covered paints', () => {
+  let reads = 0;
+  const states = Array.from({ length: 8192 }, (_, i) => ({
+    get atMs() { reads++; return i * 100; },
+    get endMs() { reads++; return i * 100 + 90; },
+    text: 'cue', key: i === 8187 ? '' : String(i),
+  }));
+  const result = captionPreviewReplayStates(states, 818590, 819100, 2, (state) =>
+    state.key === '8188' ? undefined : state.key === '8189' ? '8186' : state.key);
+  assert.deepEqual(result.map(state => state.key), ['8186', '8190']);
+  assert.ok(reads < 40, 'an opening near the end does not walk the preceding timeline');
+  assert.deepEqual(captionPreviewReplayStates(states, -10, 1), [states[0]]);
+  assert.deepEqual(captionPreviewReplayStates(states, 819190, 820000), []);
+  assert.deepEqual(captionPreviewReplayStates(states, 818689, 818800), [states[8186]]);
+});
+
 test('native fade requests retain the original cue clock even when selecting a compact preview subset', () => {
   const captions = [cue('earlier', 100, 500), cue('selected', 1037, 2408), cue('later', 4000, 4500)];
   const before = structuredClone(captions);

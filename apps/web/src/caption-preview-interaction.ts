@@ -1,4 +1,4 @@
-import { captionMotionContextIndices, type CaptionAppearance, type CaptionPreviewFrame, type CaptionRenderState, type CaptionSegment } from '@kcs/shared';
+import { prepareCaptionMotionContext, type CaptionAppearance, type CaptionPreviewFrame, type CaptionRenderState, type CaptionSegment } from '@kcs/shared';
 import { captionPreviewRequestTime, type CaptionPreviewMode } from './caption-preview-motion.js';
 
 /** Only resample already-native pixels. Font/effect/width changes require fresh
@@ -34,19 +34,26 @@ export function captionPreviewTransform(
 /** Send only evidence contributing to the requested states, including overlaps.
  * Original timecodes and original-index cache keys stay intact in the editor.
  */
-export function captionPreviewSelection(captions: CaptionSegment[], states: CaptionRenderState[], focusIndices?: number[], appearance?: Pick<CaptionAppearance, 'motionPreset' | 'motionDurationMs'>) {
-  const activeIndices = [...new Set(states.flatMap((state) => state.key ? state.key.split(',').map(Number) : []))].sort((a, b) => a - b);
-  // A cue that overlapped the entrance may already have ended at the requested
-  // frame. Keep that bounded context so a compact native request cannot restart
-  // geometry that the full timeline correctly suppressed.
-  const indices = captionMotionContextIndices(captions, activeIndices, appearance);
-  const selected = new Set(focusIndices);
+export function captionPreviewSelection(
+  captions: CaptionSegment[], states: CaptionRenderState[], focusIndices?: number[],
+  appearance?: Pick<CaptionAppearance, 'motionPreset' | 'motionDurationMs'>,
+  contextIndices = prepareCaptionMotionContext(captions, appearance),
+) {
+  return compactSelection(captions, contextIndices(states.flatMap(activeIndices)), focusIndices);
+}
+
+function activeIndices(state: CaptionRenderState) {
+  return state.key ? state.key.split(',').map(Number) : [];
+}
+
+function compactSelection(captions: CaptionSegment[], indices: number[], focusIndices?: number[]) {
+  const selected = focusIndices && new Set(focusIndices);
   return {
     captions: indices.map((index) => {
       const { text, startMs, endMs, wordTiming } = captions[index];
       return { text, startMs, endMs, ...(wordTiming ? { wordTiming } : {}) };
     }),
-    focusIndices: focusIndices ? indices.flatMap((index, compact) => selected.has(index) ? [compact] : []) : undefined,
+    focusIndices: selected && indices.flatMap((index, compact) => selected.has(index) ? [compact] : []),
   };
 }
 
@@ -56,15 +63,16 @@ export function captionPreviewSelection(captions: CaptionSegment[], states: Capt
  */
 export function captionPreviewIdentities(captions: CaptionSegment[], focusIndices: number[] | undefined, appearance: CaptionAppearance,
   mode: CaptionPreviewMode = 'exact',
+  contextIndices = prepareCaptionMotionContext(captions, appearance),
 ) {
   const focused = new Set(focusIndices);
   const entries = new WeakMap<CaptionRenderState, { key: string; needsFocus: boolean }>();
   function identity(state: CaptionRenderState) {
     const known = entries.get(state);
     if (known) return known;
-    const active = state.key.split(',').map(Number);
+    const active = activeIndices(state);
     const localFocus = active.filter((index) => focused.has(index));
-    const selection = captionPreviewSelection(captions, [state], localFocus.length ? localFocus : undefined, appearance);
+    const selection = compactSelection(captions, contextIndices(active), localFocus.length ? localFocus : undefined);
     const paint = state.paintKey ? [
       active.map((index) => [captions[index].startMs, captions[index].endMs]),
       state.activeWordOffsets?.map((word) => [active.indexOf(word.captionIndex), word.startOffset, word.endOffset]),
@@ -74,6 +82,9 @@ export function captionPreviewIdentities(captions: CaptionSegment[], focusIndice
     entries.set(state, entry);
     return entry;
   }
-  return { keyOf: (state: CaptionRenderState) => identity(state).key,
-    needsFocus: (state: CaptionRenderState) => identity(state).needsFocus };
+  return {
+    keyOf: (state: CaptionRenderState) => identity(state).key,
+    needsFocus: (state: CaptionRenderState) => identity(state).needsFocus,
+    selection: (states: CaptionRenderState[]) => captionPreviewSelection(captions, states, focusIndices, appearance, contextIndices),
+  };
 }

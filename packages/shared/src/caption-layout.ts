@@ -1,8 +1,10 @@
 import type { CaptionSegment } from './index.js';
-import type { CaptionAppearance } from './caption-settings.js';
-import { captionRenderTime } from './caption-settings.js';
-import { compileHighlightPlan } from './word-timing.js';
-import { segmentKhmerWords } from './khmer-word-segmentation.js';
+import { compileHighlightPlan, type PaintSpan } from './word-timing.js';
+import { captionGraphemes, segmentKhmerWords } from './khmer-word-segmentation.js';
+import {
+  captionMotionTiming, indexMotionEntrances, type CaptionMotionTiming, type MotionSettings,
+} from './caption-motion-timing.js';
+export { captionMotionContextIndices, prepareCaptionMotionContext } from './caption-motion-timing.js';
 
 /** Render-only linguistic break opportunities, expressed in original UTF-16 offsets.
  * Native libass measures the actual font and width; a character count must never
@@ -10,24 +12,24 @@ import { segmentKhmerWords } from './khmer-word-segmentation.js';
  */
 export function captionWordBreakOffsets(text: string): number[] {
   if (typeof Intl.Segmenter !== 'function' || !/\p{Script=Khmer}/u.test(text)) return [];
-  const graphemes = new Set(Array.from(
-    new Intl.Segmenter('km', { granularity: 'grapheme' }).segment(text), (part) => part.index,
-  ));
-  const words = segmentKhmerWords(text);
-  return words.flatMap((word, index) => {
-    let previousIndex = index - 1;
+  const graphemes = new Set<number>();
+  for (const part of captionGraphemes(text)) graphemes.add(part.index);
+  const offsets: number[] = [];
+  let previous: Intl.SegmentData | undefined;
+  for (const word of segmentKhmerWords(text)) {
     // Keep closing punctuation with the preceding word and honor a creator's
     // explicit zero-width separator; neither is a visible space in native ASS.
-    while (previousIndex >= 0 && /^[\u200B។៕៖!?.,:;\p{Pe}\p{Pf}]+$/u.test(words[previousIndex].segment)) previousIndex -= 1;
-    const previous = words[previousIndex];
-    if (!word.isWordLike || !previous?.isWordLike
-      || !/\p{Script=Khmer}/u.test(previous.segment + word.segment)
-      || !graphemes.has(word.index)) return [];
+    if (/^[\u200B។៕៖!?.,:;\p{Pe}\p{Pf}]+$/u.test(word.segment)) continue;
     // Older ICU grapheme rules can expose a boundary after Khmer coeng. Never
     // separate a subscript consonant or a joining/combining sequence there.
-    if (/[\u17D2\u200D]$/u.test(previous.segment) || /^[\p{M}\u200D]/u.test(word.segment)) return [];
-    return [word.index];
-  });
+    if (word.isWordLike && previous?.isWordLike && graphemes.has(word.index)
+      && /\p{Script=Khmer}/u.test(previous.segment + word.segment)
+      && !/[\u17D2\u200D]$/u.test(previous.segment) && !/^[\p{M}\u200D]/u.test(word.segment)) {
+      offsets.push(word.index);
+    }
+    previous = word;
+  }
+  return offsets;
 }
 
 export interface CaptionRenderState {
@@ -59,21 +61,6 @@ export interface CaptionRenderCueOpacity {
 }
 
 const FADE_LEVEL_MAX = 15;
-const DEFAULT_FADE_DURATION_MS = 160;
-const MAX_FADE_DURATION_MS = 400;
-
-function cueMotionDurationMs(startMs: number, endMs: number, appearance: Pick<CaptionAppearance, 'motionPreset' | 'motionDurationMs'> | undefined) {
-  if (!appearance?.motionPreset || appearance.motionPreset === 'none') return 0;
-  // At common 25/30/60fps rates, very short cues may have only one or two encoded
-  // frames. Animating from zero opacity can erase every visible frame. Treat cues
-  // up to 80ms as instant: full paint at saved geometry for the whole half-open cue.
-  if (endMs - startMs <= 80) return 0;
-  const requested = Number.isFinite(Number(appearance.motionDurationMs)) ? Number(appearance.motionDurationMs) : DEFAULT_FADE_DURATION_MS;
-  const requestedOnGrid = Math.floor(Math.max(0, Math.min(MAX_FADE_DURATION_MS, requested)) / 10) * 10;
-  // Round down so neither side can consume more than half of a bounded cue.
-  const halfCueOnGrid = Math.floor((endMs - startMs) / 20) * 10;
-  return Math.max(0, Math.min(requestedOnGrid, halfCueOnGrid));
-}
 
 function cueMotionOpacityLevel(atMs: number, startMs: number, endMs: number, durationMs: number) {
   if (durationMs <= 0) return FADE_LEVEL_MAX;
@@ -89,63 +76,13 @@ function cueMotionEntranceLevel(atMs: number, startMs: number, durationMs: numbe
   return Math.max(0, Math.min(FADE_LEVEL_MAX, Math.floor((atMs - startMs) * FADE_LEVEL_MAX / durationMs + 1e-9)));
 }
 
-interface CaptionMotionTiming {
-  index: number;
-  startMs: number;
-  endMs: number;
-  durationMs: number;
-}
-
-function captionMotionTiming(caption: CaptionSegment, index: number, appearance: Pick<CaptionAppearance, 'motionPreset' | 'motionDurationMs'> | undefined): CaptionMotionTiming | null {
-  const startMs = captionRenderTime(caption.startMs);
-  const endMs = captionRenderTime(caption.endMs);
-  if (!caption.text.trim() || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
-  return { index, startMs, endMs, durationMs: cueMotionDurationMs(startMs, endMs, appearance) };
-}
-
-function blockedMotionEntranceIndices(timings: readonly CaptionMotionTiming[], motionPreset: CaptionAppearance['motionPreset']) {
-  const blocked = new Set<number>();
-  if (motionPreset !== 'rise' && motionPreset !== 'soft-pop') return blocked;
-  const sorted = [...timings].sort((left, right) => left.startMs - right.startMs || left.index - right.index);
-  let priorMaxEnd = -Infinity;
-  for (let index = 0; index < sorted.length; index += 1) {
-    const timing = sorted[index];
-    const nextStart = sorted[index + 1]?.startMs ?? Infinity;
-    if (timing.durationMs > 0 && (priorMaxEnd > timing.startMs || nextStart < timing.startMs + timing.durationMs)) blocked.add(timing.index);
-    priorMaxEnd = Math.max(priorMaxEnd, timing.endMs);
-  }
-  return blocked;
-}
-
-/** Keep enough original cue context for Rise/Soft Pop to make the same entrance-overlap
- * decision after the browser narrows a native preview request. Fade/None need no blockers. */
-export function captionMotionContextIndices(
-  captions: CaptionSegment[],
-  selectedIndices: readonly number[],
-  appearance?: Pick<CaptionAppearance, 'motionPreset' | 'motionDurationMs'>,
-) {
-  const selected = new Set(selectedIndices.filter((index) => Number.isInteger(index) && index >= 0 && index < captions.length));
-  if (appearance?.motionPreset !== 'rise' && appearance?.motionPreset !== 'soft-pop') return [...selected].sort((a, b) => a - b);
-  const timings = captions.map((caption, index) => captionMotionTiming(caption, index, appearance));
-  for (const selectedIndex of [...selected]) {
-    const timing = timings[selectedIndex];
-    if (!timing || timing.durationMs <= 0) continue;
-    const entranceEnd = timing.startMs + timing.durationMs;
-    for (const other of timings) {
-      if (!other || other.index === selectedIndex) continue;
-      if (other.startMs < entranceEnd && other.endMs > timing.startMs) selected.add(other.index);
-    }
-  }
-  return [...selected].sort((a, b) => a - b);
-}
-
 // A chronological, non-overlapping timeline has exactly one state per cue
 // plus its gaps. Overlaps and effects still use the general boundary sweep.
 function plainCaptionStates(captions: CaptionSegment[]): CaptionRenderState[] | undefined {
   const states: CaptionRenderState[] = [];
   for (let index = 0; index < captions.length; index++) {
     const caption = captions[index];
-    const timing = captionMotionTiming(caption, index, undefined);
+    const timing = captionMotionTiming(caption, index);
     if (!timing) continue;
     const previous = states.at(-1);
     if (previous && timing.startMs < previous.endMs) return undefined;
@@ -157,124 +94,150 @@ function plainCaptionStates(captions: CaptionSegment[]): CaptionRenderState[] | 
   return states;
 }
 
-/** Sweep caption/word/effect boundaries once, not the entire project at every playback frame. */
-export function planCaptionRenderStates(
-  captions: CaptionSegment[],
-  highlightWords = false,
-  appearance?: Pick<CaptionAppearance, 'motionPreset' | 'motionDurationMs'>,
-): CaptionRenderState[] {
-  if (!highlightWords && (!appearance?.motionPreset || appearance.motionPreset === 'none')) {
-    const plain = plainCaptionStates(captions);
-    if (plain) return plain;
+interface RenderCue extends CaptionMotionTiming {
+  words?: PaintSpan[];
+  nextWord: number;
+}
+
+interface CueBoundary {
+  starts: RenderCue[];
+  ends: RenderCue[];
+}
+
+function addMotionBoundaries(times: Set<number>, { startMs, endMs, durationMs }: CaptionMotionTiming) {
+  if (!durationMs) return;
+  // Mirror the 16-level fade on the ASS centisecond clock. The exit changes
+  // one tick after the last frame at the current level.
+  for (let level = 1; level <= FADE_LEVEL_MAX; level++) {
+    const threshold = Math.ceil((durationMs * level / FADE_LEVEL_MAX) / 10) * 10;
+    const fadeIn = startMs + threshold;
+    const fadeOut = endMs - threshold + 10;
+    if (fadeIn < endMs) times.add(fadeIn);
+    if (fadeOut < endMs) times.add(fadeOut);
   }
-  const events = new Map<number, { starts: number[]; ends: number[] }>();
-  const boundary = (time: number) => {
-    let value = events.get(time);
-    if (!value) { value = { starts: [], ends: [] }; events.set(time, value); }
-    return value;
-  };
-  const readyWords = new Map<number, Array<CaptionRenderWordOffset & { startMs: number; endMs: number }>>();
-  const motionDurations = new Map<number, number>();
-  const motionTimings = captions.flatMap((caption, index) => captionMotionTiming(caption, index, appearance) || []);
-  const motionTimingByIndex = new Map(motionTimings.map((timing) => [timing.index, timing]));
-  const blockedEntrances = blockedMotionEntranceIndices(motionTimings, appearance?.motionPreset);
-  captions.forEach((caption, index) => {
-    const timing = motionTimingByIndex.get(index);
-    if (!timing) return;
-    const start = timing.startMs;
-    const end = timing.endMs;
-    boundary(start).starts.push(index);
-    boundary(end).ends.push(index);
-    const motionDuration = timing.durationMs;
-    if (appearance?.motionPreset && appearance.motionPreset !== 'none') {
-      motionDurations.set(index, motionDuration);
-      if (motionDuration > 0) {
-        // Bound the native state palette to 16 opacity levels. Every transition is
-        // snapped to ASS's 10ms clock, and the mirrored exit uses the same levels.
-        for (let level = 1; level <= FADE_LEVEL_MAX; level += 1) {
-          const threshold = Math.ceil((motionDuration * level / FADE_LEVEL_MAX) / 10) * 10;
-          const fadeInAt = start + threshold;
-          const fadeOutAt = end - threshold + 10;
-          if (fadeInAt > start && fadeInAt < end) boundary(fadeInAt);
-          if (fadeOutAt > start && fadeOutAt < end) boundary(fadeOutAt);
-        }
-      }
+}
+
+function activeWords(cues: RenderCue[], time: number) {
+  const offsets: CaptionRenderWordOffset[] = [];
+  for (const cue of cues) {
+    if (!cue.words) continue;
+    // Compiled spans are ordered and non-overlapping. The clock only moves
+    // forward, so each interval is retired once, even across motion steps.
+    while (cue.nextWord < cue.words.length && cue.words[cue.nextWord].endMs <= time) cue.nextWord++;
+    const word = cue.words[cue.nextWord];
+    if (word && word.startMs <= time) {
+      offsets.push({ captionIndex: cue.index, startOffset: word.startOffset, endOffset: word.endOffset });
     }
-    if (!highlightWords) return;
-    const spans = compileHighlightPlan(caption, 'measured-and-manual').spans;
-    const words = spans.flatMap((word) => {
-      const wordStart = Math.max(start, word.startMs);
-      const wordEnd = Math.min(end, word.endMs);
-      if (wordEnd <= wordStart) return [];
-      boundary(wordStart);
-      boundary(wordEnd);
-      return [{
-        captionIndex: index,
-        startOffset: word.startOffset,
-        endOffset: word.endOffset,
-        startMs: wordStart,
-        endMs: wordEnd,
-      }];
-    });
-    if (words.length) readyWords.set(index, words);
+  }
+  return offsets;
+}
+
+function paintMotion(state: CaptionRenderState, cues: RenderCue[], preset: NonNullable<MotionSettings['motionPreset']>, blocked: ReadonlyMap<number, number>) {
+  const levels: string[] = [];
+  const opacities = cues.map(({ index, startMs, endMs, durationMs }) => {
+    const level = cueMotionOpacityLevel(state.atMs, startMs, endMs, durationMs);
+    levels.push(`${index}:${level}`);
+    return { captionIndex: index, opacity: level / FADE_LEVEL_MAX };
   });
-  const times = [...events.keys()].sort((a, b) => a - b);
-  const active = new Set<number>();
-  return times.slice(0, -1).map((time, index) => {
-    const event = events.get(time)!;
-    event.ends.forEach((id) => active.delete(id));
-    event.starts.forEach((id) => active.add(id));
-    const ids = [...active].sort((a, b) => a - b);
-    const key = ids.join(',');
-    const activeWordOffsets = highlightWords
-      ? ids.flatMap((captionIndex) => readyWords.get(captionIndex)?.filter((word) => time >= word.startMs && time < word.endMs).map(({ startMs: _startMs, endMs: _endMs, ...word }) => word) || [])
-      : [];
-    const motionPreset = appearance?.motionPreset || 'none';
-    const opacityLevels = motionPreset !== 'none'
-      ? ids.map((captionIndex) => {
-        const timing = motionTimingByIndex.get(captionIndex)!;
-        return {
-          captionIndex,
-          level: cueMotionOpacityLevel(time, timing.startMs, timing.endMs, motionDurations.get(captionIndex) || 0),
-        };
-      })
-      : [];
-    const cueOpacities = opacityLevels.map(({ captionIndex, level }) => ({ captionIndex, opacity: level / FADE_LEVEL_MAX }));
-    const hasWordPaint = highlightWords && ids.some((id) => readyWords.has(id));
-    const hasMotionPaint = motionPreset !== 'none' && ids.length > 0;
-    const singleCaptionIndex = ids.length === 1 && !blockedEntrances.has(ids[0]) ? ids[0] : undefined;
-    const entranceLevel = singleCaptionIndex === undefined ? FADE_LEVEL_MAX : cueMotionEntranceLevel(
-      time,
-      motionTimingByIndex.get(singleCaptionIndex)!.startMs,
-      motionDurations.get(singleCaptionIndex) || 0,
-    );
-    const motionTranslateY1080 = motionPreset === 'rise' && singleCaptionIndex !== undefined
-      ? Math.round((12 * (FADE_LEVEL_MAX - entranceLevel) / FADE_LEVEL_MAX) * 10) / 10
-      : undefined;
-    const motionScale = motionPreset === 'soft-pop' && singleCaptionIndex !== undefined
-      ? Math.round((0.94 + 0.06 * entranceLevel / FADE_LEVEL_MAX) * 1000) / 1000
-      : undefined;
-    const motionPaintKey = hasMotionPaint
-      ? motionPreset === 'fade'
-        ? `fade:${opacityLevels.map(({ captionIndex, level }) => `${captionIndex}:${level}`).join(';')}`
-        : `${motionPreset}:${opacityLevels.map(({ captionIndex, level }) => `${captionIndex}:${level}`).join(';')}|geometry:${singleCaptionIndex === undefined ? 'neutral' : entranceLevel}`
-      : undefined;
-    const paintParts = [
-      ...(hasWordPaint ? [activeWordOffsets.map((word) => `${word.captionIndex}:${word.startOffset}-${word.endOffset}`).join(';') || 'base'] : []),
-      ...(motionPaintKey ? [motionPaintKey] : []),
-    ];
-    return {
-      atMs: time,
-      endMs: times[index + 1],
-      key,
-      text: ids.map((id) => captions[id].text).join('\n'),
-      ...(paintParts.length ? { paintKey: `${key}|${paintParts.join('|')}` } : {}),
-      ...(hasWordPaint ? {
-        activeWordOffsets,
-      } : {}),
-      ...(hasMotionPaint ? { cueOpacities } : {}),
-      ...(motionTranslateY1080 !== undefined ? { motionTranslateY1080 } : {}),
-      ...(motionScale !== undefined ? { motionScale } : {}),
-    };
+  state.paintKey = `${state.paintKey ?? state.key}|${preset}:${levels.join(';')}`;
+  state.cueOpacities = opacities;
+  if (preset === 'fade') return;
+  const cue = cues[0];
+  if (cues.length !== 1 || blocked.has(cue.index)) {
+    state.paintKey += '|geometry:neutral';
+    return;
+  }
+
+  const entrance = cueMotionEntranceLevel(state.atMs, cue.startMs, cue.durationMs);
+  if (preset === 'rise') state.motionTranslateY1080 = Math.round((12 * (FADE_LEVEL_MAX - entrance) / FADE_LEVEL_MAX) * 10) / 10;
+  if (preset === 'soft-pop') state.motionScale = Math.round((0.94 + 0.06 * entrance / FADE_LEVEL_MAX) * 1000) / 1000;
+  state.paintKey += '|geometry:' + entrance;
+}
+
+/** Only caption boundaries change the block's layout. The more frequent
+ * word and motion boundaries change its paint without rebuilding the block. */
+function planIntervals(captions: CaptionSegment[], spans: PaintSpan[][] | undefined, appearance?: MotionSettings) {
+  const changes = new Map<number, CueBoundary>();
+  const times = new Set<number>();
+  function boundary(time: number) {
+    let event = changes.get(time);
+    if (!event) {
+      event = { starts: [], ends: [] };
+      changes.set(time, event);
+      times.add(time);
+    }
+    return event;
+  }
+  const cues: RenderCue[] = [];
+  captions.forEach((caption, index) => {
+    const timing = captionMotionTiming(caption, index, appearance);
+    if (!timing) return;
+    const cue: RenderCue = { ...timing, nextWord: 0 };
+    cues.push(cue);
+    boundary(cue.startMs).starts.push(cue);
+    boundary(cue.endMs).ends.push(cue);
+    addMotionBoundaries(times, cue);
+    for (const word of spans?.[index] ?? []) {
+      const start = Math.max(cue.startMs, word.startMs);
+      const end = Math.min(cue.endMs, word.endMs);
+      if (end <= start) continue;
+      times.add(start);
+      times.add(end);
+      (cue.words ??= []).push(word);
+    }
   });
+
+  const { blocked, contextIndices } = indexMotionEntrances(cues, captions.length, appearance);
+  const preset = appearance?.motionPreset ?? 'none';
+  const clock = [...times].sort((a, b) => a - b);
+  const active = new Set<RenderCue>();
+  const states: CaptionRenderState[] = [];
+  let block: RenderCue[] = [];
+  let key = '', text = '', hasWords = false;
+  for (let i = 0; i + 1 < clock.length; i++) {
+    const atMs = clock[i];
+    const change = changes.get(atMs);
+    if (change) {
+      for (const cue of change.ends) active.delete(cue);
+      for (const cue of change.starts) active.add(cue);
+      block = [...active].sort((a, b) => a.index - b.index);
+      key = block.map(cue => cue.index).join(',');
+      text = block.map(cue => captions[cue.index].text).join('\n');
+      hasWords = block.some(cue => cue.words);
+    }
+    const state: CaptionRenderState = { atMs, endMs: clock[i + 1], key, text };
+    if (hasWords) {
+      const words = activeWords(block, atMs);
+      const wordKey = words.map(word => `${word.captionIndex}:${word.startOffset}-${word.endOffset}`).join(';') || 'base';
+      state.paintKey = key + '|' + wordKey;
+      state.activeWordOffsets = words;
+    }
+    if (block.length && preset !== 'none') paintMotion(state, block, preset, blocked);
+    states.push(state);
+  }
+  return { states, contextIndices };
+}
+
+/** One immutable caption snapshot can supply the preview's resting and motion
+ * clocks and the renderer's inline color tags. Never reuse it after an edit. */
+export function prepareCaptionTimeline(captions: CaptionSegment[], highlightWords = false) {
+  const paintSpans = highlightWords
+    ? captions.map((caption, index) => {
+      // Keep source indices stable without validating tracks that cannot paint.
+      if (!captionMotionTiming(caption, index)) return [];
+      return compileHighlightPlan(caption, 'measured-and-manual').spans;
+    })
+    : undefined;
+  function plan(appearance?: MotionSettings) {
+    if (!paintSpans && (!appearance?.motionPreset || appearance.motionPreset === 'none')) {
+      const states = plainCaptionStates(captions);
+      if (states) return { states, contextIndices: indexMotionEntrances([], captions.length).contextIndices };
+    }
+    return planIntervals(captions, paintSpans, appearance);
+  }
+  return { paintSpans, plan };
+}
+
+export function planCaptionRenderStates(captions: CaptionSegment[], highlightWords = false, appearance?: MotionSettings) {
+  return prepareCaptionTimeline(captions, highlightWords).plan(appearance).states;
 }

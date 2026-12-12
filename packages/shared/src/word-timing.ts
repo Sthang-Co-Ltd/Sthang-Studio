@@ -1,6 +1,6 @@
 import type { CaptionProject, CaptionSegment, TimedToken } from './index.js';
 import { captionRenderTime } from './caption-settings.js';
-import { segmentKhmerWords } from './khmer-word-segmentation.js';
+import { captionGraphemes, segmentKhmerWords } from './khmer-word-segmentation.js';
 import { highlightDisplayUnits } from './highlight-display-units.js';
 
 export type CaptionWordSource = 'aligned' | 'manual' | 'estimated';
@@ -114,12 +114,6 @@ function normalizeWordKey(value: string) {
     .replace(/[០-៩]/g, (digit) => KHMER_DIGITS[digit] ?? digit)
     .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
     .replace(/[\p{P}\p{S}\s]/gu, '');
-}
-
-let graphemeSegmenter: Intl.Segmenter | undefined;
-function captionGraphemes(text: string) {
-  graphemeSegmenter ??= new Intl.Segmenter('km', { granularity: 'grapheme' });
-  return graphemeSegmenter.segment(text);
 }
 
 function graphemeBoundaries(text: string) {
@@ -978,9 +972,8 @@ export function demoteRecoveredMarkedWordTiming(caption: CaptionSegment): Captio
 
 function preservedMarkedWords(before: CaptionSegment, after: CaptionSegment, words: CaptionWord[]): CaptionWord[] {
   if (before.text === after.text) return words;
-  const segmenter = new Intl.Segmenter('km', { granularity: 'grapheme' });
-  const oldParts = [...segmenter.segment(before.text)];
-  const newParts = [...segmenter.segment(after.text)];
+  const oldParts = [...captionGraphemes(before.text)];
+  const newParts = [...captionGraphemes(after.text)];
   let prefix = 0;
   while (prefix < oldParts.length && prefix < newParts.length && oldParts[prefix].segment === newParts[prefix].segment) prefix += 1;
   let suffix = 0;

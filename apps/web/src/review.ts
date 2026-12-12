@@ -121,7 +121,9 @@ function graphemeLength(value: string, counts: Map<string, number>) {
 
 interface CaptionTextMetrics {
   text: string;
+  trimmed: string;
   compactLength: number;
+  extraSpaces: boolean;
   longestLine: number;
   lineCount: number;
 }
@@ -134,9 +136,12 @@ function textMetrics(caption: CaptionSegment, counts: Map<string, number>): Capt
   const known = captionTextMetrics.get(caption);
   if (known?.text === caption.text) return known;
   const lines = caption.text.split(/\r?\n/);
+  const trimmed = caption.text.trim();
   const metrics = {
     text: caption.text,
-    compactLength: graphemeLength(caption.text.trim().replace(/\s+/g, ''), counts),
+    trimmed,
+    extraSpaces: /\s{2,}/.test(trimmed),
+    compactLength: graphemeLength(trimmed.replace(/\s+/g, ''), counts),
     longestLine: Math.max(0, ...lines.map((line) => graphemeLength(line, counts))),
     lineCount: lines.length,
   };
@@ -174,24 +179,31 @@ function addReason(target: Map<string, ReviewFinding>, captionId: string, severi
   if (severityRank[severity] < severityRank[existing.issue.severity]) existing.issue.severity = severity;
 }
 
-export function analyzeCaptions(
+export interface CaptionReview {
+  issues: ReviewIssue[];
+  issueMap: ReadonlyMap<string, ReviewIssue>;
+  queueIds: string[];
+  queueIndices: number[];
+  reviewedFlags: boolean;
+}
+
+export function deriveCaptionReview(
   captions: CaptionSegment[],
   vocabularyLines: string[],
   settings: QaProfileSettings = QA_PROFILES['khmer-tiktok-comfortable'],
   mediaDurationMs?: number,
-): ReviewIssue[] {
+): CaptionReview {
   const issues = new Map<string, ReviewFinding>();
-  const firstIndex = new Map<string, number>();
+  // Completion also counts flags that approval hides from Review and Export.
+  let suppressedFlag = false;
   const aliases = vocabularyAliases(vocabularyLines);
   const counts = new Map<string, number>();
 
   captions.forEach((caption, index) => {
-    // Keep findIndex's first-occurrence ordering even for duplicate IDs.
-    if (!firstIndex.has(caption.id)) firstIndex.set(caption.id, index);
-    const text = caption.text.trim();
+    const metrics = textMetrics(caption, counts);
+    const text = metrics.trimmed;
     const durationMs = caption.endMs - caption.startMs;
     const durationSeconds = Math.max(0.05, durationMs / 1000);
-    const metrics = textMetrics(caption, counts);
     const cps = metrics.compactLength / durationSeconds;
     const longestLine = metrics.longestLine;
 
@@ -204,8 +216,9 @@ export function analyzeCaptions(
         code: 'timing-estimated', label: 'Timing may be off', hint: 'Play it and check that the caption matches the voice.',
         params: {},
       });
-    } else if (!caption.approved && (caption.timingQuality === 'medium' || caption.timingSource === 'stt-split')) {
-      addReason(issues, caption.id, 'warning', 'Timing deserves a quick listen', {
+    } else if (caption.timingQuality === 'medium' || caption.timingSource === 'stt-split') {
+      if (caption.approved) suppressedFlag = true;
+      else addReason(issues, caption.id, 'warning', 'Timing deserves a quick listen', {
         code: 'timing-listen', label: 'Listen to check timing', hint: 'The timing is probably right. Play it once to confirm.',
         params: {},
       });
@@ -230,17 +243,24 @@ export function analyzeCaptions(
       code: 'too-many-lines', label: 'Too many lines', hint: `${metrics.lineCount} lines (target: ${settings.maxLines} or fewer).`,
       params: { count: metrics.lineCount, max: settings.maxLines },
     });
-    if (hasKhmer(text) && hasLatin(text) && !caption.approved) addReason(issues, caption.id, 'info', 'Khmer + English entity check', {
-      code: 'mixed-language', label: 'Check English words', hint: 'Khmer and English are mixed. Check that names and English words are spelled right.',
-      params: {},
-    });
-    if (!caption.approved && /\b(?:GPT|AI|API|LLM|[A-Z]{2,}|[A-Za-z]+[- ]?\d|\d+(?:\.\d+)+)\b/.test(text)) {
-      addReason(issues, caption.id, 'info', 'Name, acronym or version number', {
+    // Once we know at least one approval hid a flag, the remaining approved
+    // rows need only checks that can still appear in export.
+    const checkWording = !caption.approved || !suppressedFlag;
+    if (checkWording && hasKhmer(text) && hasLatin(text)) {
+      if (caption.approved) suppressedFlag = true;
+      else addReason(issues, caption.id, 'info', 'Khmer + English entity check', {
+        code: 'mixed-language', label: 'Check English words', hint: 'Khmer and English are mixed. Check that names and English words are spelled right.',
+        params: {},
+      });
+    }
+    if (checkWording && /\b(?:GPT|AI|API|LLM|[A-Z]{2,}|[A-Za-z]+[- ]?\d|\d+(?:\.\d+)+)\b/.test(text)) {
+      if (caption.approved) suppressedFlag = true;
+      else addReason(issues, caption.id, 'info', 'Name, acronym or version number', {
         code: 'name-or-number', label: 'Check names and numbers', hint: 'Contains a name, brand or number. Check that it is exact.',
         params: {},
       });
     }
-    if (/\s{2,}/.test(text)) addReason(issues, caption.id, 'warning', 'Repeated spaces', {
+    if (metrics.extraSpaces) addReason(issues, caption.id, 'warning', 'Repeated spaces', {
       code: 'extra-spaces', label: 'Extra spaces', hint: 'Remove extra spaces.',
       params: {},
     });
@@ -280,9 +300,60 @@ export function analyzeCaptions(
     });
   });
 
-  return [...issues.values()].map(({ issue }) => issue).sort((a, b) => {
-    const severity = severityRank[a.severity] - severityRank[b.severity];
-    if (severity) return severity;
-    return (firstIndex.get(a.captionId) ?? -1) - (firstIndex.get(b.captionId) ?? -1);
+  // A later duplicate can flag an earlier row or raise its severity. Group
+  // each ID once at its first occurrence, but queue every unapproved row.
+  const grouped: Record<ReviewSeverity, ReviewIssue[]> = { error: [], warning: [], info: [] };
+  const issueMap = new Map<string, ReviewIssue>();
+  const queueIds: string[] = [];
+  const queueIndices: number[] = [];
+  captions.forEach(({ id, approved }, index) => {
+    const finding = issues.get(id);
+    if (!finding) return;
+    if (!issueMap.has(id)) {
+      issueMap.set(id, finding.issue);
+      grouped[finding.issue.severity].push(finding.issue);
+    }
+    if (!approved) {
+      queueIds.push(id);
+      queueIndices.push(index);
+    }
   });
+  return {
+    issues: grouped.error.concat(grouped.warning, grouped.info),
+    issueMap, queueIds, queueIndices,
+    reviewedFlags: !queueIds.length && (suppressedFlag || issueMap.size > 0),
+  };
+}
+
+export function analyzeCaptions(...args: Parameters<typeof deriveCaptionReview>): ReviewIssue[] {
+  return deriveCaptionReview(...args).issues;
+}
+
+/** Keep an edited row mounted if its last flag clears while typing. */
+export function visibleReviewIndices(captions: CaptionSegment[], review: CaptionReview, editingRow: string | null) {
+  if (editingRow === null || review.issueMap.has(editingRow)) return review.queueIndices;
+  const indices: number[] = [];
+  captions.forEach(({ id, approved }, index) => {
+    if (!approved && (id === editingRow || review.issueMap.has(id))) indices.push(index);
+  });
+  return indices;
+}
+
+/** After approval, advance past the selected range or wrap to the first survivor. */
+export function reviewAfterApproval(
+  captions: CaptionSegment[],
+  firstIndex: ReadonlyMap<string, number>,
+  queue: readonly string[],
+  selected: ReadonlySet<string>,
+) {
+  // Only legacy duplicates need a separate last-occurrence index. Selection
+  // and row numbering continue to use the first occurrence.
+  const lastIndex = firstIndex.size === captions.length ? firstIndex
+    : new Map(captions.map(({ id }, index) => [id, index]));
+  let lastSelected = -1;
+  for (const id of selected) lastSelected = Math.max(lastSelected, lastIndex.get(id) ?? -1);
+  const remaining = queue.filter((id) => !selected.has(id));
+  const later = remaining.find((id) => (lastIndex.get(id) ?? -1) > lastSelected);
+  const nextId = later || remaining[0] || null;
+  return { nextId, wrapped: Boolean(nextId && !later), remainingCount: remaining.length };
 }

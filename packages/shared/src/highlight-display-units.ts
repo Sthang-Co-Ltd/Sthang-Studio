@@ -1,18 +1,17 @@
-import { segmentKhmerWords } from './khmer-word-segmentation.js';
+import { captionGraphemes, segmentKhmerWords } from './khmer-word-segmentation.js';
 
 export interface HighlightDisplayUnit {
   startOffset: number;
   endOffset: number;
 }
 
-const graphemeSegmenter = new Intl.Segmenter('km', { granularity: 'grapheme' });
 const spacing = /[\s\u200B]/u;
 const ignorable = /^[\s\p{P}\p{S}\p{Cf}]*$/u;
 const opening = /^[\p{Sc}\p{Ps}\p{Pi}]/u;
 const closing = /^[\p{Pe}\p{Pf}\p{Po}]/u;
 
 export function highlightDisplayUnits(text: string): HighlightDisplayUnit[] {
-  const graphemes = [...graphemeSegmenter.segment(text)];
+  const graphemes = [...captionGraphemes(text)];
   const words = segmentKhmerWords(text);
   const units: HighlightDisplayUnit[] = [];
   const starts = new Map<number, Intl.SegmentData>();

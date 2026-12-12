@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { CaptionSegment } from '../packages/shared/src/index.js';
 import {
   captionMotionContextIndices,
+  prepareCaptionTimeline,
   planCaptionRenderStates,
   type CaptionRenderState,
 } from '../packages/shared/src/caption-layout.js';
@@ -113,6 +114,24 @@ test('motion context keeps only selected cues and entrance blockers needed after
     assert.notEqual(geometryValue(stateAt(selectedOnly, 240, '0')!, preset), preset === 'rise' ? 0 : 1);
   }
   assert.deepEqual(captionMotionContextIndices(captions, [2], motion('fade')), [2]);
+});
+
+test('indexed entrances preserve direct blockers across unsorted, nested and equal-start cues', () => {
+  const captions = [
+    cue('target', 500, 1100), cue('spans earlier cues', 0, 540), cue('touching end', 200, 500),
+    cue('same start', 500, 510), cue('touching entrance', 660, 710), cue('transitive only', 0, 70),
+    cue('inside entrance', 654, 690), cue('blank', 540, 600, ' '), cue('collapsed', 520, 522),
+  ];
+  const timeline = prepareCaptionTimeline(captions);
+  for (const preset of ['rise', 'soft-pop'] as const) {
+    const { contextIndices, states } = timeline.plan(motion(preset));
+    assert.deepEqual(contextIndices([0, 0, -1, 99, 1.2]), [0, 1, 3, 6]);
+    assert.deepEqual(contextIndices([3]), [3], 'an instant target has no entrance');
+    assert.deepEqual(contextIndices([3, 0]), [0, 1, 3, 6]);
+    assertNeutralGeometry(stateAt(states, 600, '0')!, preset);
+  }
+  assert.deepEqual(timeline.plan(motion('fade')).contextIndices([0]), [0]);
+  assert.deepEqual(timeline.plan(motion('rise', 0)).contextIndices([0]), [0]);
 });
 
 test('a 10ms zero-motion cue still blocks the selected Rise or Soft Pop entrance', () => {

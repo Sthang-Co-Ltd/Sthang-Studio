@@ -1,3 +1,12 @@
+// Reuse ICU's locale rules. Each .segment() call still owns its input text.
+let graphemes: Intl.Segmenter | undefined;
+let wordSegmenter: Intl.Segmenter | undefined;
+
+export function captionGraphemes(text: string) {
+  graphemes ??= new Intl.Segmenter('km', { granularity: 'grapheme' });
+  return graphemes.segment(text);
+}
+
 const KHMER_WORD_END = /[\u1780-\u17D3\u17DD](?:[\t\p{Zs}\u200B]*\u17D7)*$/u;
 const REPETITION_SIGNS = /^\u17D7+$/u;
 const INLINE_SPACING = /^[\t\p{Zs}\u200B]+$/u;
@@ -9,7 +18,8 @@ export function endsWithKhmerWord(text: string) {
 /** ICU may make the Khmer repetition sign a word of its own. Keep it with
  * its preceding Khmer word, including any original inline separator. */
 export function segmentKhmerWords(text: string): Intl.SegmentData[] {
-  const segments = [...new Intl.Segmenter('km', { granularity: 'word' }).segment(text)];
+  wordSegmenter ??= new Intl.Segmenter('km', { granularity: 'word' });
+  const segments = [...wordSegmenter.segment(text)];
   if (!text.includes('\u17D7')) return segments;
 
   const words: Intl.SegmentData[] = [];

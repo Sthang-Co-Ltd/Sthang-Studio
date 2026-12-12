@@ -1,12 +1,12 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import { normalizeCaptionAppearance, planCaptionRenderStates, resolveCaptionMotionGeometry, resolveVideoDimensions, type CaptionAppearance, type CaptionProject, type CaptionSegment, type CaptionRenderState, type VideoResolutionPreset } from '@kcs/shared';
+import { normalizeCaptionAppearance, prepareCaptionTimeline, resolveCaptionMotionGeometry, resolveVideoDimensions, type CaptionAppearance, type CaptionProject, type CaptionSegment, type CaptionRenderState, type VideoResolutionPreset } from '@kcs/shared';
 import { captionPreviewPaintKey, captionPreviewReplayStates, captionPreviewStateIndex, containedVideoFrame } from '../caption-preview-plan';
 import { captionMotionCompositeStyle, captionPreviewMode, captionPreviewRequestTime, pausedExactRampTail, planMotionPlaybackStates, singleCueMotion, type CaptionPreviewMode } from '../caption-preview-motion';
 import { exactAnchorTransform, handoffWeights } from '../caption-motion-handoff';
 import { normalizeMediaTimeMs } from '../caption-navigation';
 import { admitPreviewSessionBatch, decodePreviewBatch, MAX_CACHED_PREVIEW_BYTES, MAX_DECODE_BYTES, PREFETCH_PRESSURE_BYTES, previewFrameLimit, reservePreviewCache, type ImageFrame } from '../native-preview-cache';
-import { captionPreviewIdentities, captionPreviewSelection, captionPreviewTransform } from '../caption-preview-interaction';
+import { captionPreviewIdentities, captionPreviewTransform } from '../caption-preview-interaction';
 import { estimateNativePreviewLatencyMs, leadingNativePreviewModeBatch, planNativePreviewBatch, planNativePreviewCatchup, nativePreviewCatchupTimeoutMs, retainNativePreviewPrefetch, retainNativePreviewStream, shouldRequestNativePreviewCatchup, nativePreviewWindow, streamBatchLimit } from '../native-preview-scheduler';
 import { isNativePreviewStream, parseStreamCapabilityHeader, receiveNativePreviewBatch } from '../native-preview-stream';
 import { ApiRequestError } from '../api';
@@ -135,10 +135,14 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
   const motionDurationMs = normalizedAppearance.motionDurationMs;
   const motionActive = Boolean(motionPreset && motionPreset !== 'none');
   const temporalPaint = highlightWords || motionActive;
-  const baseStates = useMemo(() => planCaptionRenderStates(captions, highlightWords), [captions, highlightWords]);
-  const exactStates = useMemo(() => motionActive ? planCaptionRenderStates(captions, highlightWords, { motionPreset, motionDurationMs }) : baseStates,
-    [baseStates, captions, highlightWords, motionActive, motionPreset, motionDurationMs]);
-  const playbackStates = useMemo(() => motionActive ? planMotionPlaybackStates(exactStates, baseStates) : exactStates, [motionActive, exactStates, baseStates]);
+  const timeline = useMemo(() => prepareCaptionTimeline(captions, highlightWords), [captions, highlightWords]);
+  const base = useMemo(() => timeline.plan(), [timeline]);
+  const { states: exactStates, contextIndices } = useMemo(
+    () => motionActive ? timeline.plan({ motionPreset, motionDurationMs }) : base,
+    [base, timeline, motionActive, motionPreset, motionDurationMs],
+  );
+  const playbackStates = useMemo(() => motionActive ? planMotionPlaybackStates(exactStates, base.states) : exactStates,
+    [motionActive, exactStates, base]);
   // The parent's ordinary HTMLMediaElement timeupdate callback can be spaced
   // roughly a quarter-second apart. Spoken words can be much shorter. Sample
   // the actual video clock when this component renders and request a local
@@ -166,8 +170,10 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
   const payload = useMemo(() => ({ resolution, appearance: normalizedAppearance }), [normalizedAppearance, resolution]);
   const lookSignature = useMemo(() => JSON.stringify([project.id, project.media.filename, project.media.size, resolution, normalizedAppearance, fontRevision]),
     [project.id, project.media.filename, project.media.size, resolution, normalizedAppearance, fontRevision]);
-  const exactIdentities = useMemo(() => captionPreviewIdentities(captions, focusMask, normalizedAppearance, 'exact'), [captions, focusMask, normalizedAppearance]);
-  const restingIdentities = useMemo(() => captionPreviewIdentities(captions, focusMask, normalizedAppearance, 'resting'), [captions, focusMask, normalizedAppearance]);
+  const exactIdentities = useMemo(() => captionPreviewIdentities(captions, focusMask, normalizedAppearance, 'exact', contextIndices),
+    [captions, focusMask, normalizedAppearance, contextIndices]);
+  const restingIdentities = useMemo(() => captionPreviewIdentities(captions, focusMask, normalizedAppearance, 'resting', contextIndices),
+    [captions, focusMask, normalizedAppearance, contextIndices]);
   const keyOf = (target: CaptionRenderState) => (captionPreviewMode(target) === 'resting' ? restingIdentities : exactIdentities).keyOf(target);
   const contentKey = state?.key ? keyOf(state) : '';
   const anchorKey = contentKey || String(state?.atMs ?? -1);
@@ -439,18 +445,10 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       const controller = new AbortController();
       // Bound resting warm-up to one native batch. Normal playback loads the
       // tail rather than pinning every word paint in a long selected cue.
-      const restingOpening: CaptionRenderState[] = [];
-      if (motionActive) {
-        const seen = new Set<string>();
-        for (const state of playbackStates) {
-          if (state.atMs >= endMs || restingOpening.length >= REPLAY_RESTING_OPENING_LIMIT) break;
-          if (!state.key || state.endMs <= startMs || captionPreviewMode(state) !== 'resting') continue;
-          const key = restingIdentities.keyOf(state);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          restingOpening.push(state);
-        }
-      }
+      const restingOpening = motionActive ? captionPreviewReplayStates(
+        playbackStates, startMs, endMs, REPLAY_RESTING_OPENING_LIMIT,
+        state => captionPreviewMode(state) === 'resting' ? restingIdentities.keyOf(state) : undefined,
+      ) : [];
       const replayPaints = [
         { mode: 'exact' as const, states: selected, identities: exactIdentities },
         { mode: 'resting' as const, states: restingOpening, identities: restingIdentities },
@@ -488,7 +486,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
             const samples = batch.map((state) => ({ ...state, atMs: captionPreviewRequestTime(state) }));
             const response = await fetch(`/api/video-export/${encodeURIComponent(project.id)}/preview`, {
               method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, signal: controller.signal,
-              body: JSON.stringify({ ...payload, ...captionPreviewSelection(captions, batch, focusMask, payload.appearance),
+              body: JSON.stringify({ ...payload, ...identities.selection(batch),
                 timesMs: samples.map((state) => state.atMs), ...(mode === 'resting' ? { paint: mode } : {}) }),
             });
             observeCapability(response);
@@ -750,7 +748,7 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
         try {
           const response = await fetch(`/api/video-export/${encodeURIComponent(project.id)}/preview`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', Accept: request.streaming ? 'application/x-ndjson, application/json' : 'application/json' }, signal: controller.signal,
-            body: JSON.stringify({ ...payload, ...captionPreviewSelection(captions, missing, focusMask, payload.appearance),
+            body: JSON.stringify({ ...payload, ...identities.selection(missing),
               timesMs: samples.map((item) => item.atMs), ...(mode === 'resting' ? { paint: mode } : {}) }),
           });
           observeCapability(response);

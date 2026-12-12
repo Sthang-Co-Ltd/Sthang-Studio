@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_CAPTION_APPEARANCE as a, planCaptionRenderStates } from '@kcs/shared';
+import { DEFAULT_CAPTION_APPEARANCE as a, planCaptionRenderStates, prepareCaptionTimeline } from '@kcs/shared';
 import { captionPreviewIdentities, captionPreviewSelection, captionPreviewTransform } from '../apps/web/src/caption-preview-interaction.js';
 import { admitPreviewBatch, decodePreviewBatch, previewFrameLimit } from '../apps/web/src/native-preview-cache.js';
 import { PreviewPngReader, previewSeedPacket, previewSample } from '../apps/server/src/services/persistent-caption-preview.js';
@@ -31,6 +31,31 @@ test('a cache identity follows the local cue, temporal paint and focus selection
   const identities = captionPreviewIdentities(captions, undefined, fade);
   assert.notEqual(identities.keyOf(motion[0]), identities.keyOf(motion[1]));
   assert.equal(new Set(motion.map(identities.keyOf)).size, new Set(motion.map((s) => s.paintKey)).size);
+});
+
+test('motion frame identities and native requests share the prepared overlap index', () => {
+  const look = { ...a, motionPreset: 'rise' as const, motionDurationMs: 160 };
+  let unrelatedReads = 0;
+  const captions = [
+    { id: 'target', text: 'Target', startMs: 400, endMs: 900 },
+    { id: 'past', text: 'Blocker', startMs: 200, endMs: 420 },
+    { id: 'other', get text() { unrelatedReads++; return 'Other'; }, startMs: 1000, endMs: 1500 },
+  ];
+  const { states, contextIndices } = prepareCaptionTimeline(captions).plan(look);
+  const visible = states.filter(state => state.key === '0');
+  assert.ok(visible.length > 2);
+  unrelatedReads = 0;
+  for (const mode of ['exact', 'resting'] as const) {
+    const identities = captionPreviewIdentities(captions, [0, 2], look, mode, contextIndices);
+    for (const state of visible) {
+      assert.ok(identities.needsFocus(state));
+      assert.ok(identities.keyOf(state).includes('Blocker'));
+    }
+    const request = identities.selection(visible);
+    assert.deepEqual(request.captions.map(caption => caption.text), ['Target', 'Blocker']);
+    assert.deepEqual(request.focusIndices, [0]);
+  }
+  assert.equal(unrelatedReads, 0);
 });
 
 test('cache limits follow output area and focus-masked frames require their own bounds', async () => {

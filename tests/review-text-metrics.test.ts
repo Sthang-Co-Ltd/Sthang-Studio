@@ -1,11 +1,82 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CaptionSegment, QaProfileSettings } from '@kcs/shared';
-import { analyzeCaptions, QA_PROFILES } from '../apps/web/src/review.js';
+import { analyzeCaptions, deriveCaptionReview, QA_PROFILES, reviewAfterApproval, visibleReviewIndices } from '../apps/web/src/review.js';
+import { captionIndices } from '../apps/web/src/caption-selection.js';
 
 const settings = QA_PROFILES['khmer-tiktok-comfortable'];
 const cue = (id: string, text: string, startMs = 200, endMs = 1800): CaptionSegment =>
   ({ id, text, startMs, endMs, timingQuality: 'high', timingSource: 'stt', approved: false });
+
+test('Review groups findings by severity and first ID, but queues unapproved rows in draft order', () => {
+  const rows = [
+    cue('info', 'AI', 0, 1000),
+    cue('twin', 'first', 1200, 2200),
+    cue('error', '', 2400, 3400),
+    { ...cue('twin', '', 3600, 4600), approved: true },
+    cue('twin', 'other', 4800, 5800),
+    cue('warning', 'two  spaces', 6000, 7000),
+  ];
+  const review = deriveCaptionReview(rows, []);
+  assert.deepEqual(review.issues.map(({ captionId }) => captionId), ['twin', 'error', 'warning', 'info']);
+  assert.equal(review.issueMap.size, 4);
+  for (const issue of review.issues) assert.equal(review.issueMap.get(issue.captionId), issue);
+  assert.deepEqual(review.queueIds, ['info', 'twin', 'error', 'twin', 'warning']);
+  assert.deepEqual(review.queueIndices, [0, 1, 2, 4, 5]);
+  assert.equal(review.reviewedFlags, false);
+  assert.equal(visibleReviewIndices(rows, review, 'twin'), review.queueIndices);
+});
+
+test('approval advances by last occurrence, including duplicate IDs and wrapped remaining counts', () => {
+  const advance = (ids: string[], selected: string[]) => {
+    const rows = ids.map((id) => cue(id, ''));
+    return reviewAfterApproval(rows, captionIndices(rows), ids, new Set(selected));
+  };
+  assert.deepEqual(advance(['a', 'b', 'c'], ['b', 'a']), { nextId: 'c', wrapped: false, remainingCount: 1 });
+  assert.deepEqual(advance(['a', 'b', 'c'], ['c']), { nextId: 'a', wrapped: true, remainingCount: 2 });
+  assert.deepEqual(advance(['a', 'b', 'a', 'c'], ['a']), { nextId: 'c', wrapped: false, remainingCount: 2 });
+  assert.deepEqual(advance(['a', 'b', 'c', 'a'], ['b']), { nextId: 'a', wrapped: false, remainingCount: 3 });
+  assert.deepEqual(advance(['a', 'b', 'a'], ['b', 'a']), { nextId: null, wrapped: false, remainingCount: 0 });
+});
+
+test('approval-only flags count toward completion without entering Review or Export', () => {
+  for (const row of [
+    cue('a', 'ខ្មែរ words'),
+    cue('a', 'AI'),
+    { ...cue('a', 'check'), timingQuality: 'medium' as const },
+    { ...cue('a', 'check'), timingSource: 'stt-split' as const },
+  ]) {
+    const approved = { ...row, approved: true };
+    const review = deriveCaptionReview([approved], []);
+    assert.deepEqual(review.issues, []);
+    assert.equal(review.issueMap.size, 0);
+    assert.deepEqual(review.queueIds, []);
+    assert.equal(review.reviewedFlags, true);
+    const pending = deriveCaptionReview([row], []);
+    assert.deepEqual(pending.queueIds, ['a']);
+    assert.equal(pending.reviewedFlags, false);
+  }
+  const clean = { ...cue('a', 'ok'), approved: true };
+  assert.equal(deriveCaptionReview([clean], []).reviewedFlags, false);
+  assert.equal(deriveCaptionReview([], []).reviewedFlags, false);
+  const persistent = deriveCaptionReview([{ ...clean, text: '' }], []);
+  assert.equal(persistent.issueMap.get('a')?.severity, 'error');
+  assert.equal(persistent.reviewedFlags, true);
+});
+
+test('editing keeps cleared unapproved twins visible without adding them to the decision queue', () => {
+  const rows = [
+    cue('edit', 'first', 0, 1000),
+    cue('flag', 'AI', 1200, 2200),
+    { ...cue('edit', 'second', 2400, 3400), approved: true },
+    cue('edit', 'third', 3600, 4600),
+  ];
+  const review = deriveCaptionReview(rows, []);
+  assert.deepEqual(visibleReviewIndices(rows, review, 'edit'), [0, 1, 3]);
+  assert.equal(visibleReviewIndices(rows, review, null), review.queueIndices);
+  assert.deepEqual(review.queueIndices, [1]);
+  assert.deepEqual(review.queueIds, ['flag']);
+});
 
 // Fresh identities cannot hit the object cache. Compare every warm mutation with
 // that uncached calculation, including full ordering, severity and exact reasons.
@@ -112,6 +183,11 @@ test('warm single-cue changes in a heavy project resegment only changed text', (
   captions[500].startMs += 10; captions[501].approved = true;
   analyzeCaptions(captions, [], settings, 3_000_000);
   assert.equal(calls, 0);
+  for (const caption of captions) caption.approved = true;
+  const completed = deriveCaptionReview(captions, [], settings, 3_000_000);
+  assert.equal(completed.reviewedFlags, true);
+  assert.equal(completed.queueIds.length, 0);
+  assert.equal(calls, 0, 'completion must not resegment unapproved copies of the draft');
 });
 
 test('randomized cached mutation sequences equal fresh-identity analysis', () => {

@@ -4,16 +4,22 @@ export function captionPreviewPaintKey(state: CaptionRenderState) {
   return state.paintKey || state.key;
 }
 
-export function captionPreviewStateIndex(states: CaptionRenderState[], timeMs: number) {
+// Both playback and replay use a sorted, half-open timeline. A replay may
+// begin before the first interval or inside a gap.
+function firstEndingAfter(states: readonly CaptionRenderState[], timeMs: number) {
   let low = 0;
-  let high = states.length - 1;
-  while (low <= high) {
+  let high = states.length;
+  while (low < high) {
     const mid = (low + high) >>> 1;
-    if (timeMs < states[mid].atMs) high = mid - 1;
-    else if (timeMs >= states[mid].endMs) low = mid + 1;
-    else return mid;
+    if (states[mid].endMs <= timeMs) low = mid + 1;
+    else high = mid;
   }
-  return -1;
+  return low;
+}
+
+export function captionPreviewStateIndex(states: readonly CaptionRenderState[], timeMs: number) {
+  const index = firstEndingAfter(states, timeMs);
+  return index < states.length && states[index].atMs <= timeMs ? index : -1;
 }
 
 /** Collect at most eight missing drawable paint states from a nonnegative state index.
@@ -40,16 +46,21 @@ export function captionPreviewLookahead(
   return wanted;
 }
 
-/** Explicit Replay prepares at most two eight-frame requests from its opening. */
-export function captionPreviewReplayStates(states: readonly CaptionRenderState[], startMs: number, endMs: number) {
+/** Exact replay prepares at most two eight-frame requests. Resting playback
+ * supplies its own smaller limit and excludes exact overlap frames. */
+export function captionPreviewReplayStates(
+  states: readonly CaptionRenderState[], startMs: number, endMs: number,
+  limit = 16, keyOf: (state: CaptionRenderState) => string | undefined = captionPreviewPaintKey,
+) {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return [];
   const selected: CaptionRenderState[] = [];
   const seen = new Set<string>();
-  for (const state of states) {
-    if (state.atMs >= endMs || selected.length >= 16) break;
-    if (!state.key || state.endMs <= startMs) continue;
-    const key = captionPreviewPaintKey(state);
-    if (seen.has(key)) continue;
+  for (let i = firstEndingAfter(states, startMs); i < states.length && selected.length < limit; i++) {
+    const state = states[i];
+    if (state.atMs >= endMs) break;
+    if (!state.key) continue;
+    const key = keyOf(state);
+    if (!key || seen.has(key)) continue;
     seen.add(key);
     selected.push(state);
   }
