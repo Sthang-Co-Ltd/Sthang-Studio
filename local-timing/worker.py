@@ -261,7 +261,9 @@ def phonetic_words(lines, tokenize_phonemize, intersperse, vocabs):
     leading = []
     for owner, line in enumerate(lines):
         for item in tokenize_phonemize(line):
-            if len(item) == 2:
+            # KFA can also return (text, "", []) for an unpronounced token.
+            # merge_words skips empty runs, so keep its text without adding a boundary.
+            if len(item) == 2 or (item[1] == "" and not item[2]):
                 # A non-acoustic prefix belongs to the first measured word.
                 # Later continuations retain KFA's preceding-word ownership.
                 (words[-1][2] if words else leading).append(item[0])

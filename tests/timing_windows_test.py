@@ -27,6 +27,13 @@ def variant(name, start_ms, end_ms, lines):
 
 
 class TimingWindowTests(unittest.TestCase):
+    def test_empty_pronunciations_keep_text_without_extra_words_or_ids(self):
+        items = {"silent": [("xx", "", [])], "first": [("A", "a", [1])], "last": [("B", "b", [2])]}
+        lines = ["silent", "first", "silent", "silent", "last", "silent"]
+        actual = worker.phonetic_words(lines, items.get, lambda seq, _: seq, {"|": 3})
+        self.assertEqual(actual, ("ab", [1, 2], [("a", 1, ["xx", "A", "xx", "xx"]), ("b", 4, ["B", "xx"])]))
+        self.assertEqual(worker.phonetic_words(["silent"], items.get, lambda seq, _: seq, {"|": 3}), ("", [], []))
+
     def test_prefix_uses_first_acoustic_owner_and_punctuation_alone_has_no_ids(self):
         items = {"quote": [("«", None)], "word": [("សួស្តី", "s", [1]), ("»", None)]}
         phonetic, ids, words = worker.phonetic_words(["quote", "word"], items.get, lambda seq, _: seq, {"|": 2})
@@ -142,6 +149,20 @@ class InstalledKfaWindowTests(unittest.TestCase):
         _, interior = worker.align_window_variant(self.emission, self.pcm, self.clock, sliced, BUDGETS)
         self.assertEqual([(row["startFrame"], row["endFrame"]) for row in interior],
                          [(row["startFrame"], row["endFrame"]) for row in words])
+
+    def test_empty_pronunciations_preserve_full_and_window_timing(self):
+        # KFA 0.2.0 returns ("xx", "", []) for this Latin token.
+        texts = ["xx", self.texts[0], "xx", *self.texts[1:]]
+        baseline = worker.align_kfa_emission(self.emission, self.n, self.rate, "\n".join(self.texts))
+        actual = worker.align_kfa_emission(self.emission, self.n, self.rate, "\n".join(texts))
+        self.assertEqual(actual[0][0], "xxសួស្តីxx!")
+        self.assertEqual([row[1:] for row in actual], [row[1:] for row in baseline])
+
+        request = {**self.full, "lines": [line(text) for text in texts]}
+        attempt, words = worker.align_window_variant(self.emission, self.pcm, self.clock, request, BUDGETS)
+        self.assertEqual(attempt["result"], "ok")
+        self.assertEqual([(word["line"], word["text"]) for word in words],
+                         [(1, "xxសួស្តីxx!"), *((owner + 2, text) for owner, text in self.expected[1:])])
 
     def test_classifies_short_budget_and_no_fit_before_returning_words(self):
         variants = [
