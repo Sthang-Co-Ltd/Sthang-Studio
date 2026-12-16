@@ -48,6 +48,7 @@ export function GenerationOptions({ value = 'automatic', disabled, saving, expan
       <strong>{t('accuracy.aiOptions')}</strong>
       <span className="generation-current-model"><ModelMark model={value} />{labels[value]}</span>
       <ChevronDown className="generation-options-chevron" size={16} aria-hidden="true" />
+      {changed && <span className="generation-unapplied">{t(saving ? 'accuracy.savingModel' : 'accuracy.unappliedModel')}</span>}
     </summary>
     <div className="generation-options-body">
       <fieldset disabled={disabled || saving} aria-describedby={`${id}-help ${id}-status`}>
@@ -55,17 +56,20 @@ export function GenerationOptions({ value = 'automatic', disabled, saving, expan
         {(Object.keys(labels) as CaptionGenerationModel[]).map((model) => (
           <label className="generation-model-choice" key={model}>
             <input type="radio" name={id} value={model} checked={choice === model}
+              aria-labelledby={`${id}-${model}`} aria-describedby={model === value || model === choice ? `${id}-${model}-state` : undefined}
               onChange={() => setDraft(model === value ? null : model)} />
             <ModelMark model={model} />
-            {labels[model]}
-            {choice === model && <Check className="generation-model-check" size={16} aria-hidden="true" />}
+            <span id={`${id}-${model}`} className="generation-model-name">{labels[model]}</span>
+            {model === value ? <small id={`${id}-${model}-state`} className="generation-model-saved">
+              <Check className="generation-model-check" size={14} aria-hidden="true" />{t('accuracy.savedChoice')}
+            </small> : model === choice && <small id={`${id}-${model}-state`} className="generation-model-draft">{t('accuracy.draftChoice')}</small>}
           </label>
         ))}
       </fieldset>
       <p id={`${id}-help`}>{choice === 'automatic' ? t('accuracy.automaticHelp') : t('accuracy.explicitModelHelp')}</p>
       <div className="generation-options-footer">
         <span id={`${id}-status`} role="status">
-          {changed ? (saving ? t('accuracy.savingModel') : t('accuracy.unappliedModel')) : t('accuracy.modelSaved')}
+          {changed ? (saving ? t('accuracy.savingModel') : t('accuracy.stillUsing', { model: labels[value] })) : t('accuracy.modelSaved')}
         </span>
         <button type="button" className="generation-model-apply" aria-disabled={!canApply} onClick={applyModel}>{t('accuracy.applyModel')}</button>
       </div>

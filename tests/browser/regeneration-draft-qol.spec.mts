@@ -46,10 +46,10 @@ async function activity(page: Page) {
   await page.getByRole('menuitem', { name: /Processing jobs/ }).click();
   return page.getByRole('dialog', { name: 'Activity', exact: true });
 }
-async function openInitialComparison(page: Page) {
+async function openInitialComparison(page: Page, expected = 'សំណើ Khmer proposal') {
   const panel = await activity(page);
   await panel.locator('article').filter({ hasText: 'Initial take ready' }).getByRole('button', { name: 'Open result', exact: true }).click();
-  await expect(wording(page)).toHaveValue('សំណើ Khmer proposal');
+  await expect(wording(page)).toHaveValue(expected);
 }
 async function openComparison(page: Page) {
   await openProject(page); await openInitialComparison(page);
@@ -164,14 +164,14 @@ test('empty wording preserves deliberate Keep current and timing-only decisions'
   await keptEvidence(page, before);
 });
 
-test('opening a comparison from Home Activity reveals its heading and Close tool returns to Tools on a phone', async ({ page }) => {
+test('opening a comparison from Home Activity reveals its heading and Back to editor returns to Tools on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 760 });
   await page.goto('/');
   await page.locator('.home-tools').getByRole('button', { name: /^Activity/ }).press('Enter');
   await page.getByRole('dialog', { name: 'Activity', exact: true }).getByRole('button', { name: 'Open result', exact: true }).press('Enter');
   const heading = page.getByRole('group', { name: 'Compare captions workspace', exact: true });
   await visibleFocus(heading);
-  await heading.getByRole('button', { name: 'Close tool', exact: true }).press('Enter');
+  await heading.getByRole('button', { name: 'Back to editor', exact: true }).press('Enter');
   await expect(dock(page)).toHaveCount(0);
   await visibleFocus(page.getByLabel('Open project tools', { exact: true }));
   expect(actions).toEqual([]);
@@ -306,4 +306,172 @@ test('an unchanged submitted comparison still opens its completed refinement aut
   await expect(wording(page)).toHaveValue('សំណើថ្មី New completed take');
   await expect(dock(page).getByText('Re-timed your wording', { exact: true })).toBeVisible();
   expect(actions).toEqual([]); await keptEvidence(page, before);
+});
+
+for (const method of ['Back', 'Escape'] as const) {
+  test(`${method} leaves the take undecided and restores the same Review cue`, async ({ page }) => {
+    await openProject(page);
+    const captions = structuredClone(state.projects[0].captions);
+    await page.locator('[data-stage="review"]').click();
+    const review = page.getByRole('complementary', { name: 'Review workspace', exact: true });
+    await review.getByRole('button', { name: 'Skip', exact: true }).click();
+    await expect(review.locator('.review-caption-text')).toHaveText(captions[1].text);
+    await openInitialComparison(page);
+    const back = page.getByRole('button', { name: 'Back to Review', exact: true });
+    await expect(back).toHaveAttribute('aria-keyshortcuts', 'Escape');
+    await wording(page).fill(revisedWording);
+    await refine(page).click();
+    await hint(page).fill(revisedHint);
+    await dock(page).getByRole('button', { name: 'Current', exact: true }).click();
+    await dock(page).getByRole('button', { name: 'Loop', exact: true }).click();
+    if (method === 'Back') await back.click();
+    else {
+      await wording(page).press('Shift+Escape');
+      await wording(page).dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+      await expect(wording(page)).toBeFocused();
+      await wording(page).press('Escape');
+    }
+    await expect(dock(page)).toHaveCount(0);
+    await visibleFocus(review.locator('.inspector-heading'));
+    await expect(review.locator('.review-caption-text')).toHaveText(captions[1].text);
+    await openInitialComparison(page, revisedWording);
+    await refine(page).click();
+    await expect(hint(page)).toHaveValue(revisedHint);
+    await expect(dock(page).getByRole('button', { name: 'Current', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(dock(page).getByRole('button', { name: 'Loop', exact: true })).toHaveAttribute('aria-pressed', 'false');
+    expect(actions).toEqual([]);
+    expect(state.projects[0].captions).toEqual(captions);
+  });
+}
+
+test('a reopened result never inherits a comparison draft from replaced media', async ({ page }) => {
+  await openComparison(page);
+  await wording(page).fill(revisedWording);
+  await refine(page).click(); await hint(page).fill(revisedHint);
+  await wording(page).press('Escape');
+  await expect(dock(page)).toHaveCount(0);
+  state.projects[0].media = { ...state.projects[0].media, filename: 'replacement.mp4', url: '/media/replacement.mp4' };
+  await openInitialComparison(page);
+  await expect(page.locator('video')).toHaveAttribute('src', '/media/replacement.mp4');
+  await refine(page).click();
+  await expect(hint(page)).toHaveValue('Initial hint');
+  expect(actions).toEqual([]);
+});
+
+for (const [width, field] of [[1440, 'wording'], [390, 'hint']] as const) {
+  test(`decoder failure and retry preserve live comparison ${field} and selection at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    let preparations = 0;
+    await page.route('**/api/media-preview/landscape*', route => {
+      const preparing = route.request().method() === 'POST';
+      if (preparing) preparations++;
+      return route.fulfill({ json: { source: 'landscape.mp4', videoCodec: 'h264', progress: 0, state: preparing ? 'failed' : 'original' } });
+    });
+    await openComparison(page);
+    const captions = structuredClone(state.projects[0].captions);
+    await wording(page).fill(revisedWording);
+    await refine(page).click(); await hint(page).fill(revisedHint);
+    const current = dock(page).getByRole('button', { name: 'Current', exact: true });
+    const loop = dock(page).getByRole('button', { name: 'Loop', exact: true });
+    await current.click();
+    if (field === 'wording') await loop.click();
+    const active = field === 'wording' ? wording(page) : hint(page);
+    await active.focus();
+    await active.evaluate((node: HTMLTextAreaElement | HTMLInputElement) => node.setSelectionRange(1, 4, 'backward'));
+    const expectDraft = async () => {
+      await expect(active).toBeFocused();
+      expect(await active.evaluate((node: HTMLTextAreaElement | HTMLInputElement) =>
+        [node.selectionStart, node.selectionEnd, node.selectionDirection])).toEqual([1, 4, 'backward']);
+      await expect(wording(page)).toHaveValue(revisedWording);
+      await expect(hint(page)).toHaveValue(revisedHint);
+      await expect(current).toHaveAttribute('aria-pressed', 'true');
+      await expect(loop).toHaveAttribute('aria-pressed', field === 'wording' ? 'false' : 'true');
+      await expect(dock(page).locator('.proposed-wording dd')).toHaveText('សំណើ Khmer proposal');
+      expect(actions).toEqual([]);
+      expect(state.projects[0].captions).toEqual(captions);
+    };
+    // Break one actual media response, not the React event handler. Chromium
+    // rejects the bytes, then the normal fixture serves the replacement player.
+    await page.route('**/media/landscape.mp4', route =>
+      route.fulfill({ contentType: 'video/mp4', body: 'not an mp4' }), { times: 1 });
+    await page.locator('video').evaluate((video: HTMLVideoElement) => video.load());
+    await expect.poll(() => page.locator('video').evaluate((video: HTMLVideoElement) => video.error?.code)).toBe(4);
+    await expect.poll(() => preparations).toBe(1);
+    await expectDraft();
+    await page.getByRole('button', { name: 'Retry playback', exact: true }).click();
+    await expect(page.locator('.source-media-status')).toHaveCount(0);
+    await expect.poll(() => page.locator('video').evaluate((video: HTMLVideoElement) =>
+      video.readyState >= 2 && !video.error && video.paused)).toBe(true);
+    await expectDraft();
+    expect(await page.evaluate(() => {
+      const [previousPlayer, captionsList] = (window as any).__regenDraftNodes;
+      return previousPlayer !== document.querySelector('video') && captionsList === document.querySelector('.caption-list');
+    })).toBe(true);
+  });
+}
+
+for (const [button, mode] of [['Use edited version', 'all'], ['Keep current', 'reject']] as const) {
+  test(`pending ${mode} does not turn Back or Escape into a second decision`, async ({ page }) => {
+    const gate = deferred();
+    await page.route('**/regeneration-proposals/q-main/apply', async route => {
+      actions.push(route.request().postDataJSON());
+      await gate.promise;
+      await route.fulfill({ status: 503, json: { error: 'Synthetic decision error' } });
+    });
+    try {
+      await openComparison(page);
+      await wording(page).fill(revisedWording);
+      await dock(page).getByRole('button', { name: button, exact: true }).click();
+      await expect.poll(() => actions.length).toBe(1);
+      await expect(wording(page)).not.toBeEditable();
+      await expect(page.locator('[data-workspace-close]')).toBeDisabled();
+      for (const stage of ['review', 'export']) await expect(page.locator(`[data-stage="${stage}"]`)).toBeDisabled();
+      for (const name of ['Keep current', 'Use part', 'Use edited version']) {
+        await expect(dock(page).getByRole('button', { name, exact: true })).toBeDisabled();
+      }
+      await wording(page).press('Escape');
+      await expect(dock(page)).toBeVisible();
+      gate.release();
+      await expect(wording(page)).toBeEditable();
+      await expect(wording(page)).toHaveValue(revisedWording);
+      await expect(page.locator('[data-workspace-close]')).toBeEnabled();
+      expect(actions).toEqual([mode === 'reject' ? { mode } : { mode, editedText: revisedWording }]);
+    } finally { gate.release(); }
+  });
+}
+
+test('Compare R auditions its own take, then returns R to the selected Review cue', async ({ page }) => {
+  state.profile.preferences.reviewPreRollMs = 100;
+  state.profile.preferences.autoPlayNextReview = false;
+  state.profile.preferences.autoLoopReview = false;
+  await openProject(page);
+  await page.locator('[data-stage="review"]').click();
+  const review = page.getByRole('complementary', { name: 'Review workspace', exact: true });
+  await review.getByRole('button', { name: 'Skip', exact: true }).click();
+  const selected = state.projects[0].captions[1];
+  await expect(review.locator('.review-caption-text')).toHaveText(selected.text);
+  await openInitialComparison(page);
+  const video = page.locator('.media-stage video');
+  const heading = page.locator('.workspace-inspector .inspector-heading');
+  await dock(page).getByRole('button', { name: 'Loop', exact: true }).click();
+  // Observe the actual seek target at dispatch, not wall time after playback.
+  await video.evaluate((element: HTMLVideoElement) => {
+    const play = element.play.bind(element);
+    element.play = () => {
+      element.dataset.starts = (element.dataset.starts || '') + Math.round(element.currentTime * 1000) + ';';
+      return play();
+    };
+  });
+  const proposalStart = Math.max(0, proposal().startMs - 100);
+  const selectedStart = selected.startMs - 100;
+  expect(selectedStart).not.toEqual(proposalStart);
+  await dock(page).getByRole('button', { name: 'Replay', exact: true }).click();
+  await expect(video).toHaveAttribute('data-starts', proposalStart + ';');
+  await heading.press('r');
+  await expect(video).toHaveAttribute('data-starts', [proposalStart, proposalStart, ''].join(';'));
+  await page.getByRole('button', { name: 'Back to Review', exact: true }).click();
+  await expect(review.locator('.review-caption-text')).toHaveText(selected.text);
+  await heading.press('r');
+  await expect(video).toHaveAttribute('data-starts', [proposalStart, proposalStart, selectedStart, ''].join(';'));
+  expect(actions).toEqual([]);
 });

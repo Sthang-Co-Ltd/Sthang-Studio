@@ -42,6 +42,10 @@ export const settingsMessages = {
     deleted: "Deleted topic pack “{name}”.",
     deleteFailed: "Could not confirm deletion of topic pack “{name}”. Try deleting it again.",
     applyLabel: "Apply {name}",
+    confirmTitle: "Delete “{name}”?",
+    confirmMessage: "This removes the saved topic pack. Your existing projects won’t change.",
+    confirm: "Delete topic pack",
+    changed: "Your topic packs changed. Review the current list before deleting.",
     deleteLabel: "Delete topic pack {name}",
     summary: {
       one: "{count} term · {description}",
@@ -57,6 +61,7 @@ export const settingsMessages = {
   },
   retry: "Retry settings",
   profile: {
+    backup: "Profile backup",
     keyTerms: "key terms",
     rules: "approved rules",
     events: "correction events",

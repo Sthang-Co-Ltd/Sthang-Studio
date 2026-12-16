@@ -13,6 +13,7 @@ import { useModalFocus } from '../use-modal-focus';
 import { useSurfacePresence } from '../use-surface-presence';
 import { ProjectStoragePanel } from './ProjectStoragePanel';
 import './contribution.css';
+import './profile-settings.css';
 import { InterfaceLanguageField } from '../i18n/language-controls';
 import { useI18n, type Locale } from '../i18n';
 import { formatInterfaceDate } from '../i18n/dates';
@@ -180,15 +181,23 @@ export function ProfileDoctor({
     const pack = profile.topicPacks.find((item) => item.id === id);
     if (!pack) return;
     pending.current = true;
-    // Move only the activating control's focus before that row can disappear.
-    if (document.activeElement === button) {
+    try {
+      const confirmed = await confirm({
+        title: t('settings.packs.confirmTitle', { name: pack.name }),
+        message: t('settings.packs.confirmMessage'),
+        confirmLabel: t('settings.packs.confirm'), tone: 'warning',
+      });
+      if (!confirmed || !mounted.current || !button.isConnected || !button.closest('[aria-modal="true"]')) return;
+      // An import or refresh may have replaced the collection during confirmation.
+      if (JSON.stringify(currentProfile.current?.topicPacks) !== JSON.stringify(profile.topicPacks)) {
+        setPackDeleteFeedback({ error: true, message: t('settings.packs.changed') });
+        return;
+      }
       topicPacksHeading.current?.focus({ preventScroll: true });
       topicPacksHeading.current?.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
-    }
-    setWorking('pack-delete');
-    setPackFeedback({ error: false, message: '' });
-    setPackDeleteFeedback({ error: false, message: t('settings.packs.deleting', { name: pack.name }) });
-    try {
+      setWorking('pack-delete');
+      setPackFeedback({ error: false, message: '' });
+      setPackDeleteFeedback({ error: false, message: t('settings.packs.deleting', { name: pack.name }) });
       const saved = await onSave({ topicPacks: profile.topicPacks.filter((item) => item.id !== id) }, 'inline');
       if (!mounted.current) return;
       if (!saved || saved.topicPacks.some((item) => item.id === id)) throw new Error('delete');
@@ -261,11 +270,11 @@ export function ProfileDoctor({
 
       {tab === 'ai' && llmSettings && <AiSettingsPanel settings={llmSettings} onSave={onSaveLlm} onTest={onTestLlm} onForget={onForgetLlm}/>}
       {tab === 'profile' && profile && <div className="profile-body">
+        <InterfaceLanguageField saving={languageSaving} onChange={onInterfaceLanguage}/>
         <div className="profile-stats"><div><b>{profile.defaultVocabulary.length}</b><span>{t('settings.profile.keyTerms')}</span></div><div><b>{profile.correctionRules.length}</b><span>{t('settings.profile.rules')}</span></div><div><b>{profile.correctionEvents.length}</b><span>{t('settings.profile.events')}</span></div><div><b>{profile.topicPacks.length}</b><span>{t('settings.profile.packs')}</span></div></div>
-        <label className="context-field"><span id="profile-glossary-label">{t('settings.glossary.label')}</span><textarea rows={9} value={glossary} aria-labelledby="profile-glossary-label" aria-describedby={glossaryFeedback.message ? 'profile-glossary-feedback' : undefined} onChange={(event) => { glossaryEdited.current = true; glossaryRevision.current++; setGlossary(event.target.value); setGlossaryFeedback({ error: false, message: '' }); }} placeholder={'CapCut | ខេបខាត់\nTikTok | តិកតុក\nបាយសាច់ជ្រូក\nសៀមរាប'}/></label>
+        <label className="context-field"><span id="profile-glossary-label">{t('settings.glossary.label')}</span><textarea rows={5} value={glossary} aria-labelledby="profile-glossary-label" aria-describedby={glossaryFeedback.message ? 'profile-glossary-feedback' : undefined} onChange={(event) => { glossaryEdited.current = true; glossaryRevision.current++; setGlossary(event.target.value); setGlossaryFeedback({ error: false, message: '' }); }} placeholder={'CapCut | ខេបខាត់\nTikTok | តិកតុក\nបាយសាច់ជ្រូក\nសៀមរាប'}/></label>
         {glossaryFeedback.message && <p id="profile-glossary-feedback" className="profile-form-feedback" role={glossaryFeedback.error ? 'alert' : 'status'}>{glossaryFeedback.message}</p>}
-        <div className="profile-actions"><button disabled={busy || Boolean(working)} aria-busy={working === 'glossary' || undefined} onClick={() => void saveGlossary()}><Save size={15}/>{working === 'glossary' ? t('settings.glossary.saving') : t('settings.glossary.save')}</button><a href="/api/profile/export" download><Download size={15}/>{t('settings.profileExport')}</a><button ref={importButton} aria-disabled={busy || Boolean(working) || undefined} aria-busy={working === 'import' || undefined} onClick={() => { if (!busy && !pending.current) importRef.current?.click(); }}><FileUp size={15}/>{working === 'import' ? t('settings.profileImport.importing') : t('settings.profileImport.open')}</button><input ref={importRef} hidden type="file" accept="application/json,.json" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; void importFile(file); }}/></div>
-        {importFeedback.message && <div className="profile-form-feedback profile-import-feedback" role={importFeedback.error ? 'alert' : 'status'}><span>{importFeedback.message}</span>{importFeedback.error && <>{retryImport && <button disabled={busy || Boolean(working)} onClick={(event) => void importFile(retryImport, event.currentTarget)}>{t('settings.profileImport.retry')}</button>}<button disabled={busy || Boolean(working)} onClick={() => importRef.current?.click()}>{t('settings.profileImport.chooseAnother')}</button></>}</div>}
+        <div className="profile-actions"><button disabled={busy || Boolean(working)} aria-busy={working === 'glossary' || undefined} onClick={() => void saveGlossary()}><Save size={15}/>{working === 'glossary' ? t('settings.glossary.saving') : t('settings.glossary.save')}</button></div>
 
         <div className="topic-pack-section">
           <div className="section-title"><div><strong ref={topicPacksHeading} className="topic-packs-heading" role="heading" aria-level={3} tabIndex={-1}>{t('settings.packs.title')}</strong><span>{t('settings.packs.description')}</span></div></div>
@@ -275,7 +284,11 @@ export function ProfileDoctor({
           {!currentContext && profile.topicPacks.length > 0 && <p id="profile-pack-apply-help" className="muted-copy">{t('settings.packs.openProject')}</p>}
           <div className="pack-list">{profile.topicPacks.length === 0 && <span className="muted-copy">{t('settings.packs.empty')}</span>}{profile.topicPacks.map((pack) => <div className="pack-card" key={pack.id}><div><strong>{pack.name}</strong><span>{tn('settings.packs.summary', pack.vocabulary.length, { description: pack.description || t('settings.packs.noDescription') })}</span></div><button disabled={!currentContext || busy || Boolean(working)} aria-label={t('settings.packs.applyLabel', { name: pack.name })} aria-describedby={!currentContext ? 'profile-pack-apply-help' : undefined} onClick={() => { focusAppliedPack.current = onApplyPack(pack); }}><Play size={14}/>{t('settings.packs.apply')}</button><button disabled={busy || Boolean(working)} className="danger-quiet" aria-label={t('settings.packs.deleteLabel', { name: pack.name })} title={t('settings.packs.deleteLabel', { name: pack.name })} onClick={(event) => void removePack(pack.id, event.currentTarget)}><Trash2 size={14}/></button></div>)}</div>
         </div>
-        <InterfaceLanguageField saving={languageSaving} onChange={onInterfaceLanguage}/>
+        <div className="profile-backup">
+          <strong>{t('settings.profile.backup')}</strong>
+          <div className="profile-actions"><a href="/api/profile/export" download><Download size={15}/>{t('settings.profileExport')}</a><button ref={importButton} aria-disabled={busy || Boolean(working) || undefined} aria-busy={working === 'import' || undefined} onClick={() => { if (!busy && !pending.current) importRef.current?.click(); }}><FileUp size={15}/>{working === 'import' ? t('settings.profileImport.importing') : t('settings.profileImport.open')}</button><input ref={importRef} hidden type="file" accept="application/json,.json" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; void importFile(file); }}/></div>
+        {importFeedback.message && <div className="profile-form-feedback profile-import-feedback" role={importFeedback.error ? 'alert' : 'status'}><span>{importFeedback.message}</span>{importFeedback.error && <>{retryImport && <button disabled={busy || Boolean(working)} onClick={(event) => void importFile(retryImport, event.currentTarget)}>{t('settings.profileImport.retry')}</button>}<button disabled={busy || Boolean(working)} onClick={() => importRef.current?.click()}>{t('settings.profileImport.chooseAnother')}</button></>}</div>}
+        </div>
       </div>}
       {tab === 'privacy' && profile && <ContributorSettings profile={profile} busy={busy} onSave={(patch) => onSave(patch, 'inline')}/>}
       {tab === 'doctor' && <div className="doctor-body">

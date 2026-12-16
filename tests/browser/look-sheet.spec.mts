@@ -27,7 +27,9 @@ for (const width of [320, 1440]) test(`Compare looks freezes one picture and app
   await expect.poll(() => video.evaluate((el) => el.readyState >= 2 && !el.seeking)).toBe(true);
   const timestamp = await video.evaluate((el) => el.currentTime);
   await trigger.press('Enter');
-  await trigger.press('Escape');
+  const close = page.getByRole('button', { name: width === 320 ? km.appearance.looks.close : 'Close comparison', exact: true });
+  await expect(close).toBeFocused();
+  await close.press('Escape');
   await expect(trigger).toBeFocused();
   await expect(section).toHaveCount(0);
   await trigger.press('Enter');
@@ -274,9 +276,42 @@ test('an unreadable video frame leaves every Look available', async ({ page }) =
   await expect(page.locator('.look-comparison figcaption')).toContainText('Video frame unavailable');
   await expect(page.locator('.look-comparison canvas')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Apply candidate' })).toHaveCount(0);
-  await compare.click();
+  await page.getByRole('button', { name: 'Close comparison', exact: true }).click();
+  await expect(compare).toBeFocused();
   const card = page.locator('.appearance-look-card').nth(3);
   await expect(card.locator('.appearance-look-preview')).toHaveCSS('background-image', 'none');
   await card.click();
   await expect(card).toHaveAttribute('aria-pressed', 'true');
 });
+
+for (const language of ['en', 'km'] as const) {
+  test('Looks stay in two rows through inspector resizing and Replay precedes advanced options: ' + language, async ({ page }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const fixture = await installFixture(page);
+    fixture.profile.preferences.interfaceLanguage = language;
+    await openProject(page);
+    await page.locator('[data-stage=appearance]').click();
+    const grid = page.locator('.appearance-look-grid');
+    await expect(grid.getByRole('button')).toHaveCount(6);
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [1440, 1403, 1402, 1280]) {
+      await page.setViewportSize({ width, height: width === 1280 ? 720 : 1000 });
+      const geometry = await grid.evaluate((el) => ({
+        rows: new Set(Array.from(el.children, tile => tile.getBoundingClientRect().top)).size,
+        overflow: el.scrollWidth - el.clientWidth,
+        heights: [...el.querySelectorAll('.appearance-look-preview')].map(tile => tile.getBoundingClientRect().height),
+        clipped: [...el.querySelectorAll('strong')].some(label => label.scrollWidth > label.clientWidth + 1),
+      }));
+      expect(geometry.rows).toBe(2);
+      expect(geometry.overflow).toBeLessThanOrEqual(1);
+      expect(new Set(geometry.heights).size).toBe(1);
+      expect(geometry.clipped).toBe(false);
+      if (width === 1440) await page.locator('.workspace-inspector').screenshot({ path: info.outputPath('looks-' + language + '.png'), animations: 'disabled' });
+    }
+    const replay = page.locator('.appearance-replay-section .primary-effect-action');
+    await expect(replay).toBeVisible();
+    expect((await replay.boundingBox())!.y).toBeLessThan((await page.locator('.appearance-motion-disclosure').boundingBox())!.y);
+    expect(fixture.requests.filter(entry => entry.method === 'PUT' && entry.path.endsWith('/appearance'))).toHaveLength(0);
+  });
+}

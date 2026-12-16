@@ -1,5 +1,6 @@
 import { createContext, useContext, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
-import { Maximize2, X } from 'lucide-react';
+import { flushSync } from 'react-dom';
+import { ArrowLeft, Columns3, Maximize2, PanelRight, Play, X } from 'lucide-react';
 import { PanelArrangement, type PanelArrangementHandle } from './PanelArrangement';
 import { PanelHeaderDragContext, PanelHeaderGrip, usePanelHeaderDrag } from './PanelHeaderGrip';
 import { isFocusPreservingCaptionViewport, revealFocusedCaptionField, revealFocusedCaptionRow } from '../caption-field-viewport';
@@ -15,10 +16,17 @@ function readLayout() {
 }
 function persist(value: EditorLayoutPreference) { try { localStorage.setItem(EDITOR_LAYOUT_KEY, JSON.stringify(value)); } catch { /* Optional local preference. */ } }
 const notifyGeometry = () => window.dispatchEvent(new Event(EDITOR_LAYOUT_CHANGE));
-export interface EditorLayoutHandle { openArrangement(anchor: HTMLElement): void }
+export interface EditorLayoutHandle {
+  openArrangement(anchor: HTMLElement): void;
+  /** Reveal the original editor before an explicit edit/jump attempts synchronous focus. */
+  showWorkbench(): void;
+}
 interface Props {
   preview: ReactNode; toolbar: ReactNode; captions: ReactNode; children: ReactNode;
   tool: string | null; title: string; open: boolean; onClose?: () => void;
+  closeLabel?: string; closeDisabled?: boolean;
+  singleCueAvailable?: boolean; singleCueKey?: string; generationStart?: boolean;
+  onReplay?: () => void;
   workspaceEnter?: 'open' | 'forward' | 'back';
   getCloseFocusTarget?: (fallback: HTMLButtonElement | null) => HTMLElement | null;
   mode: EditorLayoutMode; enlargeAvailable: boolean; arrangeSupported: boolean; ref?: Ref<EditorLayoutHandle>;
@@ -29,7 +37,8 @@ interface ResizeGesture {
 }
 
 /** Content never changes parent or DOM position. Grid and reading flow own the arrangement. */
-export function EditorLayout({ preview, toolbar, captions, children, tool, workspaceEnter, title, open, onClose, getCloseFocusTarget, mode, enlargeAvailable, arrangeSupported, ref }: Props) {
+export function EditorLayout({ preview, toolbar, captions, children, tool, workspaceEnter, title, open, onClose,
+  closeLabel, closeDisabled, getCloseFocusTarget, singleCueAvailable, singleCueKey, generationStart, onReplay, mode, enlargeAvailable, arrangeSupported, ref }: Props) {
   const { t } = useI18n();
   const workbench = useRef<HTMLDivElement | null>(null);
   const [captionListFocused, setCaptionListFocused] = useState(false);
@@ -38,11 +47,20 @@ export function EditorLayout({ preview, toolbar, captions, children, tool, works
   const grid = useRef<HTMLElement | null>(null);
   const [width, setWidth] = useState(window.innerWidth - 24);
   const [wide, setWide] = useState(() => window.matchMedia('(min-width: 1200px)').matches);
+  // Single cue is a temporary, explicit presentation of this Review, not a
+  // panel-order preference. Neither collapse nor return replaces the list/player.
+  const [singleOwner, setSingleOwner] = useState<string | null>(null);
+  const canIsolate = tool === 'review' && open && singleCueAvailable && singleCueKey !== undefined;
+  const single = canIsolate && singleOwner === singleCueKey;
+  const simplified = single || generationStart;
+  useLayoutEffect(() => {
+    if (!canIsolate || singleOwner !== singleCueKey) setSingleOwner(null);
+  }, [canIsolate, singleCueKey, singleOwner]);
   const [preference, setPreference] = useState(readLayout);
   const current = useRef(preference); current.current = preference;
   const order = useMemo(() => arrangeSupported ? effectiveEditorOrder(preference, mode) : DEFAULT_EDITOR_LAYOUT.order, [arrangeSupported, preference, mode]);
   const panes = visibleEditorPanes(order, open);
-  const enlarged = preference.enlargePreview === true && enlargeAvailable && wide && open;
+  const enlarged = !simplified && preference.enlargePreview === true && enlargeAvailable && wide && open;
   const geometry = editorGeometry(width, open, preference, enlarged);
   const arrangement = useRef<PanelArrangementHandle>(null);
   const [resetCount, setResetCount] = useState(0);
@@ -51,7 +69,7 @@ export function EditorLayout({ preview, toolbar, captions, children, tool, works
   const [resizing, setResizing] = useState(false);
   const arranging = useRef<'popover' | 'header' | null>(null);
   const [feedback, setFeedback] = useState<{ source: EditorPane | null; target: EditorPane | null }>({ source: null, target: null });
-  const geometryKey = `${width}:${wide}:${open}:${tool}:${mode}:${enlarged}`;
+  const geometryKey = `${width}:${wide}:${open}:${tool}:${mode}:${enlarged}:${!!simplified}`;
 
   function trackCaptionFocus(target: EventTarget | null) {
     const next = target instanceof Element && Boolean(target.closest('.caption-list')) && Boolean(workbench.current?.contains(target));
@@ -153,13 +171,19 @@ export function EditorLayout({ preview, toolbar, captions, children, tool, works
     arranging.current = owner; notifyGeometry(); return true;
   }
   function endReorder(owner: 'popover' | 'header') { if (arranging.current === owner) arranging.current = null; }
-  const headerDrag = usePanelHeaderDrag({ grid, enabled: wide && arrangeSupported, order, open, geometryKey,
+  const headerDrag = usePanelHeaderDrag({ grid, enabled: wide && arrangeSupported && !simplified, order, open, geometryKey,
     begin: () => beginReorder('header'), end: () => endReorder('header'), change: arrange,
     feedback: (source, target) => setFeedback({ source, target }),
   });
+  function showWorkbench() {
+    if (single) flushSync(() => setSingleOwner(null));
+  }
   useImperativeHandle(ref, () => ({
+    showWorkbench,
     openArrangement(anchor) {
-      if (wide && !resize.current && !arranging.current && !headerDrag.pending) arrangement.current?.open(anchor);
+      if (!wide || generationStart || resize.current || arranging.current || headerDrag.pending) return;
+      showWorkbench();
+      arrangement.current?.open(anchor);
     },
   }));
   function toggleEnlarge() {
@@ -178,7 +202,7 @@ export function EditorLayout({ preview, toolbar, captions, children, tool, works
   const tracks = panes.map((pane) => pane === 'captions' ? 'minmax(360px,1fr)' : `${geometry.widths[pane]}px`).join(' 8px ');
 
   function divider(index: number) {
-    if (enlarged) return null;
+    if (enlarged || simplified) return null;
     const left = panes[index]; const right = panes[index + 1];
     const bounds = right ? editorResizeBounds(geometry, open, left, right) : { minimum: 0, maximum: 0 };
     // React's numeric style serializer adds px to this new integer-only CSS property.
@@ -213,18 +237,22 @@ export function EditorLayout({ preview, toolbar, captions, children, tool, works
   }
 
   return <div ref={workbench} className={`editor-workbench ${captionListFocused ? 'caption-list-focused' : ''}`}
+    data-single-cue={single || undefined} data-generation-start={generationStart || undefined}
     onFocusCapture={(event) => { trackCaptionFocus(event.target); finishNativeCaptionFocus(event.target); }}
     onBlurCapture={(event) => { cancelNativeFocusReveal(); trackCaptionFocus(event.relatedTarget); }}>
     <span id="panel-reorder-hint" hidden>{t('workspace.reorderHelp')}</span>
     {toolbar && <div className="editor-toolbar">{toolbar}</div>}
     <PanelHeaderDragContext.Provider value={headerDrag.context}><TimingDock.Provider value={docked ? dock : null}>
       <section ref={grid} className={`editor-grid refined-editor ${open ? 'inspector-open' : 'inspector-closed'} ${tool === 'timeline' ? 'timing-layout' : ''} ${resizing ? 'is-resizing' : ''} ${headerDrag.lifted ? 'is-header-dragging' : ''}`}
-        data-preview-position={previewIndex} data-reorder-source={feedback.source ?? undefined} data-reorder-target={feedback.target ?? undefined}
+        data-mode={mode} data-preview-position={previewIndex} data-reorder-source={feedback.source ?? undefined} data-reorder-target={feedback.target ?? undefined}
         style={{ '--editor-columns': tracks, '--editor-preview-column': column('preview'), '--editor-captions-column': column('captions'), '--editor-inspector-column': column('inspector'),
           '--editor-preview-order': panes.indexOf('preview') * 2, '--editor-captions-order': panes.indexOf('captions') * 2, '--editor-inspector-order': panes.indexOf('inspector') * 2,
           '--editor-dock-start': dockStart, '--editor-dock-end': dockEnd, '--editor-inspector-row': docked && middle ? '1 / -1' : '1' } as CSSProperties}>
         <div className="stage-column"><div className="editor-preview-label"><PanelHeaderGrip pane="preview">{t(PANE_LABELS.preview)}</PanelHeaderGrip>
-          {wide && enlargeAvailable && <button type="button" className="editor-enlarge-preview" data-editor-layout-control aria-pressed={enlarged} onClick={toggleEnlarge}><Maximize2 size={14}/>{t('workspace.enlargePreview')}</button>}
+          {single && onReplay && <button type="button" className="editor-replay-cue" onClick={onReplay}>
+            <Play size={15} aria-hidden="true"/>{t('workspace.replayCue')}
+          </button>}
+          {!simplified && wide && enlargeAvailable && <button type="button" className="editor-enlarge-preview" data-editor-layout-control aria-pressed={enlarged} onClick={toggleEnlarge}><Maximize2 size={14}/>{t('workspace.enlargePreview')}</button>}
         </div>{preview}</div>
         {divider(0)}
         {captions}
@@ -233,7 +261,26 @@ export function EditorLayout({ preview, toolbar, captions, children, tool, works
           <div className="inspector-heading" tabIndex={-1} role="group" aria-label={t('workspace.label', { title })}>
             {open && (tool === 'review' || tool === 'appearance' || tool === 'export') &&
               <span key={tool} className="inspector-stage-rule" aria-hidden="true"/>}
-            <PanelHeaderGrip pane="inspector">{title}</PanelHeaderGrip>{onClose && <button type="button" data-workspace-close onClick={() => {
+            <PanelHeaderGrip pane="inspector">{title}</PanelHeaderGrip>
+            {canIsolate && <button type="button" className="editor-review-view" data-editor-layout-control
+              disabled={headerDrag.pending || resizing}
+              onClick={event => {
+                if (arranging.current || resize.current || headerDrag.pending) return;
+                const heading = event.currentTarget.closest('.inspector-heading');
+                flushSync(() => setSingleOwner(single ? null : singleCueKey));
+                // On phones the queue sits *above* this button. Keep it in
+                // sight in both directions without scrolling the queue itself.
+                const owner = workbench.current;
+                const preview = owner?.querySelector('.stage-column');
+                if (heading && owner && preview && getComputedStyle(owner).overflowY === 'auto') {
+                  owner.scrollBy({ top: heading.getBoundingClientRect().top - preview.getBoundingClientRect().bottom - 8, behavior: 'instant' });
+                }
+              }}>
+              {single ? <Columns3 size={15} aria-hidden="true"/> : <PanelRight size={15} aria-hidden="true"/>}
+              {t(single ? 'workspace.workbench' : 'workspace.singleCue')}
+            </button>}
+            {onClose && <button type="button" data-workspace-close disabled={closeDisabled}
+              aria-keyshortcuts={tool === 'proposal' ? 'Escape' : undefined} onClick={() => {
             const returnTo = grid.current?.parentElement?.querySelector<HTMLButtonElement>('.workspace-tool-strip button[aria-pressed="true"]')
               || grid.current?.closest('main')?.querySelector<HTMLButtonElement>('.stage-rail button[aria-pressed="true"]') || null;
             onClose();
@@ -241,7 +288,8 @@ export function EditorLayout({ preview, toolbar, captions, children, tool, works
               const target = getCloseFocusTarget ? getCloseFocusTarget(returnTo) : returnTo;
               if (target?.isConnected) target.focus();
             });
-          }}><X size={14}/>{t('workspace.close')}</button>}</div>
+          }}>{tool === 'proposal' ? <ArrowLeft size={15} aria-hidden="true"/> : <X size={14} aria-hidden="true"/>}
+              {closeLabel ?? t('workspace.close')}</button>}</div>
           <div className="inspector-content" data-workspace-enter={workspaceEnter}>{children}</div>
         </aside>
         <div ref={setDock} className="editor-timing-dock" hidden={!docked} role="region" aria-label={t('workspace.audioTiming')}/>

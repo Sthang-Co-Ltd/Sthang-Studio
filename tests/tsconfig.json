@@ -112,6 +112,8 @@
     "browser/caption-field-viewport.spec.mts",
     "browser/large-project-continuation.spec.mts",
     "browser/review-navigation-boundaries.spec.mts",
+    "browser/review-continuity.spec.mts",
+    "browser/editor-layout-modes.spec.mts",
     "browser/caption-follow-ownership.spec.mts",
     "browser/caption-save-ack-reuse.spec.mts",
     "browser/export-settings-hydration.spec.mts",

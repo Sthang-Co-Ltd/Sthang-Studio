@@ -39,7 +39,8 @@ export const appearanceMessages = {
     fontUnavailableOption: "{font} · unavailable",
     installedFonts: "Installed on this computer ({count})",
     fontRegularOption: "{font} · regular only",
-    fontCountHelp: "{count} compatible Khmer fonts found on this PC. Added .ttf and .otf files stay in Studio.",
+    addFontHelp: "Added .ttf and .otf files stay in Studio.",
+    fontCountHelp: "{count} compatible Khmer fonts found on this PC.",
     fontDiscoveryHelp: "Compatible Khmer fonts on this PC appear here automatically. Added .ttf and .otf files stay in Studio.",
     manageAddedFonts: "Manage added fonts <b>{count}</b>",
     addedFontRegularBold: "Regular + Bold · Added to Studio",
@@ -165,6 +166,7 @@ export const appearanceMessages = {
   undo: "Undo",
   looks: {
     fullCaption: "Style sample · Scroll to read the full caption",
+    close: "Close comparison",
     compare: "Compare looks",
     currentVersion: "Current",
     candidate: "Candidate",

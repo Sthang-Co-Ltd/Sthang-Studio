@@ -25,6 +25,8 @@ export const review: KhmerMessages<EnglishMessages['review']> = {
     previous: "មុន",
     replay: "ចាក់ម្ដងទៀត",
     skip: "រំលង",
+    noFlags: "ឃ្លានេះគ្មានសញ្ញាសម្គាល់",
+    nextFlagged: "ពិនិត្យឃ្លាបន្ទាប់",
     autoPlayNext: "ចាក់ឃ្លាបន្ទាប់ស្វ័យប្រវត្តិ",
     improve: "កែលម្អ…",
     approveNext: "យល់ព្រម និងបន្ទាប់",

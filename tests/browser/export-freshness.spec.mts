@@ -371,3 +371,35 @@ test('a same-project response for replaced media leaves styled freshness unknown
   await expect(history.getByText('Matches open project content.', { exact: true })).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Render captioned video', exact: true })).toBeDisabled();
 });
+
+test('SRT exposes style, source timing and overlap before download; progress follows the active output', async ({ page }) => {
+  const project = state.projects[0];
+  project.captions[0].endMs = project.captions[1].startMs + 100;
+  state.jobs = [{ id: 'output-ownership', type: 'export-video', projectId: project.id, projectTitle: project.title,
+    status: 'running', stage: 'video-export', progress: 43, message: 'Encoding video.', canResume: false,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }];
+  await openProject(page);
+  await page.locator('[data-stage=export]').click();
+  const progress = page.locator('.export-finalize [role=progressbar]');
+  await expect(progress).toHaveAttribute('aria-valuenow', '43');
+  await expect(page.locator('.job-toast')).toHaveCount(0);
+  await page.getByRole('button', { name: /Captions file/ }).click();
+  await expect(page.locator('.job-toast')).toContainText('43%');
+  await expect(progress).toHaveCount(0);
+  const download = page.getByRole('button', { name: 'Download SRT', exact: true });
+  await expect(download).toHaveAccessibleDescription(/Text and timing.*0:00.*overlap/i);
+  const transfer = page.getByRole('group', { name: 'What transfers with SRT', exact: true });
+  await expect(transfer.getByRole('heading', { name: 'What transfers with SRT', exact: true })).toBeVisible();
+  await expect(transfer).toContainText('Caption text and source-media cue timing.');
+  await expect(transfer).toContainText('Set again in editor');
+  for (const id of ['srt-styling-note', 'srt-time-note', 'srt-overlap-note']) {
+    const note = page.locator('#' + id);
+    await expect(note).toBeVisible();
+    expect((await note.boundingBox())!.y).toBeLessThan((await download.boundingBox())!.y);
+  }
+  await page.getByRole('button', { name: /Captioned video MP4/ }).click();
+  await expect(progress).toHaveAttribute('aria-valuenow', '43');
+  await expect(page.locator('.job-toast')).toHaveCount(0);
+  await page.locator('[data-stage=appearance]').click();
+  await expect(page.locator('.job-toast')).toContainText('43%');
+});

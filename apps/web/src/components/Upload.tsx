@@ -42,10 +42,11 @@ interface UploadProps {
   disabled?: boolean;
   disabledReason?: string;
   beforeDropzone?: ReactNode;
+  afterDropzone?: ReactNode;
   compactBrand?: boolean;
 }
 
-export function Upload({ onUpload, onCheckAttempt, onOpenRecovered, busy, disabled = false, disabledReason = '', beforeDropzone, compactBrand = false }: UploadProps) {
+export function Upload({ onUpload, onCheckAttempt, onOpenRecovered, busy, disabled = false, disabledReason = '', beforeDropzone, afterDropzone, compactBrand = false }: UploadProps) {
   const { t } = useI18n();
   const ref = useRef<HTMLInputElement>(null);
   const originalFile = useRef<HTMLInputElement>(null);
@@ -215,7 +216,7 @@ export function Upload({ onUpload, onCheckAttempt, onOpenRecovered, busy, disabl
       }}
       onDrop={event=>{event.preventDefault();accept(Array.from(event.dataTransfer.files));}}>
       <svg className="upload-drag-rim" aria-hidden="true" focusable="false">
-        <rect width="100%" height="100%" rx="19" vectorEffect="non-scaling-stroke"/>
+        <rect width="100%" height="100%" rx="13" vectorEffect="non-scaling-stroke"/>
       </svg>
       {!reviewingUpload && <FileUp className="upload-file-icon" size={34}/>}
       <strong>{busy ? t('home.upload.uploading') : reviewingUpload ? t('home.upload.finishReviewing') : drag ? t('home.upload.drop') : t('home.upload.choose')}</strong>
@@ -266,6 +267,7 @@ export function Upload({ onUpload, onCheckAttempt, onOpenRecovered, busy, disabl
         activate(restoredAttempt(entry)); setRecovery(restoredResult());
       }}><option value="">{t('home.upload.chooseEarlier')}</option>{reminders.filter((entry) => entry.metadata.id !== attempt?.id).map((entry) => <option key={entry.key} value={entry.metadata.id}>{entry.metadata.name}</option>)}</select></label>
     </details>}
+    {afterDropzone}
     <input ref={ref} hidden disabled={blocked} type="file" accept="video/*,audio/*" onChange={event=>{
       const files = Array.from(event.currentTarget.files || []);
       event.currentTarget.value = '';

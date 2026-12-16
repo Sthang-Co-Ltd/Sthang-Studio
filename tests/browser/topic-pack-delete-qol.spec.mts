@@ -11,6 +11,10 @@ const heading = (page: Page) => settings(page).getByRole('heading', { name: 'Top
 const glossary = (page: Page) => settings(page).getByLabel('Key terms for all projects', { exact: true });
 const packName = (page: Page) => settings(page).getByLabel('Topic pack name', { exact: true });
 const remove = (page: Page, name: string) => settings(page).getByRole('button', { name: 'Delete topic pack ' + name, exact: true });
+async function confirmDelete(page: Page, name: string) {
+  const dialog = page.getByRole('alertdialog', { name: 'Delete “' + name + '”?' });
+  await dialog.getByRole('button', { name: 'Delete topic pack', exact: true }).click();
+}
 function deferred() {
   let release!: () => void;
   const promise = new Promise<void>((resolve) => { release = resolve; });
@@ -65,6 +69,7 @@ for (const width of [1440, 390]) test('topic delete focus at ' + width, async ({
     await packName(page).fill('Unsaved pack name');
     await remove(page, 'Target context').focus();
     await remove(page, 'Target context').press('Enter');
+    await confirmDelete(page, 'Target context');
     await expect.poll(() => writes.length).toBe(1);
     await expect(heading(page)).toBeFocused();
     await visibleHeading(heading(page));
@@ -83,6 +88,7 @@ for (const width of [1440, 390]) test('topic delete focus at ' + width, async ({
     for (const name of ['First context', 'Last context']) {
       await remove(page, name).focus();
       await remove(page, name).press('Enter');
+      await confirmDelete(page, name);
       await expect(remove(page, name)).toHaveCount(0);
       await expect(heading(page)).toBeFocused();
       await visibleHeading(heading(page));
@@ -128,6 +134,9 @@ for (const failure of ['request', 'receipt'] as const) test('topic delete ' + fa
       buttons.find((item) => item.textContent?.trim() === 'Save key terms')?.click();
       buttons.find((item) => item.textContent?.trim() === 'Save context as pack')?.click();
     });
+    await expect(page.getByRole('alertdialog')).toHaveCount(1);
+    expect(writes).toHaveLength(0);
+    await confirmDelete(page, 'Target context');
     await expect.poll(() => writes.length).toBe(1);
     await expect(heading(page)).toBeFocused();
     await expect(remove(page, 'Target context')).toBeDisabled();
@@ -153,6 +162,7 @@ for (const failure of ['request', 'receipt'] as const) test('topic delete ' + fa
     await expect(page.locator('.toast.notice').filter({ hasText: 'Profile updated.' })).toHaveCount(0);
     await remove(page, 'Target context').focus();
     await remove(page, 'Target context').press('Enter');
+    await confirmDelete(page, 'Target context');
     await expect(remove(page, 'Target context')).toHaveCount(0);
     await expect(settings(page).getByText('Deleted topic pack “Target context”.', { exact: true })).toBeVisible();
     await expect(heading(page)).toBeFocused();
@@ -162,4 +172,22 @@ for (const failure of ['request', 'receipt'] as const) test('topic delete ' + fa
     expect(state.profile.topicPacks).toEqual(originalPacks.filter((pack) => pack.id !== 'pack-1'));
     expect(state.projects[0]).toEqual(originalProject);
   } finally { gate.release(); }
+});
+
+test('cancelling a topic pack deletion restores focus and never writes', async ({ page }) => {
+  let writes = 0;
+  await page.route('**/api/profile', (route) => {
+    if (route.request().method() === 'PATCH') writes++;
+    return route.fallback();
+  });
+  await openProfile(page);
+  const target = remove(page, 'Target context');
+  await target.press('Enter');
+  const dialog = page.getByRole('alertdialog', { name: 'Delete “Target context”?' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('.studio-confirm-cancel')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(target).toBeFocused();
+  expect(writes).toBe(0);
+  expect(state.profile.topicPacks).toHaveLength(3);
 });

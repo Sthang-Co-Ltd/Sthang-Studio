@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from './owned-test.mjs';
 import type { RegenerationProposal } from '@kcs/shared';
-import { cleanFixtures, createSyntheticWav, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';
+import { cleanFixtures, createSyntheticWav, installFixture, openProject, prepareFixtures, seek, type FixtureState } from './fixtures.mjs';
 import { openLayoutTools, openPanelArrangement, resetEditorLayout, toolsButton } from './editor-layout-tools.mjs';
 
 const evidence = path.resolve('.codex-tmp/wave2b2');
@@ -154,7 +154,7 @@ test('workspace switches use the task order and reclaim the toolbar while retain
   await expect.poll(() => visualOrder(page)).toEqual(judgeOrder);
   expect(Math.abs((await paneBounds(page)).preview.width - width)).toBeLessThanOrEqual(1);
   await expectSameNodes(page);
-  await page.getByRole('button', { name: 'Close tool', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to editor', exact: true }).click();
   await stage(page, 'captions').click();
   await page.getByRole('button', { name: 'Fine timing', exact: true }).click();
   await expect.poll(() => visualOrder(page)).toEqual(editOrder);
@@ -433,5 +433,130 @@ for (const width of [390, 900]) test(`preview-first scrolling and sticky offsets
     await expect.poll(async () => (await preview.boundingBox())!.y - (await workbench.boundingBox())!.y).toBe(top);
     await workbench.evaluate((node) => { node.scrollTop = 0; });
     await screenshot(page, `${name}-${width}x844`);
+  }
+});
+
+test('Single cue keeps the real player and selected cue; editing returns to the same Workbench', async ({ page }) => {
+  state.profile.preferences.autoPlayNextReview = false;
+  await openProject(page);
+  await stage(page, 'review').click();
+  await rememberNodes(page);
+  await enlarge(page).click();
+  const preference = await saved(page);
+  const list = page.locator('.caption-list');
+  const single = page.getByRole('button', { name: 'Single cue', exact: true });
+  const workbench = page.getByRole('button', { name: 'Workbench', exact: true });
+  await expect(list).toBeVisible();
+  await single.press('Enter');
+  await expect(workbench).toBeFocused();
+  await expect(list).toBeHidden();
+  await expect(page.getByRole('separator')).toHaveCount(0);
+  await expect(page.locator('video[controls]')).toBeVisible();
+  const replay = page.getByRole('button', { name: 'Replay caption', exact: true });
+  await expect(replay).toBeInViewport({ ratio: 1 });
+  await screenshot(page, 'review-single-1440');
+  await expectSameNodes(page);
+  await workbench.press('Enter');
+  await expect(list).toBeVisible();
+  await expect(enlarge(page)).toHaveAttribute('aria-pressed', 'true');
+  const row = page.locator('.caption-row').first();
+  await expect(row.locator('textarea')).toBeVisible();
+  expect((await row.locator('textarea').boundingBox())!.width).toBeGreaterThan(280);
+  await single.click();
+  await page.locator('.review-nav-actions').getByRole('button', { name: 'Skip', exact: true }).click();
+  await expect(page.locator('.review-caption-text')).toHaveText(state.projects[0].captions[1].text);
+  await expect(list).toBeHidden();
+  await page.getByRole('button', { name: 'Edit text', exact: true }).press('Enter');
+  const field = page.getByRole('textbox', { name: 'Caption 2 text', exact: true });
+  await expect(field).toBeFocused();
+  await expect(field).toBeInViewport({ ratio: 1 });
+  await expectSameNodes(page);
+  expect(await saved(page)).toEqual(preference);
+  expect(state.requests.filter(({ path, method }) => path.endsWith('/captions') && method === 'PUT')).toEqual([]);
+});
+
+test('Single cue yields to shortcuts and panel arrangement, never becoming an implicit layout', async ({ page }) => {
+  await openProject(page);
+  await stage(page, 'review').click();
+  const single = page.locator('.editor-review-view');
+  const list = page.locator('.caption-list');
+  for (const key of ['e', 'j']) {
+    await single.click();
+    await expect(list).toBeHidden();
+    await page.locator('.inspector-heading').focus();
+    await page.keyboard.press(key);
+    await expect(list).toBeVisible();
+    if (key === 'e') await expect(page.getByRole('textbox', { name: 'Caption 1 text', exact: true })).toBeFocused();
+  }
+  await single.click();
+  await openPanelArrangement(page, true);
+  await expect(list).toBeVisible();
+  await page.keyboard.press('Escape');
+  await single.click();
+  await stage(page, 'captions').click();
+  await expect(list).toBeVisible();
+  await stage(page, 'review').click();
+  await expect(list).toBeVisible();
+  await page.locator('.caption-row .row-index').nth(1).click({ modifiers: ['Shift'] });
+  await expect(single).toHaveCount(0);
+});
+
+test('portrait at 1024px retains visible picture, legible rows and decision without a player remount', async ({ page }) => {
+  state.profile.preferences.interfaceLanguage = 'km';
+  await usePortrait(page);
+  await openProject(page);
+  await expect.poll(() => page.locator('video').evaluate((video: HTMLVideoElement) => video.videoHeight)).toBe(640);
+  await stage(page, 'review').click();
+  await page.evaluate(() => document.fonts.ready);
+  await rememberNodes(page);
+  for (const width of [1200, 1024, 1199, 900, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const header = page.locator('.inspector-heading');
+    await expect(header).toBeVisible();
+    await expect.poll(() => header.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    const row = page.locator('.caption-row').first();
+    expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    if (width === 1024) {
+      const contained = await page.locator('video').evaluate((video: HTMLVideoElement) =>
+        Math.min(video.clientHeight, video.clientWidth * video.videoHeight / video.videoWidth));
+      expect(contained).toBeGreaterThan(460);
+      await expect(page.locator('.review-approve-next')).toBeInViewport({ ratio: 1 });
+      expect((await row.locator('textarea').boundingBox())!.width).toBeGreaterThan(250);
+      await screenshot(page, 'review-km-portrait-1024');
+    }
+    await expectSameNodes(page);
+  }
+});
+
+test('playhead indication follows the media without changing selection', async ({ page }) => {
+  await openProject(page);
+  const selected = page.locator('.caption-row[data-caption-id="c1"]');
+  const playing = page.locator('.caption-row[data-caption-id="c2"]');
+  await selected.locator('.row-index').click();
+  await seek(page, 1500);
+  await expect(playing.locator('.cue-playhead')).toBeVisible();
+  await expect(selected.locator('.cue-playhead')).toHaveCount(0);
+  await expect(selected).toHaveClass(/selected-range/);
+  await expect(playing).not.toHaveClass(/selected-range/);
+});
+
+test('on a phone the view switch stays reachable as the queue collapses and reopens', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  state.profile.preferences.interfaceLanguage = 'km';
+  await openProject(page);
+  await stage(page, 'review').click();
+  const switchView = page.locator('.editor-review-view');
+  for (const collapse of [true, false]) {
+    await switchView.press('Enter');
+    await expect(page.locator('.caption-panel')).toBeVisible({ visible: !collapse });
+    await expect(switchView).toBeFocused();
+    await expect.poll(() => switchView.evaluate(node => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return height >= 44 && node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })).toBe(true);
+    if (collapse) {
+      await expect(page.locator('.editor-replay-cue')).toBeInViewport({ ratio: 1 });
+      await screenshot(page, 'review-single-km-phone');
+    }
   }
 });

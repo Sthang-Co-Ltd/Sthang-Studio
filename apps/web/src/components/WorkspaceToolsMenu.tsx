@@ -26,7 +26,7 @@ interface WorkspaceToolsMenuProps {
   replaceDisabled: boolean;
   technicalDetailsAvailable?: boolean;
   onTechnicalDetails?: () => void;
-  onArrangePanels(anchor: HTMLElement): void;
+  onArrangePanels?(anchor: HTMLElement): void;
   onGuide(): void;
   onCorrect(): void;
   onHistory(): void;
@@ -145,7 +145,7 @@ export function WorkspaceToolsMenu({
         {technicalDetailsAvailable && onTechnicalDetails && <button role="menuitem" onClick={() => run(onTechnicalDetails)}><Info size={16}/><span><b>{t('editor.tools.technical')}</b><small>{t('editor.tools.technicalHelp')}</small></span></button>}
         <button role="menuitem" disabled={replaceDisabled} onClick={() => run(onReplace)}><Replace size={16}/><span><b>{t('editor.tools.replace')}</b><small>{replaceDisabled ? t('editor.tools.replaceBlocked') : t('editor.tools.replaceHelp')}</small></span></button>
         <button role="menuitem" disabled={replaceDisabled} onClick={() => run(onUndoMedia)}><RotateCcw size={16}/><span><b>{t('editor.tools.undoReplace')}</b><small>{t('editor.tools.undoReplaceHelp')}</small></span></button>
-        {editorPopoverAvailable() && <button type="button" role="menuitem" className="tools-menu-arrange" disabled={!layoutWide} onClick={() => run((anchor) => {
+        {onArrangePanels && editorPopoverAvailable() && <button type="button" role="menuitem" className="tools-menu-arrange" disabled={!layoutWide} onClick={() => run((anchor) => {
           if (anchor) onArrangePanels(anchor);
         })}><PanelsTopLeft size={16}/><span><b>{t('editor.tools.arrange')}</b></span></button>}
         <button role="menuitem" onClick={() => run(onGuide)}><HelpCircle size={16}/><span><b>{t('editor.tools.guide')}</b></span></button>

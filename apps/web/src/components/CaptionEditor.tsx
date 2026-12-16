@@ -30,7 +30,7 @@ import {
 import { visibleReviewIndices, type CaptionReview, type ReviewReason } from '../review';
 import { MIN_CAPTION_MS } from '../timing-edit';
 import { PanelHeaderGrip } from './PanelHeaderGrip';
-import { isFocusPreservingCaptionViewport } from '../caption-field-viewport';
+import { isFocusPreservingCaptionViewport, revealFocusedCaptionField } from '../caption-field-viewport';
 import { useCaptionWindow } from './use-caption-window';
 import type { InvalidTimestampDrafts } from './TimestampInput';
 import { CaptionRow, type CaptionRowEvent } from './CaptionRow';
@@ -139,12 +139,20 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   useLayoutEffect(() => { liveRowAction.current = committedRowAction; });
   const { issueMap } = review;
   const [focusedRow, setFocusedRow] = useState<string | null>(null);
-  const [editingRow, setEditingRow] = useState<string | null>(null);
+  const [reviewEdit, setReviewEdit] = useState<string | null>(null);
   const [destination, setDestination] = useState<string | null>(null);
   const pendingReveal = useRef<{ id: string; behavior: ScrollBehavior; center: boolean } | null>(null);
   const reviewIncludes = (caption: CaptionSegment) => issueMap.has(caption.id) && !caption.approved;
-  const reviewIndices = useMemo(() => reviewMode ? visibleReviewIndices(captions, review, editingRow) : null,
-    [captions, review, reviewMode, editingRow]);
+  // Clearing a flag is not an approval. Keep the decision target mounted through
+  // composition, blur, replay and re-edit; only actual queue entries count.
+  // On an initially clear project there is no decision to pin.
+  const reviewContext = reviewEdit && selected.has(reviewEdit) ? reviewEdit
+    : review.queueIds.length ? selectedIds[0] ?? null : null;
+  useLayoutEffect(() => {
+    if (reviewEdit && (!reviewMode || !selected.has(reviewEdit))) setReviewEdit(null);
+  }, [reviewEdit, reviewMode, selected]);
+  const reviewIndices = useMemo(() => reviewMode ? visibleReviewIndices(captions, review, reviewContext) : null,
+    [captions, review, reviewMode, reviewContext]);
   const visible = useMemo(() => reviewIndices ? reviewIndices.map(i => captions[i]) : captions, [captions, reviewIndices]);
   const menuOwnerId = menuPresence.value?.slice(menuPresence.value.indexOf(':') + 1) ?? null;
   const windowed = useCaptionWindow(list, visible, reviewMode, focusedRow, menuOwnerId, selectedIds[0], destination);
@@ -540,6 +548,32 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     }
   }, [captions, reviewMode, visible, selectedIds]);
 
+  // Leaving Review can expand the sticky preview over a still-focused field.
+  // A resize can also move the same field wholly outside either scrollport.
+  // Never refocus or reselect: a newer interaction owns its own destination.
+  useLayoutEffect(() => {
+    const container = list.current;
+    const owner = container?.closest<HTMLElement>('.editor-workbench');
+    if (!container || !owner) return;
+    let frame = 0;
+    const cancel = () => cancelAnimationFrame(frame);
+    const reflow = () => {
+      cancel();
+      const field = document.activeElement;
+      if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)
+        || !container.contains(field) || isFocusPreservingCaptionViewport(field)) return;
+      frame = requestAnimationFrame(() => revealFocusedCaptionField(field, container, owner, 'reflow'));
+    };
+    reflow();
+    window.addEventListener('resize', reflow);
+    window.visualViewport?.addEventListener('resize', reflow);
+    return () => {
+      cancel();
+      window.removeEventListener('resize', reflow);
+      window.visualViewport?.removeEventListener('resize', reflow);
+    };
+  }, [reviewMode]);
+
   const cancelAutoScroll = () => {
     autoScrollingUntil.current = 0;
     pendingReveal.current = null;
@@ -566,8 +600,12 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     const approving = !caption.approved;
     let nextVisible: CaptionSegment | undefined;
     if (reviewMode && approving) {
-      const visibleIndex = visible.indexOf(caption);
-      nextVisible = visible[visibleIndex + 1] || visible[visibleIndex - 1];
+      // A pinned, cleared cue is context, not the next approval target.
+      for (const candidate of review.queueIndices) {
+        if (candidate === index) continue;
+        nextVisible = captions[candidate];
+        if (candidate > index) break;
+      }
       if (nextVisible) {
         pendingReviewReveal.current = nextVisible.id;
         if (rows.current[caption.id]?.contains(document.activeElement)) pendingReviewActionFocus.current = nextVisible.id;
@@ -692,14 +730,16 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
           onSelect(id, false); return;
         case 'click': onSelect(id, event.extend, captionNavigationTimeMs(caption, durationMs)); return;
         case 'timeFocus': setFollowPlayback(false); return;
-        case 'editing': setEditingRow(event.editing ? id : null); onEditingChange?.(event.editing); return;
+        case 'editing':
+          if (reviewMode && event.editing) setReviewEdit(id);
+          onEditingChange?.(event.editing); return;
         case 'timeCommit': {
           const accepted = patchTime(index, event.edge, event.value);
           if (accepted) onEditCommit?.();
           return accepted;
         }
         case 'textFocus':
-          setEditingRow(id);
+          if (reviewMode) setReviewEdit(id);
           focusText.current[rowKey] = caption.text;
           focusTimingBasis.current[rowKey] = caption;
           setFollowPlayback(false); onEditingChange?.(true); return;
@@ -707,7 +747,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
         case 'textBlur':
           onEditingChange?.(false);
           if ((focusText.current[rowKey] ?? caption.text) !== event.text) { onTextCommit(); onEditCommit?.(); }
-          delete focusTimingBasis.current[rowKey]; delete focusText.current[rowKey]; setEditingRow(null); return;
+          delete focusTimingBasis.current[rowKey]; delete focusText.current[rowKey]; return;
         case 'wordTiming': onWordTiming?.(id); return;
         case 'pointerAction': pointerActionFocus.current = event.button; return;
         case 'actionSelect': onSelect(id, false); return;
@@ -788,7 +828,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
     <div className="panel-head">
       <div className="panel-head-copy">
         <PanelHeaderGrip pane="captions">{reviewMode ? t('editor.captions.reviewQueue') : t('editor.captions.title')}</PanelHeaderGrip>
-        <span>{reviewMode ? t('editor.captions.toReview', { count: visible.length }) : tn('editor.captions.count', captions.length)}</span>
+        <span>{reviewMode ? t('editor.captions.toReview', { count: review.queueIds.length }) : tn('editor.captions.count', captions.length)}</span>
       </div>
       <div className="panel-tools">
         <button className="panel-tool" data-tooltip={t('editor.captions.currentTip')} data-tooltip-shortcut="J" onClick={jumpToPlayhead} disabled={!visible.length}><LocateFixed size={15}/><span>{t('editor.captions.current')}</span></button>

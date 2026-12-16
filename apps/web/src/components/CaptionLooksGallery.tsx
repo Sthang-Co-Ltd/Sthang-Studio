@@ -147,7 +147,7 @@ export function CaptionLooksGallery({ appearance, mediaElement, sampleCaptionTex
             const candidate = CAPTION_LOOKS.find((look) => look.id !== activeLook) || CAPTION_LOOKS[0];
             setSide('candidate');
             setComparison({ text: sampleCaptionText?.trim() || sample, candidate });
-          }}>{t('appearance.looks.compare')}</button>
+          }}>{t(comparison ? 'appearance.looks.close' : 'appearance.looks.compare')}</button>
         {!comparison && <button type="button" className="effect-reset-button" onClick={onReset}>
           <RotateCcw size={14}/>{t('appearance.looks.reset')}</button>}
       </div>
@@ -190,7 +190,6 @@ export function CaptionLooksGallery({ appearance, mediaElement, sampleCaptionTex
         </span>
       </button>)}
     </div>
-    <details className="appearance-look-help"><summary>{t('appearance.looks.about')}</summary><p>{t('appearance.looks.help')}</p></details>
   </section>;
 }
 

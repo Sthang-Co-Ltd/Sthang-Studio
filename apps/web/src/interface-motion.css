@@ -9,7 +9,7 @@
 .caption-action-menu{transform-origin:calc(100% - 16px) top}
 .caption-action-menu.menu-up{transform-origin:calc(100% - 16px) bottom}
 [data-motion-state=closed][role=menu]{pointer-events:none}
-.workspace-tools-menu[data-menu-open=false]>summary{border-color:#2c323b;background:#12151a;color:#d9dee4}
+.workspace-tools-menu[data-menu-open=false]>summary:not(:hover){border-color:transparent;background:transparent;color:var(--text)}
 
 /* Explicit action surfaces only: never stretch sliders, grips, or caption text. */
 :is(.header-actions>button,.workspace-tools-menu>summary,.workspace-tool-strip nav button,.editor-toolbar nav button,.tools-menu-section>button,.caption-action-menu>button,.modal-head button,.history-toolbar button,.job-actions button,.update-actions button){
@@ -18,7 +18,7 @@
 :is(.header-actions>button,.workspace-tool-strip nav button,.editor-toolbar nav button,.tools-menu-section>button,.caption-action-menu>button,.modal-head button,.history-toolbar button,.job-actions button,.update-actions button):not(:disabled):not([aria-disabled=true]):active,
 .workspace-tools-menu>summary:active{translate:0 1px}
 .header-actions .save-action{min-width:93px}
-.header-actions .save-action[aria-disabled=true]{cursor:not-allowed;opacity:.46}
+.header-actions .save-action[aria-disabled=true]{cursor:not-allowed}
 .header-actions .save-action .save-action-label{display:inline-grid;text-align:start}
 .save-action-label>bdi{grid-area:1 / 1}
 .save-label-measure{visibility:hidden}

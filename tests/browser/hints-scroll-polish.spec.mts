@@ -23,6 +23,16 @@ test('pointer hints wait, remain hoverable and dismiss without closing the works
   await tip.hover();
   await page.waitForTimeout(550);
   await expect(tip).toBeVisible();
+  // The tooltip has document-level capture. It must not claim system or IME
+  // dismissal chords before the editor's own guards can see them.
+  const consumed = await page.evaluate(() => {
+    const chords = [{ ctrlKey: true }, { altKey: true }, { shiftKey: true },
+      { metaKey: true }, { isComposing: true }, { keyCode: 229 }];
+    return chords.filter(chord => !document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, bubbles: true, ...chord })));
+  });
+  expect(consumed).toEqual([]);
+  await expect(tip).toBeVisible();
   await page.screenshot({ path: info.outputPath('hoverable-hint.png') });
   await page.keyboard.press('Escape');
   await expect(tip).toHaveCount(0);

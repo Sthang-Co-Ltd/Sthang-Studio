@@ -34,6 +34,7 @@ import './compare-change-wording.css';
 interface Props {
   proposal: RegenerationProposal;
   busy: boolean;
+  decisionPending: boolean;
   previewMode: RegenerationPreviewMode;
   loop: boolean;
   editedText: string;
@@ -72,6 +73,7 @@ function takeLabel(proposal: RegenerationProposal, t: ReturnType<typeof useI18n>
 export function RegenerationReviewDock({
   proposal,
   busy,
+  decisionPending,
   previewMode,
   loop,
   editedText,
@@ -98,9 +100,12 @@ export function RegenerationReviewDock({
   const change = proposal.changes[changeIndex] || null;
   const wordingDiff = useMemo(() => change?.textChanged
     ? findPreviewDiff(change.beforeText, change.afterText) : null, [change]);
+  // The immutable diff is also the full current caption for single edits.
+  // Keep the full range when this change covers only a part of the take.
+  const fullCurrentShown = Boolean(wordingDiff?.before.length && change?.beforeText === currentText);
   const textChanges = proposal.changes.filter((item) => item.textChanged).length;
   const timingChanges = proposal.changes.filter((item) => item.timingChanged).length;
-  const working = busy || Boolean(refinementJob && ['queued', 'running'].includes(refinementJob.status));
+  const working = decisionPending || busy || Boolean(refinementJob && ['queued', 'running'].includes(refinementJob.status));
   const textDisabled = working || wordingEmpty || (!textChanges && !edited);
   const timingDisabled = working || !timingChanges;
   const partialDisabled = textDisabled && timingDisabled;
@@ -119,6 +124,7 @@ export function RegenerationReviewDock({
     !textChanges && !timingChanges && t('compare.dock.same'),
     locks > 0 && tn('compare.dock.locksKept', locks),
   ].filter(Boolean).join(' · ');
+  const takeRange = `${formatTimestamp(proposal.startMs)} – ${formatTimestamp(proposal.endMs)}`;
   const changeRange = change ? `${formatTimestamp(change.startMs)} – ${formatTimestamp(change.endMs)}` : '';
 
   useEffect(() => {
@@ -165,11 +171,11 @@ export function RegenerationReviewDock({
 
   return <section className="regeneration-dock" aria-label={t('compare.dock.label')}>
     <div className="regen-dock-head">
-      <div className="regen-title-icon"><RefreshCw size={17}/></div>
       <div className="regen-title-copy">
-        <div><strong>{formatTimestamp(proposal.startMs)} – {formatTimestamp(proposal.endMs)}</strong>{take && <span>{take}</span>}</div>
-        <p>{t('compare.dock.instructions')}</p>
+        <div><strong>{t('compare.dock.unapplied')}</strong>{take && <span>{take}</span>}</div>
+        {takeRange !== changeRange && <p>{takeRange}</p>}
       </div>
+      <p className="regen-summary">{summary}</p>
     </div>
 
     <div className="regen-playback-bar">
@@ -185,8 +191,6 @@ export function RegenerationReviewDock({
         <button onClick={() => selectChange(changeIndex + 1)} disabled={changeIndex >= proposal.changes.length - 1} aria-label={t('compare.dock.next')}><ChevronRight size={14}/></button>
       </div>}
     </div>
-
-    <p className="regen-summary">{summary}</p>
 
     {proposal.strategy === 'deep-verify' && (proposal.candidates?.length ?? 0) < 2 && <div className="regen-honesty-note warning" role="note">
       <Lightbulb size={15}/><span>{t('compare.dock.singleListen')}{reason && <> <span data-server-text={reasonKey ? undefined : true}>{reasonKey ? t(reasonKey) : reason}</span></>}</span>
@@ -206,14 +210,16 @@ export function RegenerationReviewDock({
     </dl>}
 
     <div className="regen-comparison">
-      <article className={previewMode === 'current' ? 'previewing' : ''}>
+      {!fullCurrentShown && <article className={previewMode === 'current' ? 'previewing' : ''}>
         <div className="regen-text-label">{t('compare.dock.currentText')}</div>
-        <p>{currentText || t('compare.dock.noCurrentText')}</p>
-      </article>
+        <p data-server-text>{currentText || t('compare.dock.noCurrentText')}</p>
+      </article>}
       <article className={previewMode === 'proposed' ? 'previewing proposed' : 'proposed'}>
         <div className="regen-text-label">{t('compare.dock.proposedText')}</div>
         <textarea
           data-server-text
+          data-compare-draft
+          readOnly={decisionPending}
           value={editedText}
           onChange={(event) => { onEditedText(event.target.value); onPreviewMode('proposed'); }}
           aria-label={t('compare.dock.editWording')}
@@ -253,7 +259,7 @@ export function RegenerationReviewDock({
     <details className="regen-refine-options">
       <summary>{t('compare.dock.refine')}</summary>
       <div className="regen-refine-card">
-      <label className="regen-hint"><span>{tr('compare.dock.accuracyHint', {}, { b: (text) => <i>{text}</i> })}</span><input value={accuracyHint} onChange={(event) => onAccuracyHint(event.target.value)} placeholder={t('compare.dock.example')}/></label>
+      <label className="regen-hint"><span>{tr('compare.dock.accuracyHint', {}, { b: (text) => <i>{text}</i> })}</span><input data-compare-draft readOnly={decisionPending} value={accuracyHint} onChange={(event) => onAccuracyHint(event.target.value)} placeholder={t('compare.dock.example')}/></label>
       <div className="regen-refine-actions">
         <button disabled={working} onClick={() => refine('alternative', false)} title={t('compare.dock.anotherTakeTip')}><RefreshCw size={14}/>{t('compare.dock.anotherTake')}</button>
         <button className="baseline-action" disabled={working || !editedText.trim()} onClick={() => refine('alternative', true)} title={t('compare.dock.buildOnTip')}><Check size={14}/>{t('compare.dock.buildOn')}</button>

@@ -75,8 +75,6 @@ export const setup = {
     heading: "Caption setup",
     dismissGettingStarted: "Dismiss getting started",
     dismiss: "Dismiss",
-    chooseVideo: "Choose a video",
-    available: "Available now",
-    dropVideo: "Drop a video below. You can add it now; captions need steps 1 and 2.",
+    purpose: "Import and edit without setup. Complete both steps to generate captions.",
   },
 } as const;

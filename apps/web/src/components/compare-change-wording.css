@@ -1,20 +1,66 @@
+/* Read as one sheet: version controls, immutable evidence, editable draft,
+   then the decision. The inspector itself owns scrolling and the Back action. */
+.regeneration-dock {
+  --take-text: #bac2cc;
+  --take-line: #363b43;
+  --take-field: #17191d;
+  container: studio-take / inline-size;
+  overflow-wrap: anywhere;
+}
+.regeneration-dock .regen-dock-head {
+  position: static;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  min-height: 0;
+  padding: 2px 0 14px;
+  background: none;
+  border: 0;
+}
+.regeneration-dock .regen-title-copy span {
+  padding: 0;
+  background: none;
+  border: 0;
+  font-size: 13px;
+  color: var(--take-text);
+}
+.regeneration-dock .regen-title-copy p,
+.regeneration-dock .regen-change-focus span {
+  font: 12px/1.6 ui-monospace, Consolas, monospace;
+  color: var(--take-text);
+}
+.regeneration-dock .regen-summary { color: var(--take-text); padding: 0; }
+.regeneration-dock .regen-playback-bar {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto auto;
+  gap: 8px;
+  padding: 0 0 14px;
+}
+.regeneration-dock .regen-preview-switch { min-width: 0; background: #0d1014; border-color: var(--take-line); }
+.regeneration-dock .regen-preview-switch button { flex: 1; padding: 4px; min-width: 0; color: var(--take-text); }
+.regeneration-dock .regen-preview-switch button.selected { background: #30343a; color: #f5f6f8; box-shadow: none; }
+.regeneration-dock .regen-playback-bar > button { background: transparent; border-color: transparent; padding: 6px 8px; }
+.regeneration-dock .regen-playback-bar > button.selected { color: var(--accent); background: var(--take-field); }
+.regeneration-dock .regen-change-nav { grid-column: 1/-1; margin: 0; justify-content: space-between; color: var(--take-text); font-size: 13px; }
+.regeneration-dock .regen-change-nav button { width: 44px; }
+.regeneration-dock .regen-change-focus {
+  width: 100%;
+  margin: 0 0 12px;
+  color: var(--take-text);
+  border-color: var(--take-line);
+  background: transparent;
+}
+.regeneration-dock .regen-change-focus > svg { color: inherit; }
+.regeneration-dock :is(.regen-change-focus, .regen-playback-bar > button):hover { border-color: var(--editor-stroke); }
 .regen-change-wording {
   display: grid;
-  gap: 5px;
-  margin: 0 12px 12px;
-  border-inline-start: 2px solid var(--line);
-  padding-inline-start: 10px;
+  gap: 10px;
+  margin: 0 0 16px;
 }
-
-.regen-change-wording > div {
-  display: grid;
-  grid-template-columns: minmax(4.5em, 26%) minmax(0, 1fr);
-  align-items: baseline;
-  gap: 8px;
-}
-
-.regen-change-wording dt { color: #a5aeb9; font-size: 12px; line-height: 1.55; }
-.regen-change-wording dd { margin: 0; font: 14px/1.65 'Noto Sans Khmer', 'Plus Jakarta Sans', sans-serif; white-space: pre-wrap; }
+.regen-change-wording > div { display: grid; gap: 2px; }
+.regen-change-wording dt { color: var(--take-text); font-size: 13px; line-height: 1.55; }
+.regen-change-wording dd { margin: 0; font: 14px/1.75 'Noto Sans Khmer', 'Plus Jakarta Sans', sans-serif; white-space: pre-wrap; }
 .regen-change-wording :is(dt, dd) { min-width: 0; overflow-wrap: anywhere; }
 .regen-change-wording mark {
   color: inherit;
@@ -25,4 +71,51 @@
 .regen-change-wording > .proposed-wording mark {
   color: var(--accent);
   text-decoration-style: solid;
+}
+
+.regeneration-dock .regen-comparison { padding: 0; gap: 14px; }
+.regeneration-dock .regen-comparison article:is(.proposed,.previewing),
+.regeneration-dock .regen-comparison article { background: none; border: 0; border-radius: 0; box-shadow: none; overflow: visible; }
+.regeneration-dock .regen-text-label { color: var(--take-text); border: 0; padding: 0 0 6px; }
+.regeneration-dock .regen-comparison p { padding: 0; min-height: 0; font-size: 14px; }
+.regeneration-dock .regen-comparison textarea,
+.regeneration-dock .regen-hint input {
+  background: var(--take-field);
+  border: 1px solid var(--take-line);
+  border-radius: 8px;
+  font-size: 14px;
+}
+.regeneration-dock .regen-comparison textarea[aria-invalid=true] { border-color: var(--warning-rule); }
+.regeneration-dock .regen-comparison textarea:focus,
+.regeneration-dock .regen-hint input:focus { border-color: var(--focus); box-shadow: none; }
+.regeneration-dock .regen-comparison small { color: var(--take-text); line-height: 1.65; padding: 6px 0 0; }
+.regeneration-dock .regen-comparison small svg { flex: none; margin-top: 4px; }
+.regeneration-dock .regen-honesty-note { margin: 10px 0; }
+.regeneration-dock .regen-apply-actions {
+  position: static;
+  padding: 16px 0;
+  gap: 8px;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.regeneration-dock .regen-part { z-index: 1; }
+.regeneration-dock .regen-apply-actions button { min-height: 44px; }
+.regeneration-dock .regen-refine-options { margin: 0; }
+.regeneration-dock .regen-refine-options > summary { min-height: 44px; }
+.regeneration-dock .regen-refine-card { border: 0; padding: 0 0 12px; background: none; gap: 12px; }
+.regeneration-dock .regen-hint > span { color: var(--take-text); font-size: 13px; text-transform: none; letter-spacing: normal; }
+.regeneration-dock .regen-hint i,
+.regeneration-dock .regen-hint input::placeholder { color: #a1aab5; }
+.regeneration-dock .regen-hint input { min-height: 44px; }
+.regeneration-dock .regen-refine-actions .baseline-action { background: var(--take-field); border-color: var(--take-line); color: #d4dae0; }
+.regeneration-dock .regen-baseline-help { padding: 0; border: 0; background: none; color: var(--take-text); }
+.regeneration-dock .regen-candidates,
+.regeneration-dock .regen-job-progress { margin: 12px 0; }
+:lang(km) .regen-change-wording dt { font-size: 14px; line-height: 1.8; }
+@container studio-take (max-width: 385px) {
+  .regeneration-dock .regen-playback-bar { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .regeneration-dock .regen-preview-switch { grid-column: 1/-1; }
+  .regeneration-dock .regen-playback-bar > button { border-color: var(--take-line); }
+  .regeneration-dock .regen-candidates > div { grid-template-columns: minmax(0,1fr); }
 }

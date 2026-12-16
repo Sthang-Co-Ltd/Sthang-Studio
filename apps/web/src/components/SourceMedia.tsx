@@ -359,7 +359,15 @@ export function SourceMedia({ src, projectId, source, video, playbackRate, media
     : (preview?.state === 'failed' ? preview.message : '') || (recovering ? t('media.playback.restarting') : failed ? (stalled ? t('media.playback.stalled') : t(playbackFailureKey(failureCode))) : offerCopy ? t('media.playback.missingPicture') : ''));
   return <>
     {video ? <video key={playerGeneration} ref={attach} {...props}/> : <audio key={playerGeneration} ref={attach} {...props}/>}
-    {message && <div className="source-media-status" role="status">
+    {message && <div className="source-media-status" role="status" onMouseDown={(event) => {
+      // A pointer retry shouldn't move an active caret out of the local draft.
+      // Keyboard activation still uses the normal player focus handoff.
+      const active = document.activeElement;
+      if (event.button === 0 && event.target instanceof Element && event.target.closest('button:enabled')
+        && active?.matches('[data-compare-draft]') && event.currentTarget.closest('.editor-grid')?.contains(active)) {
+        event.preventDefault();
+      }
+    }}>
       <span data-server-text={messageIsServerText || undefined}>{message}</span>
       {preview?.state === 'processing' ? <>{pollStopped && <button type="button" onClick={() => { setPollStopped(false); setPollGeneration((generation) => generation + 1); }}>{t('media.playback.checkProgress')}</button>}<button type="button" disabled={requesting} onClick={(event) => void cancel(event.currentTarget)}>{t('media.playback.cancelPreparation')}</button></>
         : <>

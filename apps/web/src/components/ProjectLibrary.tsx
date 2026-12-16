@@ -199,32 +199,36 @@ export function ProjectLibrary({ focusHeadingOnMount, projects, view, onViewChan
       <button type="button" className="project-library-back" onClick={onBack}><ChevronLeft size={16} aria-hidden="true"/>{t('library.backHome')}</button>
       <div className="project-library-heading">
         <h1 id={`${ids}-title`} ref={heading} tabIndex={-1}>{t('library.title')}</h1>
-        <div className="project-library-heading-actions">
-          <span className="project-library-local"><FolderOpen size={16} aria-hidden="true"/>{t('library.local')}</span>
-          <button ref={binEntry} type="button" className="project-library-action" onClick={() => changeBinView(true)}
-            aria-description={bin.items.length ? tn('library.projectCount', bin.items.length) : undefined}>
-            {t('library.recentlyDeleted')}{bin.items.length > 0 && <span className="project-bin-count" aria-hidden="true">{bin.items.length}</span>}
-          </button>
-        </div>
+        <span className="project-library-local"><FolderOpen size={16} aria-hidden="true"/>{t('library.local')}</span>
       </div>
     </header>
 
-    {(!ready || result.total > 0) && <div className="project-library-toolbar">
-      <div className="project-library-search" role="search" aria-label={t('library.searchLabel')}>
-        <label htmlFor={`${ids}-search`}>{t('library.search')}</label>
-        <div className="project-library-search-field">
-          <Search size={18} aria-hidden="true"/>
-          <input id={`${ids}-search`} ref={search} type="search" autoComplete="off" value={view.query}
-            onChange={(event) => onViewChange({ ...view, query: event.target.value, page: 1 })}/>
-          {view.query.length > 0 && <button type="button" className="project-library-clear" onClick={clearSearch}>{t('library.clear')}</button>}
+    <div className="project-library-toolbar">
+      {(!ready || result.total > 0) && <>
+        <div className="project-library-search" role="search" aria-label={t('library.searchLabel')}>
+          <label htmlFor={`${ids}-search`}>{t('library.search')}</label>
+          <div className="project-library-search-field">
+            <Search size={18} aria-hidden="true"/>
+            <input id={`${ids}-search`} ref={search} type="search" autoComplete="off" value={view.query}
+              onChange={(event) => onViewChange({ ...view, query: event.target.value, page: 1 })}/>
+            {view.query.length > 0 && <button type="button" className="project-library-clear" onClick={clearSearch}>{t('library.clear')}</button>}
+          </div>
         </div>
-      </div>
-      <label className="project-library-sort" htmlFor={`${ids}-sort`}><span>{t('library.sort')}</span>
-        <select id={`${ids}-sort`} value={view.sort} onChange={(event) => onViewChange({ ...view, sort: event.target.value as ProjectLibrarySort, page: 1 })}>
-          <option value="updated">{t('library.lastEdited')}</option><option value="created">{t('library.newestCreated')}</option><option value="title">{t('library.sortByName')}</option>
-        </select>
-      </label>
-    </div>}
+        <label className="project-library-sort" htmlFor={`${ids}-sort`}><span>{t('library.sort')}</span>
+          <select id={`${ids}-sort`} value={view.sort} onChange={(event) => onViewChange({ ...view, sort: event.target.value as ProjectLibrarySort, page: 1 })}>
+            <option value="updated">{t('library.lastEdited')}</option><option value="created">{t('library.newestCreated')}</option><option value="title">{t('library.sortByName')}</option>
+          </select>
+        </label>
+      </>}
+      {ready && <button type="button" className="project-library-action" aria-disabled={refreshing || undefined} aria-busy={refreshing || undefined}
+        onClick={() => { if (!refreshing) refresh(); }}>
+        {refreshing ? <LoaderCircle size={16} className="spin" aria-hidden="true"/> : <RefreshCw size={16} aria-hidden="true"/>}{t('library.refresh')}
+      </button>}
+      <button ref={binEntry} type="button" className="project-library-action" onClick={() => changeBinView(true)}
+        aria-description={bin.items.length ? tn('library.projectCount', bin.items.length) : undefined}>
+        {t('library.recentlyDeleted')}{bin.items.length > 0 && <span className="project-bin-count" aria-hidden="true">{bin.items.length}</span>}
+      </button>
+    </div>
 
     {loading && <div className="project-library-empty" role="status"><LoaderCircle className="spin" size={22} aria-hidden="true"/><h2>{t('library.loading')}</h2><p>{t('library.loadingHelp')}</p></div>}
     {!loading && loadFailed && <div className="project-library-empty" role="alert"><FolderOpen size={25} aria-hidden="true"/><h2>{t('library.loadFailed')}</h2><p>{t('library.loadFailedHelp')}</p>
@@ -240,10 +244,6 @@ export function ProjectLibrary({ focusHeadingOnMount, projects, view, onViewChan
       <div className="project-library-refresh">
         <span className={!refreshing && !refreshError && result.total ? 'sthang-sr-only' : undefined} role="status" aria-live="polite" aria-atomic="true">{refreshing ? t('library.refreshing') : refreshError
           ? t('library.refreshFailed', { error: refreshError }) : result.total ? t('library.loaded') : ''}</span>
-        <button type="button" aria-disabled={refreshing || undefined} aria-busy={refreshing || undefined}
-          onClick={() => { if (!refreshing) refresh(); }}>
-          {refreshing ? <LoaderCircle size={16} className="spin" aria-hidden="true"/> : <RefreshCw size={16} aria-hidden="true"/>}{t('library.refresh')}
-        </button>
       </div>
       {result.total > 0 && <div className="project-library-summary">
         <h2 ref={resultHeading} tabIndex={-1} aria-live="polite" aria-atomic="true">{result.matches === result.total

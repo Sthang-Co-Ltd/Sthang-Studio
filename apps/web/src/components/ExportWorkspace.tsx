@@ -44,6 +44,7 @@ interface Props {
   onCancelCaptionLayer(id: string): void;
   onStartCaptionLayer(appearance: CaptionAppearance, isCurrent: () => boolean): Promise<void>;
   onViewExportJob(id: string): void;
+  onInlineVideoJobChange?(jobId: string | null): void;
   onExportCaptions(format: CaptionFileFormat): Promise<boolean>;
   onImportCaptionData(file: File): Promise<void>;
   captionImportPreview?: CaptionRestoreReviewState;
@@ -108,7 +109,7 @@ function elapsedLabel(job: ProcessingJob, t: Translate) {
 }
 
 export function ExportWorkspace({ project, appearanceReconciliation, busy, activeExportJob, completedCaptionLayer, layerCancelPending, onCancelCaptionLayer, onStartCaptionLayer,
-  onViewExportJob, onExportCaptions, onImportCaptionData, captionImportPreview, importBlockedReason,
+  onViewExportJob, onInlineVideoJobChange, onExportCaptions, onImportCaptionData, captionImportPreview, importBlockedReason,
   onApplyCaptionImport, onCancelCaptionImport, onEditAppearance, onEditWordTiming, onStartVideoExport, onPreviewResolution,
   onConfirm, session, onSessionChange, sessionStorageError = '', onRepair, reviewIssues, unsaved, saveBlocked, fontRevision, profileImportRevision = 0 }: Props) {
   const { t, tn, tr } = useI18n();
@@ -594,6 +595,14 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
     ? (lastUsedSettings ? LAST_USED_PRESET_ID : '')
     : currentPreset?.id || '';
 
+  // The global activity toast remains the fallback until this panel can own
+  // progress. Switching output or leaving Export restores it.
+  const inlineJob = outputMode === 'video' && capabilities?.supported ? activeExportJob?.id : undefined;
+  useEffect(() => {
+    if (!inlineJob || !onInlineVideoJobChange) return;
+    onInlineVideoJobChange(inlineJob);
+    return () => onInlineVideoJobChange(null);
+  }, [inlineJob, onInlineVideoJobChange]);
   const activeElapsed = activeExportJob ? elapsedLabel(activeExportJob, t) : '';
   const selectedFont = appearance.bold ? t('export.workspace.boldFont', { font: appearance.fontFamily }) : appearance.fontFamily;
   const motion = appearance.motionPreset;
@@ -607,6 +616,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
     resolution?.upscaled && t('export.workspace.upscaled'),
     frameRateLabel(settings.frameRate, source?.frameRate || 0, t),
     settings.codec.toUpperCase(),
+    !settings.customBitrateMbps && t(qualityCopy[settings.quality]),
     settings.encoder !== 'auto' && t('export.workspace.encoderSummary', { encoder: settings.encoder.toUpperCase() }),
     settings.customBitrateMbps && t('export.workspace.bitrateSummary', { bitrate: settings.customBitrateMbps }),
   ].filter(Boolean).join(' · ');
@@ -676,7 +686,6 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
           } : undefined}/>)}
 
     {outputMode === 'video' && <>
-      {activeExportJob && <div className="export-active" role="status"><LoaderCircle className="spin" size={15}/><div><strong data-server-text={activeExportJob.type === 'export-caption-layer' ? undefined : true}>{activeExportJob.type === 'export-caption-layer' ? t('activity.captionLayer') : activeExportJob.message}</strong><span>{activeElapsed ? t('export.workspace.progressWithElapsed', { progress: activeExportJob.progress, elapsed: activeElapsed }) : `${activeExportJob.progress}%`}</span><small>{t('export.workspace.backgroundRender')}</small><div className="export-active-progress" aria-label={t('export.workspace.progressComplete', { progress: activeExportJob.progress })}><i style={{ width: `${activeExportJob.progress}%` }}/></div></div></div>}
       {loadingCapabilities && <div className="export-status" role="status"><LoaderCircle className="spin" size={16}/>{t('export.workspace.checkingSupport')}</div>}
       {capabilityError && <div className="export-block" role="alert"><TriangleAlert size={17}/><div><strong>{t('export.workspace.checkFailed')}</strong><span>{capabilityError}</span></div></div>}
       {actionError && <div className="export-block" role="alert"><TriangleAlert size={17}/><div><strong>{t('export.workspace.attention')}</strong><span>{actionError}</span></div></div>}
@@ -685,7 +694,30 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
 
       {capabilities?.supported && <>
         <section className="export-section" aria-labelledby="video-quality-title">
-          <div className="export-section-title"><div><strong id="video-quality-title">{t('export.workspace.videoSettings')}</strong><span>{t('export.workspace.videoSettingsHelp')}</span></div>{source && <span className="export-source-chip" data-server-text>{t('export.workspace.sourceDetails', { width: source.displayWidth, height: source.displayHeight, rate: source.frameRate.toFixed(source.frameRate % 1 ? 2 : 0), hdr: source.hdr === 'sdr' ? 'SDR' : source.hdr.toUpperCase() })}</span>}</div>
+          <div className="export-section-title"><div><strong id="video-quality-title">{t('export.workspace.videoSettings')}</strong></div>{source && <span className="export-source-chip">{t('export.workspace.source')} · {t('export.workspace.sourceDetails', { width: source.displayWidth, height: source.displayHeight, rate: source.frameRate.toFixed(source.frameRate % 1 ? 2 : 0), hdr: source.hdr === 'sdr' ? 'SDR' : source.hdr.toUpperCase() })}</span>}</div>
+
+          <div className="export-setting-grid">
+            <label htmlFor="export-resolution-select">
+              <span>{t('export.workspace.resolution')}</span>
+              <select id="export-resolution-select" aria-label={t('export.workspace.resolution')} value={settings.resolution} onChange={(event) => setSettings((current) => ({ ...current, resolution: event.target.value as VideoExportSettings['resolution'] }))}>
+                {capabilities.resolutions.map((item) => <option key={item.id} value={item.id}>{resolutionLabel(item, t)}</option>)}
+              </select>
+            </label>
+            <label htmlFor="export-framerate-select">
+              <span>{t('export.workspace.frameRate')}</span>
+              <select id="export-framerate-select" aria-label={t('export.workspace.frameRate')} value={String(settings.frameRate)} onChange={(event) => setSettings((current) => ({ ...current, frameRate: event.target.value === 'source' ? 'source' : Number(event.target.value) as VideoFrameRatePreset }))}>
+                {(['source', 24, 25, 30, 50, 60] as VideoFrameRatePreset[]).map((value) => <option key={String(value)} value={String(value)}>{frameRateLabel(value, source?.frameRate || 0, t)}</option>)}
+              </select>
+            </label>
+            <div className="export-quality-choice">
+              <span>{t('export.workspace.quality')}</span>
+              <div role="group" aria-label={t('export.workspace.qualityLabel')}>{(['smaller', 'recommended', 'high'] as VideoQualityPreset[]).map((quality) =>
+                <button key={quality} aria-pressed={settings.quality === quality} className={settings.quality === quality ? 'selected' : ''} onClick={() => {
+                  if (settings.quality !== quality) setSettings((current) => ({ ...current, quality, customBitrateMbps: undefined }));
+                }}>{t(qualityCopy[quality])}</button>
+              )}</div>
+            </div>
+          </div>
 
           <div className="export-preset-bar">
             <label htmlFor="video-export-preset-select">
@@ -735,28 +767,6 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
           {presetError && <div className="export-preset-warning" role="alert"><TriangleAlert size={15}/>{presetError}</div>}
           {presetNotice && <div className="export-preset-status" role="status">{presetNotice}</div>}
 
-          <div className="export-setting-grid">
-            <label htmlFor="export-resolution-select">
-              <span>{t('export.workspace.resolution')}</span>
-              <select id="export-resolution-select" aria-label={t('export.workspace.resolution')} value={settings.resolution} onChange={(event) => setSettings((current) => ({ ...current, resolution: event.target.value as VideoExportSettings['resolution'] }))}>
-                {capabilities.resolutions.map((item) => <option key={item.id} value={item.id}>{resolutionLabel(item, t)}</option>)}
-              </select>
-            </label>
-            <label htmlFor="export-framerate-select">
-              <span>{t('export.workspace.frameRate')}</span>
-              <select id="export-framerate-select" aria-label={t('export.workspace.frameRate')} value={String(settings.frameRate)} onChange={(event) => setSettings((current) => ({ ...current, frameRate: event.target.value === 'source' ? 'source' : Number(event.target.value) as VideoFrameRatePreset }))}>
-                {(['source', 24, 25, 30, 50, 60] as VideoFrameRatePreset[]).map((value) => <option key={String(value)} value={String(value)}>{frameRateLabel(value, source?.frameRate || 0, t)}</option>)}
-              </select>
-            </label>
-            <div className="export-quality-choice"><span>{t('export.workspace.quality')}</span>
-              <div role="group" aria-label={t('export.workspace.qualityLabel')}>{(['smaller', 'recommended', 'high'] as VideoQualityPreset[]).map((quality) =>
-                <button key={quality} aria-pressed={settings.quality === quality} className={settings.quality === quality ? 'selected' : ''} onClick={() => {
-                  if (settings.quality !== quality) setSettings((current) => ({ ...current, quality, customBitrateMbps: undefined }));
-                }}>{t(qualityCopy[quality])}</button>
-              )}</div>
-            </div>
-          </div>
-
           <details className="export-advanced" open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}>
             <summary>{t('export.workspace.advanced')}</summary>
             <div className="export-advanced-grid">
@@ -779,7 +789,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
                 <input id="export-bitrate-input" aria-label={t('export.workspace.customBitrate')} type="number" min="1" max="200" step="0.5" value={settings.customBitrateMbps ?? ''} placeholder={t('export.workspace.useQualityPreset')} onChange={(event) => setSettings((current) => ({ ...current, customBitrateMbps: event.target.value ? Math.max(1, Math.min(200, Number(event.target.value))) : undefined }))}/>
               </label>
             </div>
-            <span className="export-advanced-help">{t('export.workspace.encoderHelp')}</span>
+            <span className="export-advanced-help">{t('export.workspace.encoderHelp')} {t('export.workspace.videoSettingsHelp')}</span>
           </details>
         </section>
 
@@ -804,10 +814,23 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
 
         <div className="export-source-note"><ShieldCheck size={17}/><span>{t('export.workspace.sourceNote')}</span></div>
         <div className="export-finalize" data-modal-return-fallback tabIndex={-1} role="group" aria-label={t('export.workspace.render')}>
-          {activeExportJob ? <button type="button" className="export-job-link" ref={trackJobLink}
-            aria-description={t('export.workspace.progressComplete', { progress: activeExportJob.progress })} onClick={() => onViewExportJob(activeExportJob.id)}>
-            {t('editor.tools.activity')}<span aria-hidden="true">{activeExportJob.progress}%</span>
-          </button> : <div className="export-summary-line" aria-live="polite">
+          {activeExportJob ? <div className="export-active">
+            <div role="status">
+              <strong data-server-text={activeExportJob.type === 'export-caption-layer' ? undefined : true}>
+                {activeExportJob.type === 'export-caption-layer' ? t('activity.captionLayer') : activeExportJob.message}
+              </strong>
+              {activeElapsed && <span>{activeElapsed}</span>}
+              <small>{t('export.workspace.backgroundRender')}</small>
+              <div className="export-active-progress" role="progressbar" aria-valuenow={activeExportJob.progress}
+                aria-label={t('export.workspace.progressComplete', { progress: activeExportJob.progress })}>
+                <i style={{ width: activeExportJob.progress + '%' }}/>
+              </div>
+            </div>
+            <button type="button" className="export-job-link" ref={trackJobLink}
+              aria-description={t('export.workspace.progressComplete', { progress: activeExportJob.progress })} onClick={() => onViewExportJob(activeExportJob.id)}>
+              {t('editor.tools.activity')}<span aria-hidden="true">{activeExportJob.progress}%</span>
+            </button>
+          </div> : <div className="export-summary-line" aria-live="polite">
             <span><Film size={14}/>{tr('export.workspace.videoSummary', { resolution: resolution ? `${resolution.width}×${resolution.height}` : t('export.workspace.source'), settings: videoSummary }, {})}</span>
             <span><HardDrive size={14}/>{tr('export.workspace.diskSummary', { estimate: bytes(estimatedBytes, t), free: bytes(capabilities.availableDiskBytes, t) }, {})}</span>
           </div>}

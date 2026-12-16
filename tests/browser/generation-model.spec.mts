@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './owned-test.mjs';
-import { openPanelArrangement } from './editor-layout-tools.mjs';
+import { openLayoutTools, toolsButton } from './editor-layout-tools.mjs';
 import { cleanFixtures, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';
 
 let state: FixtureState;
@@ -228,8 +228,10 @@ test('optional Accuracy entry reflects saved project context', async ({ page }, 
   const close = accuracy.getByRole('button', { name: 'Close tool', exact: true });
   const toolbarAccuracy = page.getByRole('button', { name: 'Accuracy', exact: true });
   await expect(toolbarAccuracy).toHaveCount(0);
-  await expect((await openPanelArrangement(page)).getByRole('button', { name: 'Reset layout', exact: true })).toBeVisible();
+  const tools = await openLayoutTools(page);
+  await expect(tools.getByRole('menuitem', { name: /^Arrange panels/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
+  await expect(toolsButton(page)).toBeFocused();
   await expect(generate.getByText('Optional', { exact: true })).toBeVisible();
   await expect(generate.getByRole('button', { name: 'Generate captions', exact: true })).toBeEnabled();
   const row = generate.locator('.generation-accuracy');
@@ -376,15 +378,22 @@ test('Generate offers all four choices, saves Hydrogen per project, survives reo
   await initialProject(page);
   const group = await options(page);
   await expect(radio(group, 'automatic')).toBeChecked();
-  await expect(group.locator('label')).toHaveText(Object.values(modelNames));
+  await expect(group.locator('.generation-model-name')).toHaveText(Object.values(modelNames));
+  let saved: ModelId = 'automatic';
   for (const value of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-4-hydrogen', 'automatic', 'gemini-4-hydrogen'] as const) {
     await modelRow(group, value).click();
     await expect(radio(group, value)).toBeEnabled();
     await expect(radio(group, value)).toBeChecked();
     await expect(group.locator('.generation-model-check')).toHaveCount(1);
-    await expect(modelRow(group, value).locator('.generation-model-check')).toBeVisible();
+    await expect(modelRow(group, saved).locator('.generation-model-check')).toBeVisible();
+    await expect(radio(group, saved)).toHaveAccessibleDescription('Saved');
+    await expect(radio(group, value)).toHaveAccessibleDescription('Draft');
+    await expectSummaryModel(page, saved);
     await applyModel(page).click();
     await expectSummaryModel(page, value);
+    await expect(radio(group, value)).toHaveAccessibleDescription('Saved');
+    await expect(group.locator('.generation-model-draft')).toHaveCount(0);
+    saved = value;
   }
   await page.getByRole('button', { name: 'Back to Home', exact: true }).click();
   await page.getByRole('button', { name: /Audit second/ }).click();
