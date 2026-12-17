@@ -22,7 +22,7 @@ Before delivering a build, run:
 npm run verify:brand
 ```
 
-A newly owner-approved identity set may replace these files only when `brand-manifest.json`, derived icon assets, `BRAND.md`, and this guidance are updated together.
+A newly owner-approved identity set may replace these files only when `apps/web/public/brand/brand-manifest.json`, derived icon assets, `BRAND.md`, and this guidance are updated together.
 
 ## Public repository and release invariants
 
