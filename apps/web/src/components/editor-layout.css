@@ -101,7 +101,8 @@
 .inspector-content .review-caption-edit{justify-self:end;display:flex;align-items:center;gap:6px;min-height:36px;padding:0 10px;border:1px solid #303641;border-radius:8px;background:#161a20;font-size:13px;cursor:pointer}
 .inspector-content .review-caption-edit:hover:not(:disabled){border-color:#64743b}
 .inspector-content .review-caption-edit:disabled{opacity:.4;cursor:not-allowed}
-.inspector-content .review-reasons{gap:6px;padding-inline:10px;border-inline-start:1px solid #2d343d}
+/* Leave room for fractional line heights at the end of the scrollable evidence. */
+.inspector-content .review-reasons{gap:6px;padding-inline:10px;padding-block-end:1px;border-inline-start:1px solid #2d343d}
 .inspector-content .qa-profile-control{margin:6px 0 12px;padding:0;border:0}
 .inspector-content .qa-profile-control label{color:#b7bec8;font-size:13px;text-transform:none;letter-spacing:normal}
 .inspector-content .qa-profile-control span{color:#9aa4ae;font-size:13px}
