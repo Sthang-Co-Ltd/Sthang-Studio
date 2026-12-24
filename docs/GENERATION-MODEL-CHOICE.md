@@ -1,9 +1,10 @@
 # Project caption model choice
 
-Change ID: `studio-gemini-hydrogen-options-20261113`
+Change ID: `studio-gemini-helium-20261224`
 
-Status: development source adds optional Gemini 4 Hydrogen and an explicit low
-thinking policy. This change is not evidence of a new public package or update offer.
+Development source replaces the optional Gemini 4 Hydrogen choice from
+`studio-gemini-hydrogen-options-20261113` with Gemini Helium. This change
+does not establish availability in a public package or update offer.
 The original Automatic/Flash choices, tracked as
 `studio-generation-model-choice-20261025`, were published in the verified 0.89.0
 recovery packages and signed update offers. See [release evidence](V0.89-RELEASE.md).
@@ -13,13 +14,19 @@ The approved publication of those original choices and Resume behavior in the
 ## Behavior
 
 Generate captions → AI options in current source offers Automatic, Gemini 3.8 Flash,
-Gemini 4 Hydrogen, and Gemini 3.6 Flash. The same disclosure appears in Accuracy for full regeneration after
+Gemini Helium, and Gemini 3.6 Flash. The same disclosure appears in Accuracy for full regeneration after
 captions exist. Its closed row shows the saved model name and icon. Open it and
 use the arrow keys or click a model to select a draft. The lime Mosaic mark
 identifies Automatic, and the Gemini mark identifies each named model. Choose
 **Apply model** to save the selection for this project. Generate and Regenerate
 use the last saved choice. If saving fails, choose **Apply model** again to retry.
-Global AI connection settings are independent. Older projects default to Automatic.
+Global AI connection settings are independent. Projects without a choice default to Automatic.
+
+Studio treats a saved Hydrogen project choice or a configured Hydrogen primary or
+fallback as Helium for new requests. Opening a project or reading settings leaves
+its file intact. If both models resolve to Helium, Studio disables the duplicate
+fallback. Jobs already pinned to Hydrogen retain it on Resume, and existing
+transcripts keep their original model attribution.
 
 Automatic follows the configured global primary/fallback policy, including its
 existing retry and terminal-error rules. Its shipped defaults remain 3.8 Flash
@@ -49,17 +56,16 @@ dependency, or cloud transfer category was introduced.
 
 ## Request policy and cache compatibility
 
-Supported context-aware caption models, including `gemini-4-hydrogen`, send
+Supported context-aware caption models, including `gemini-helium`, send
 `generation_config.thinking_level: low`. The former
 `GEMINI_TRANSCRIPTION_THINKING_LEVEL` environment setting is ignored, including
 in existing installations. No user environment file is rewritten. Unsupported
 custom model IDs keep their existing request behavior, and the dedicated
 Transcribe compatibility path keeps its transcription-only request shape.
 
-The request and both transcript cache signatures use one effective model policy.
-The same-job checkpoint and initial text-stage signature versions change so a
-result produced with an older or implicit thinking policy is not reused under
-the low policy. Existing job snapshots retain their model IDs. Local audio,
+The request and both transcript cache signatures use the effective model ID
+and thinking policy. Helium and Hydrogen results remain distinct, and a result
+created with implicit thinking cannot satisfy the explicit low policy. Local audio,
 KFA acoustic-emission, and timing caches keep their existing behavior. A new
 Alternative take or fresh Deep Verify remains a new model request.
 
@@ -84,12 +90,12 @@ resolver, request policy, cache signatures, and job snapshot behavior.
 privacy, installation, identity, download, and current release claims need no
 change for this local implementation. Preserve its accepted release evidence.
 
-Prepare a new HQ Phase 3 intake using `studio-gemini-hydrogen-options-20261113`.
+Prepare a new HQ Phase 3 intake using `studio-gemini-helium-options-20261113`.
 Review the Studio
 workflow/model-configuration representation and `proposal.publicClaims`; retain
 `proposal.release.publicVersion` and distribution availability until release
 evidence exists. After separately approved intake, Distribution Phase 2 should
-review `/studio/` and its guide (`docs/studio/index.md`) for the optional Hydrogen
+review `/studio/` and its guide (`docs/studio/index.md`) for the optional Helium
 choice, unchanged defaults, explicit-model behavior, low thinking, and Resume guidance. Mention the feature on
 `landing/studio/index.html` only if approved public wording calls for it.
 

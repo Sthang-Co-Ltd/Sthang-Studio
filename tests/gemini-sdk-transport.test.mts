@@ -54,10 +54,10 @@ test('real GenAI SDK preserves Studio request/privacy shapes without network', a
   } });
 });
 
-test('real GenAI SDK serializes Hydrogen and existing caption models with low thinking', async () => {
+test('real GenAI SDK serializes Helium and existing caption models with low thinking', async () => {
   const requests: Record<string, unknown>[] = [];
   await offlineSdk(async (client) => {
-    for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-4-hydrogen', 'custom-preview']) {
+    for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-helium', 'gemini-4-hydrogen', 'custom-preview']) {
       const answer = await makePromptOnlyInteraction(client, model, uploaded, 'Keep the exact spoken Khmer wording.');
       assert.equal(answer.outputText, responseText);
     }
@@ -67,13 +67,13 @@ test('real GenAI SDK serializes Hydrogen and existing caption models with low th
     const body = JSON.parse(await request.text()) as Record<string, unknown>;
     requests.push(body);
     return new Response(JSON.stringify({
-      id: 'offline-hydrogen-id', object: 'interaction', status: 'completed',
+      id: 'offline-model-id', object: 'interaction', status: 'completed',
       model: body.model, output_text: responseText, outputs: [],
     }), { status: 200, headers: { 'content-type': 'application/json' } });
   });
 
   assert.deepEqual(requests.map((body) => body.model),
-    ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-4-hydrogen', 'custom-preview']);
+    ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-helium', 'gemini-4-hydrogen', 'custom-preview']);
   for (const body of requests) {
     assert.equal(body.store, false);
     assert.equal(typeof body.system_instruction, 'string');
@@ -88,10 +88,10 @@ test('real GenAI SDK serializes Hydrogen and existing caption models with low th
     assert.equal(responseFormat.mime_type, 'application/json');
     assert.deepEqual(responseFormat.schema.required, ['language', 'fullText']);
   }
-  for (const body of requests.slice(0, 3)) {
+  for (const body of requests.slice(0, 4)) {
     assert.deepEqual(body.generation_config, { thinking_level: 'low' });
   }
-  assert.equal(Object.hasOwn(requests[3], 'generation_config'), false);
+  assert.equal(Object.hasOwn(requests[4], 'generation_config'), false);
 });
 
 test('real GenAI SDK performs one transport attempt for a transient provider response', async () => {

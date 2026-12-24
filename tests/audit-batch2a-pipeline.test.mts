@@ -666,7 +666,7 @@ if (child && process.argv.at(-1) !== '--pipeline-fixture') {
       assert.equal(first.status, 202); assert.equal(first.job.created, true);
       const again = await post(range);
       assert.equal(again.status, 202); assert.equal(again.job.created, false); assert.equal(again.job.id, first.job.id);
-      const changedModel = await post({ ...range, generationModel: 'gemini-4-hydrogen' });
+      const changedModel = await post({ ...range, generationModel: 'gemini-helium' });
       assert.notEqual(changedModel.job.id, first.job.id);
       const ids = [first.job.id, changedModel.job.id];
       for (const [proposalId, strategy] of [['parent1', 'deep-verify'], ['parent2', 'deep-verify'], ['parent1', 'alternative']] as const) {

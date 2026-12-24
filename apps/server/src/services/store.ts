@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { summarizeProject, type CaptionAppearance, type CaptionProject, type CaptionProjectAppearance, type ProjectDeletion, type ProjectStorageStatus } from '@kcs/shared';
 import { config } from '../config.js';
 import { cancelScheduledProjectPrewarm, scheduleProjectMediaPrewarm } from './prewarm.js';
-import { isLoadableProject, isProjectDeletion, PROJECT_RESTORE_WINDOW_MS, readMigrationMarker, readStorageJson, scanProjectStorage, storageStatusFromScan } from './project-storage.js';
+import { isLoadableProject, isProjectDeletion, PROJECT_RESTORE_WINDOW_MS, readMigrationMarker, readStorageJson, scanProjectStorage, storageStatusFromScan, upgradeProjectModel } from './project-storage.js';
 import { beginProjectLoadingPhase, endProjectLoadingPhase } from './project-loading-observer.js';
 
 const projectDir = path.join(path.dirname(config.dataFile), 'projects');
@@ -293,7 +293,7 @@ async function initialize() {
         if (physicalNames.has(filename.toLowerCase()) && !knownRecord(project.id)) continue;
         legacyIds.push(project.id);
         if (knownRecord(project.id)) continue;
-        const stored = structuredClone(project);
+        const stored = upgradeProjectModel(structuredClone(project));
         if (migrationSafe) {
           await atomicWrite(projectFile(project.id), `${JSON.stringify(stored)}\n`);
           publishedProjectIds.add(project.id);
