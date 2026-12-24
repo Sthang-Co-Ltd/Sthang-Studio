@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { config } from '../config.js';
-import { canonicalGeminiModel, resolveGeminiModelPair } from './gemini-model-policy.js';
+import { preferredGeminiModel, resolveGeminiModelPair } from './gemini-model-policy.js';
 
 export type LlmKeySource = 'secure-store' | 'environment' | 'none';
 
@@ -366,7 +366,7 @@ export async function testGeminiConnection(input?: { apiKey?: unknown; model?: u
     ? validateKeyInput(input.apiKey)
     : resolved.apiKey;
   if (!candidate) throw new Error('Add a Gemini API key before testing the connection.');
-  const model = canonicalGeminiModel(normalizeModel(input?.model, resolved.model));
+  const model = preferredGeminiModel(normalizeModel(input?.model, resolved.model));
   const started = Date.now();
   const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}`, {
     method: 'GET',

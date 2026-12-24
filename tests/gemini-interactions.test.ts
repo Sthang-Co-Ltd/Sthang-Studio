@@ -102,7 +102,7 @@ test('prompt-only interaction disables hidden SDK retries and receives the Studi
   assert.equal(fetchOptions.signal.aborted, false);
 });
 
-test('Hydrogen uses the same private audio and JSON transcript request with explicit low thinking', async () => {
+test('Helium and pinned Hydrogen jobs use the same private audio and JSON transcript request with explicit low thinking', async () => {
   const requests: Record<string, unknown>[] = [];
   const ai = {
     interactions: {
@@ -113,11 +113,11 @@ test('Hydrogen uses the same private audio and JSON transcript request with expl
     },
   } as unknown as GoogleGenAI;
 
-  for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-4-hydrogen', 'custom-preview']) {
+  for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-helium', 'gemini-4-hydrogen', 'custom-preview']) {
     await makePromptOnlyInteraction(ai, model, { uri: 'https://example.invalid/audio', mimeType: 'audio/wav' }, 'Listen to this Khmer clip.');
   }
   assert.deepEqual(requests.map((request) => request.model),
-    ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-4-hydrogen', 'custom-preview']);
+    ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-helium', 'gemini-4-hydrogen', 'custom-preview']);
   for (const request of requests) {
     assert.equal(request.store, false);
     assert.equal(typeof request.system_instruction, 'string');
@@ -130,10 +130,10 @@ test('Hydrogen uses the same private audio and JSON transcript request with expl
     assert.equal(format.mime_type, 'application/json');
     assert.deepEqual(format.schema.required, ['language', 'fullText']);
   }
-  for (const request of requests.slice(0, 3)) {
+  for (const request of requests.slice(0, 4)) {
     assert.deepEqual(request.generation_config, { thinking_level: 'low' });
   }
-  assert.equal(Object.hasOwn(requests[3], 'generation_config'), false,
+  assert.equal(Object.hasOwn(requests[4], 'generation_config'), false,
     'custom models retain the existing absence of an explicit thinking configuration');
 });
 

@@ -40,7 +40,13 @@ test('historical defaults migrate to distinct Flash models; deliberate custom ch
     model: 'gemini-3.8-flash',
     fallbackModel: 'custom-secondary',
   });
-  assert.deepEqual(resolveGeminiModelPair('gemini-4-hydrogen', ''), { model: 'gemini-4-hydrogen', fallbackModel: '' });
+});
+
+test('Hydrogen preferences upgrade to Helium without changing pinned model identity', () => {
+  assert.equal(canonicalGeminiModel('gemini-4-hydrogen'), 'gemini-4-hydrogen');
+  assert.deepEqual(resolveGeminiModelPair('models/gemini-4-hydrogen', 'gemini-helium'), { model: 'gemini-helium', fallbackModel: '' });
+  assert.deepEqual(resolveGeminiModelPair('gemini-3.8-flash', 'gemini-4-hydrogen'), { model: 'gemini-3.8-flash', fallbackModel: 'gemini-helium' });
+  assert.equal(resolveGeminiModelPair('gemini-4-hydrogen-preview', '').model, 'gemini-4-hydrogen-preview');
 });
 
 test('caption request policy forces low thinking only for recognized context-aware models', () => {
@@ -50,6 +56,7 @@ test('caption request policy forces low thinking only for recognized context-awa
     'models/gemini-3.7-flash',
     'gemini-2.5-flash',
     'gemini-4-hydrogen',
+    'gemini-helium',
   ]) {
     assert.deepEqual(geminiTranscriptionGenerationConfig(model), { thinking_level: 'low' }, model);
   }
@@ -58,6 +65,7 @@ test('caption request policy forces low thinking only for recognized context-awa
   }
   assert.equal(dedicatedTranscriptionModel('models/gemini-3.5-transcribe'), true);
   assert.equal(dedicatedTranscriptionModel('gemini-4-hydrogen'), false);
+  assert.equal(dedicatedTranscriptionModel('gemini-helium'), false);
 });
 
 test('old environment and stored default pairs migrate without accessing real secrets or saving on read', {
@@ -138,7 +146,7 @@ test('old environment and stored default pairs migrate without accessing real se
       let lookupCalls = 0;
       globalThis.fetch = (async (url: unknown, options?: RequestInit) => {
         lookupCalls += 1;
-        assert.equal(String(url).endsWith('/models/gemini-3.8-flash'), true);
+        assert.equal(String(url).endsWith(lookupCalls === 1 ? '/models/gemini-3.8-flash' : '/models/gemini-helium'), true);
         assert.equal(options?.method, 'GET');
         return { ok: true, status: 200, text: async () => '{}' } as Response;
       }) as typeof fetch;
@@ -147,6 +155,9 @@ test('old environment and stored default pairs migrate without accessing real se
       assert.equal(tested.model, 'gemini-3.8-flash');
       assert.match(tested.message, /model lookup succeeded/);
       assert.match(tested.message, /Live generation capacity was not tested/);
+      const upgraded = await testGeminiConnection({ apiKey: 'synthetic-key-01234567890123456789', model: 'gemini-4-hydrogen' });
+      assert.equal(upgraded.model, 'gemini-helium');
+      assert.equal(lookupCalls, 2);
     } finally {
       globalThis.fetch = originalFetch;
     }

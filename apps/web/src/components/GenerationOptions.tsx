@@ -6,7 +6,7 @@ import './generation-options.css';
 
 const explicitModelLabels = {
   'gemini-3.8-flash': 'Gemini 3.8 Flash',
-  'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+  'gemini-helium': 'Gemini Helium',
   'gemini-3.6-flash': 'Gemini 3.6 Flash',
 } satisfies Record<Exclude<CaptionGenerationModel, 'automatic'>, string>;
 

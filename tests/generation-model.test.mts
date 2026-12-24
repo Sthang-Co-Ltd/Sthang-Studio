@@ -27,9 +27,25 @@ const { generationModelPair, isCaptionGenerationModel, resolveGenerationSettings
 const { withProcessingRun } = await import('../apps/server/src/services/run-context.js');
 const { saveLlmSettings, publicLlmSettings } = await import('../apps/server/src/services/llm-settings.js');
 const { store } = await import('../apps/server/src/services/store.js');
+const { config } = await import('../apps/server/src/config.js');
+const oldProject = {
+  id: 'old-choice', title: 'Old choice', createdAt: '2026-11-13', updatedAt: '2026-11-13',
+  media: { filename: 'old.mp4', originalName: 'old.mp4', mimeType: 'video/mp4', size: 1, url: '/media/old.mp4' },
+  mode: 'phrase', captions: [], generationModel: 'gemini-4-hydrogen',
+  transcript: { language: 'km-KH', fullText: 'Original', textModel: 'gemini-4-hydrogen' },
+};
+const oldFile = path.join(root, 'data/projects/old-choice.json');
+await fs.mkdir(path.dirname(oldFile), { recursive: true });
+await fs.writeFile(oldFile, JSON.stringify(oldProject));
+const pinned = { model: 'gemini-4-hydrogen', fallbackModel: '' };
+await fs.writeFile(config.jobsFile, JSON.stringify([{
+  id: 'old-job', projectId: oldProject.id, projectTitle: oldProject.title, type: 'transcribe',
+  status: 'interrupted', stage: 'interrupted', message: 'Interrupted', progress: 0, canResume: true,
+  createdAt: oldProject.createdAt, updatedAt: oldProject.updatedAt,
+  payload: { sourceMediaFilename: 'old.mp4', sourceMediaSize: 1, generationModel: pinned.model, geminiModels: pinned },
+}]));
 const { jobStore } = await import('../apps/server/src/services/job-store.js');
 await jobStore.start();
-const { config } = await import('../apps/server/src/config.js');
 const { cancelScheduledProjectPrewarm } = await import('../apps/server/src/services/prewarm.js');
 const { runGeminiModelChain, geminiCheckpointSignature } = await import('../apps/server/src/services/gemini.js');
 const { readRunCheckpoint, writeRunCheckpoint } = await import('../apps/server/src/services/run-checkpoints.js');
@@ -59,18 +75,30 @@ async function storedJob(id: string) { return JSON.parse(await fs.readFile(confi
 test('allowlist and effective pair preserve Automatic defaults and isolate explicit models', () => {
   const defaults = { model: 'custom-primary', fallbackModel: 'custom-fallback' };
   for (const choice of [undefined, 'automatic'] as const) assert.deepEqual(generationModelPair(choice, defaults), defaults);
-  for (const choice of ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash'] as const) {
+  for (const choice of ['gemini-3.8-flash', 'gemini-helium', 'gemini-3.6-flash'] as const) {
     assert.equal(isCaptionGenerationModel(choice), true);
     assert.deepEqual(generationModelPair(choice, defaults), { model: choice, fallbackModel: '' });
   }
-  for (const value of [null, {}, 36, '', '3.6', 'models/gemini-3.6-flash', 'models/gemini-4-hydrogen', 'gemini-4-argon', 'gemini-4-carbon', 'custom-model']) assert.equal(isCaptionGenerationModel(value), false);
+  for (const value of [null, {}, 36, '', '3.6', 'models/gemini-3.6-flash', 'models/gemini-helium', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-4-carbon', 'custom-model']) assert.equal(isCaptionGenerationModel(value), false);
   assert.deepEqual(defaults, { model: 'custom-primary', fallbackModel: 'custom-fallback' });
+});
+
+test('a saved Hydrogen choice opens as Helium without rewriting evidence or switching resumed jobs', async () => {
+  const project = (await store.get(oldProject.id))!;
+  assert.deepEqual(project, { ...oldProject, generationModel: 'gemini-helium' });
+  assert.equal(await fs.readFile(oldFile, 'utf8'), JSON.stringify(oldProject));
+  await jobStore.resume('old-job'); await idle();
+  assert.deepEqual((await storedJob('old-job')).payload.geminiModels, pinned);
+  const fresh = await jobStore.create('transcribe', project.id, {}); await idle();
+  assert.deepEqual((await storedJob(fresh.id)).payload.geminiModels, { model: 'gemini-helium', fallbackModel: '' });
+  assert.equal((await put(project, 'gemini-4-hydrogen')).status, 400);
+  assert.equal((await put(project, 'gemini-3.8-flash')).status, 200);
 });
 
 test('project choice is durable, guarded, and preserves captions/context/other projects/global defaults', async () => {
   let project = await seed('options'); const other = await seed('untouched');
   const globalBefore = await publicLlmSettings();
-  for (const choice of ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash', 'automatic'] as const) {
+  for (const choice of ['gemini-3.8-flash', 'gemini-helium', 'gemini-3.6-flash', 'automatic'] as const) {
     const response = await put(project, choice); assert.equal(response.status, 200);
     project = await response.json() as CaptionProject;
     assert.equal(project.generationModel, choice);
@@ -94,12 +122,12 @@ test('concurrent option saves compare the previous choice under the project writ
   assert.deepEqual((await store.get(project.id))?.captions, project.captions);
 });
 
-test('accepted Hydrogen jobs keep their model pair across preference/default changes and resume without storing keys', async () => {
-  const project = await seed('snapshot', 'gemini-4-hydrogen');
+test('accepted Helium jobs keep their model pair across preference/default changes and resume without storing keys', async () => {
+  const project = await seed('snapshot', 'gemini-helium');
   const job = await jobStore.create('transcribe', project.id, {});
   await idle();
   const snapshot = await storedJob(job.id);
-  assert.deepEqual(snapshot.payload.geminiModels, { model: 'gemini-4-hydrogen', fallbackModel: '' });
+  assert.deepEqual(snapshot.payload.geminiModels, { model: 'gemini-helium', fallbackModel: '' });
   assert.equal(JSON.stringify(snapshot).includes('non-secret-offline-fixture'), false);
   assert.equal('payload' in (await jobStore.get(job.id))!, false);
   const requestChoice = await jobStore.create('transcribe', project.id, { generationModel: 'gemini-3.8-flash' }); await idle();
@@ -120,7 +148,7 @@ test('parallel run scopes override current preferences independently without lea
     const llm = await resolveGenerationSettings('gemini-3.8-flash');
     return { model: llm.model, fallbackModel: llm.fallbackModel };
   });
-  assert.deepEqual(await Promise.all([run('gemini-3.6-flash'), run('gemini-3.8-flash'), run('gemini-4-hydrogen')]), [{ model: 'gemini-3.6-flash', fallbackModel: '' }, { model: 'gemini-3.8-flash', fallbackModel: '' }, { model: 'gemini-4-hydrogen', fallbackModel: '' }]);
+  assert.deepEqual(await Promise.all([run('gemini-3.6-flash'), run('gemini-3.8-flash'), run('gemini-helium')]), [{ model: 'gemini-3.6-flash', fallbackModel: '' }, { model: 'gemini-3.8-flash', fallbackModel: '' }, { model: 'gemini-helium', fallbackModel: '' }]);
   assert.equal((await resolveGenerationSettings()).fallbackModel, 'gemini-3.6-flash');
 });
 
@@ -128,7 +156,7 @@ test('explicit choices never switch models on temporary failure, even with exper
   const retries = config.geminiMaxRetries; const rescue = config.geminiTranscriptionRescueEnabled;
   config.geminiMaxRetries = 0; config.geminiTranscriptionRescueEnabled = true;
   try {
-    for (const model of ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash'] as const) {
+    for (const model of ['gemini-3.8-flash', 'gemini-helium', 'gemini-3.6-flash'] as const) {
       const calls: string[] = [];
       const ai = { interactions: { create: async (request: { model: string }) => { calls.push(request.model); throw Object.assign(new Error('Synthetic unavailable'), { status: 503 }); } } };
       await assert.rejects(runGeminiModelChain(ai as any, { uri: 'https://example.invalid/audio', mimeType: 'audio/wav' }, 'Synthetic transcription', [], undefined, generationModelPair(model, { model: 'ignored', fallbackModel: 'ignored' })));
@@ -143,12 +171,14 @@ test('same-job checkpoints require the effective model signature and never cross
   const signature = await geminiCheckpointSignature(file, { description: 'Synthetic', vocabulary: [] }, undefined, settings);
   const otherSignature = await geminiCheckpointSignature(file, { description: 'Synthetic', vocabulary: [] }, undefined, { ...settings, model: 'gemini-3.8-flash' });
   const fallbackSignature = await geminiCheckpointSignature(file, { description: 'Synthetic', vocabulary: [] }, undefined, { ...settings, fallbackModel: 'gemini-3.8-flash' });
+  const heliumSignature = await geminiCheckpointSignature(file, { description: 'Synthetic', vocabulary: [] }, undefined, { ...settings, model: 'gemini-helium' });
   const hydrogenSignature = await geminiCheckpointSignature(file, { description: 'Synthetic', vocabulary: [] }, undefined, { ...settings, model: 'gemini-4-hydrogen' });
-  assert.notEqual(signature, otherSignature); assert.notEqual(signature, fallbackSignature); assert.notEqual(signature, hydrogenSignature);
+  assert.notEqual(heliumSignature, hydrogenSignature);
+  assert.notEqual(signature, otherSignature); assert.notEqual(signature, fallbackSignature); assert.notEqual(signature, heliumSignature);
   await writeRunCheckpoint('checkpoint', 'job-one', 'gemini-standard', signature, { textModel: settings.model });
   assert.deepEqual(await readRunCheckpoint('checkpoint', 'job-one', 'gemini-standard', signature), { textModel: settings.model });
   assert.equal(await readRunCheckpoint('checkpoint', 'job-one', 'gemini-standard', otherSignature), null);
-  assert.equal(await readRunCheckpoint('checkpoint', 'job-one', 'gemini-standard', hydrogenSignature), null);
+  assert.equal(await readRunCheckpoint('checkpoint', 'job-one', 'gemini-standard', heliumSignature), null);
   assert.equal(await readRunCheckpoint('checkpoint', 'job-two', 'gemini-standard', signature), null);
 });
 

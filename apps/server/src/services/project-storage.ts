@@ -52,6 +52,12 @@ export function isLoadableProject(value: unknown): value is CaptionProject {
     && p.captions.every(isLoadableCaption);
 }
 
+/** Upgrade only the saved choice, including during lifecycle rechecks. Leave transcript evidence intact. */
+export function upgradeProjectModel(project: CaptionProject): CaptionProject {
+  const saved: unknown = project.generationModel;
+  return saved === 'gemini-4-hydrogen' ? { ...project, generationModel: 'gemini-helium' } : project;
+}
+
 export async function scanProjectStorage(directory: string) {
   const scanning = beginProjectLoadingPhase('scan');
   try {
@@ -65,7 +71,7 @@ export async function scanProjectStorage(directory: string) {
     entries.push(...await Promise.all(names.slice(index, index + 4).map(async (name) => {
       const read = await readStorageJson(path.join(directory, name));
       const validating = beginProjectLoadingPhase('shape-validation');
-      try { return { name, project: read.state === 'ok' && isLoadableProject(read.value) ? read.value : null }; }
+      try { return { name, project: read.state === 'ok' && isLoadableProject(read.value) ? upgradeProjectModel(read.value) : null }; }
       finally { endProjectLoadingPhase(validating); }
     })));
   }
