@@ -12,6 +12,10 @@ const closeTool = (page: Page) => page.getByRole('button', { name: 'Close tool',
 async function expectStage(page: Page, current: string) {
   await expect(rail(page).getByRole('button', { pressed: true })).toHaveCount(1);
   await expect(stage(page, current)).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => rail(page).locator('button').evaluateAll(buttons => buttons
+    .filter(button => getComputedStyle(button, '::after').backgroundColor === 'rgb(215, 255, 79)')
+    .map(button => button.getAttribute('data-stage')))).toEqual([current]);
+  await expect(rail(page).locator('.primary')).toHaveCount(0);
 }
 
 test.beforeAll(prepareFixtures);
@@ -30,7 +34,7 @@ test('the current stage owns the inspector and Captions owns its tools', async (
   await expectStage(page, 'captions');
   const exportStage = stage(page, 'export');
   const studioLime = 'rgb(215, 255, 79)';
-  await expect(exportStage).toHaveCSS('background-color', studioLime);
+  await expect(exportStage).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(strip(page).getByRole('button')).toHaveText(['Fine timing', 'Accuracy', 'Caption grouping']);
   await stage(page, 'review').click();
   await expectStage(page, 'review');
@@ -51,7 +55,7 @@ test('the current stage owns the inspector and Captions owns its tools', async (
   await expect(page.locator('.caption-row')).toHaveCount(3);
   await expect(page.getByRole('button', { name: 'Approve caption and move to the next review item', exact: true })).toHaveCount(0);
 
-  await expect(exportStage).toHaveCSS('background-color', studioLime);
+  await expect(exportStage).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   for (const name of ['Appearance', 'Export']) {
     const trigger = stage(page, name.toLowerCase());
     await trigger.click();
@@ -59,8 +63,9 @@ test('the current stage owns the inspector and Captions owns its tools', async (
     await expect(page.getByRole('heading', { name: `${name} panel`, exact: true })).toBeVisible();
     await expect(strip(page)).toHaveCount(0);
     if (name === 'Export') {
-      await expect(exportStage).toHaveCSS('background-color', studioLime);
-      await expect(exportStage).toHaveCSS('box-shadow', 'rgb(16, 21, 26) 0px 0px 0px 2px inset');
+      await page.mouse.move(0, 0);
+      await expect(exportStage).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+      await expect(exportStage).toHaveCSS('box-shadow', 'none');
     }
     await closeTool(page).click();
     await expectStage(page, 'captions');
@@ -89,8 +94,18 @@ test('a new project directs the user to generation', async ({ page }) => {
   await openProject(page);
   await expectStage(page, 'captions');
   for (const name of ['review', 'appearance', 'export']) await expect(stage(page, name)).toBeDisabled();
-  await expect(page.getByText('No captions yet. Use Generate captions to create them from the audio, or Add to write one yourself.', { exact: true })).toBeVisible();
+  await expect(page.locator('.transcribe-card').getByText('Captions from audio', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Generate captions', exact: true })).toBeVisible();
+  await expect(page.locator('.caption-panel .review-empty')).toBeHidden();
+  // The compact start surface must still support manual entry without remounting the preview.
+  const player = await page.locator('.media-stage video').elementHandle();
+  const add = page.getByRole('button', { name: 'Add caption', exact: true });
+  await expect(add).toBeVisible();
+  await add.click();
+  const field = page.getByLabel('Caption 1 text', { exact: true });
+  await expect(field).toBeEditable();
+  await expect(field).toBeFocused();
+  expect(await player!.evaluate(node => node === document.querySelector('.media-stage video'))).toBe(true);
 });
 
 test('audio-only projects have three stages', async ({ page }) => {

@@ -189,7 +189,7 @@ for (const locale of ['en', 'km'] as const) test(`Recent projects distinguish du
   expect(state.requests.some(({ path }) => path === `/api/projects/${earlier.id}`)).toBe(true);
 });
 
-test('returning projects form full rows beside Upload on desktop and below it on phones', async ({ page }) => {
+test('returning projects form full rows below Upload on desktop and phones', async ({ page }) => {
   const state = await fixtureLibrary(page);
   state.projects[0].title = ARCHIVED_TITLE.repeat(3);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -201,7 +201,9 @@ test('returning projects form full rows beside Upload on desktop and below it on
   const upload = page.locator('.dropzone');
   const desktopUpload = (await upload.boundingBox())!;
   const firstBox = (await first.boundingBox())!;
-  expect(firstBox.x).toBeGreaterThanOrEqual(desktopUpload.x + desktopUpload.width);
+  expect(firstBox.y).toBeGreaterThanOrEqual(desktopUpload.y + desktopUpload.height + 24);
+  expect(Math.abs(firstBox.x - desktopUpload.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(firstBox.width - desktopUpload.width)).toBeLessThanOrEqual(1);
   expect((await rows.nth(1).boundingBox())!.y).toBeGreaterThanOrEqual(firstBox.y + firstBox.height);
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -222,7 +224,7 @@ test('returning projects form full rows beside Upload on desktop and below it on
   await expect(page.locator('.project-title strong')).toHaveText(state.projects[0].title);
 });
 
-for (const locale of ['km', 'en'] as const) test(`ready Home lifts the working area and keeps navigation at the upper right in ${locale}`, async ({ page }, info) => {
+for (const locale of ['km', 'en'] as const) test(`ready Home aligns import, navigation and the full recent list in ${locale}`, async ({ page }, info) => {
   const state = await installFixture(page, { showFirstRun: true });
   state.projects = createLibraryProjects();
   state.profile.preferences.interfaceLanguage = locale;
@@ -249,19 +251,19 @@ for (const locale of ['km', 'en'] as const) test(`ready Home lifts the working a
       page.locator('.recent').boundingBox(), page.locator('.dropzone').boundingBox(),
     ]);
     expect(Math.abs(left!.x - (width - recent!.x - recent!.width))).toBeLessThanOrEqual(1);
-    expect(left!.x + left!.width).toBeLessThan(recent!.x);
+    expect(left!.y + left!.height + 24).toBeLessThanOrEqual(recent!.y);
+    expect(Math.abs(left!.x - recent!.x)).toBeLessThanOrEqual(1);
     const languages = (await page.locator('.home-tools .interface-language-switch').boundingBox())!;
     expect(Math.abs(languages.x + languages.width - recent!.x - recent!.width)).toBeLessThanOrEqual(1);
     const topSpace = Math.min(left!.y, recent!.y) - tools!.y - tools!.height;
-    const bottomSpace = height - Math.max(left!.y + left!.height, recent!.y + recent!.height);
     expect(topSpace).toBeGreaterThanOrEqual(23);
-    if (bottomSpace >= 24) expect(Math.abs((topSpace - 24) * 2 - (bottomSpace - 24))).toBeLessThanOrEqual(2);
+    expect(topSpace).toBeLessThanOrEqual(44);
     await expect(page.locator('.home-tools > button').first()).toHaveCSS('font-size', '16px');
     if (width >= 1920) {
       const name = (await rows.first().getByText(title, { exact: true }).boundingBox())!;
       const metadata = (await rows.first().locator('.recent-project-meta').boundingBox())!;
       expect(name.x + name.width).toBeLessThanOrEqual(metadata.x);
-      expect(recent!.width).toBeGreaterThan(upload!.width);
+      expect(Math.abs(recent!.width - upload!.width)).toBeLessThanOrEqual(1);
       await expect(rows.last()).toBeInViewport({ ratio: 1 });
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -696,6 +698,15 @@ test('project library stays readable, scroll-safe and accessible at desktop and 
       const rect = await control.boundingBox();
       expect(rect?.height ?? 0, `control height at ${width}px`).toBeGreaterThanOrEqual(44);
       expect(rect?.width ?? 0, `control width at ${width}px`).toBeGreaterThanOrEqual(44);
+    }
+    const toolbar = page.locator('.project-library-toolbar');
+    await expect(toolbar.getByRole('button')).toHaveCount(2);
+    if (width === 1440) {
+      const bottoms = await toolbar.locator('input, select, button').evaluateAll(elements =>
+        elements.map(element => element.getBoundingClientRect().bottom));
+      expect(bottoms).toHaveLength(4);
+      expect(Math.max(...bottoms) - Math.min(...bottoms)).toBeLessThanOrEqual(2);
+      await expect(openButtons(page).nth(5)).toBeInViewport({ ratio: 1 });
     }
     await page.screenshot({ path: testInfo.outputPath(`project-library-${width}.png`), fullPage: true });
     await page.screenshot({ path: testInfo.outputPath(`project-library-viewport-${width}.png`) });

@@ -1,7 +1,7 @@
 import { useI18n } from '../i18n';
 import { memo, useCallback, type ReactNode } from 'react';
 import type { CaptionSegment } from '@kcs/shared';
-import { AudioLines, CheckCircle2, CircleAlert, Clock3, LockKeyhole, MoreHorizontal, PencilLine } from 'lucide-react';
+import { AudioLines, CheckCircle2, CircleAlert, Clock3, LockKeyhole, MoreHorizontal, PencilLine, Play } from 'lucide-react';
 import type { ReviewSeverity } from '../review';
 import { MIN_CAPTION_MS } from '../timing-edit';
 import { TimestampInput, type InvalidTimestampDrafts } from './TimestampInput';
@@ -83,7 +83,9 @@ export const CaptionRow = memo(function CaptionRow({
     onClick={(event) => send({ type: 'click', extend: event.shiftKey })}
   >
     <span className={`quality-dot quality-${caption.timingSource === 'manual' ? 'manual' : caption.timingQuality || 'medium'}`} role="img" aria-label={t(qualityTitleKey(caption))} title={t(qualityTitleKey(caption))}>{qualityIcon(caption)}</span>
-    <span className="row-index">{index + 1}</span>
+    <span className="row-index">{index + 1}
+      {active && <span className="cue-playhead" title={t('editor.row.atPlayhead')} aria-hidden="true"><Play size={11} fill="currentColor"/></span>}
+    </span>
     <div className="time-stack">
       <TimestampInput drafts={timestampDrafts?.start} captionId={caption.id} valueMs={caption.startMs} label={t('editor.row.start', { number: index + 1 })}
         minMs={lower} maxMs={caption.endMs - MIN_CAPTION_MS} disabled={caption.timingLocked}
@@ -103,6 +105,7 @@ export const CaptionRow = memo(function CaptionRow({
         onCompositionEnd={(event) => send({ type: 'textChange', text: event.currentTarget.value })}
         onBlur={(event) => send({ type: 'textBlur', text: event.target.value })}/>
       <div className="caption-state-line">
+        {reviewMode && !caption.approved && !issueSeverity && <span className="review-cleared">{t('review.card.noFlags')}</span>}
         {caption.approved && <span className="state-approved"><CheckCircle2 size={11}/>{t('editor.row.approved')}</span>}
         {caption.textLocked && <span><LockKeyhole size={10}/>{t('editor.row.textLocked')}</span>}
         {caption.timingLocked && <span><Clock3 size={10}/>{t('editor.row.timingLocked')}</span>}

@@ -35,7 +35,7 @@
 .look-comparison-controls { justify-content: space-between; }
 .look-comparison-switch { display: flex; flex-wrap: wrap; gap: 3px; }
 .appearance-look-section :is(button, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-@media (max-width: 780px), (pointer: coarse) {
+@media (max-width: 1199px), (pointer: coarse) {
   .appearance-look-section .look-actions button, .look-comparison :is(button, select) { min-height: 44px; }
 }
 .appearance-look-current { color: var(--muted); font-size: 12px; }
@@ -45,13 +45,14 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
-@container look-sheet (min-width: 356px) {
+@container look-sheet (min-width: 284px) {
   .appearance-look-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @container look-sheet (max-width: 220px) {
   .appearance-look-grid { grid-template-columns: minmax(0, 1fr); }
 }
 .appearance-look-card {
+  position: relative;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -71,33 +72,42 @@
   place-items: center;
   width: 100%;
   box-sizing: border-box;
-  aspect-ratio: 16 / 9;
-  min-height: 56px;
-  max-height: 112px;
-  padding: 6px;
+  /* Six swatches, not six resizable mini players. Compare stays full-frame. */
+  height: 52px;
+  padding: 5px;
   overflow: hidden;
   background: #353b40 var(--look-frame, none) center / cover no-repeat;
 }
 .appearance-look-preview > span {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  display: block;
   overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   max-width: 100%;
-  font: 700 15px/1.5 'Battambang', 'Noto Sans Khmer', sans-serif;
+  font: 700 15px/1.6 'Battambang', 'Noto Sans Khmer', sans-serif;
   text-align: center;
   border-radius: 4px;
 }
 .appearance-look-copy {
-  position: relative;
+  flex: 1;
   display: flex;
   align-items: center;
   min-height: 32px;
-  padding: 4px 8px;
-  padding-inline-end: 26px;
+  padding: 4px 6px;
 }
-.appearance-look-copy strong { font-size: 13px; overflow-wrap: anywhere; }
-.appearance-look-copy svg { position: absolute; inset-inline-end: 8px; color: var(--accent); }
+.appearance-look-copy strong { font-size: 13px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.appearance-look-copy svg {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  border-radius: 0 0 0 4px;
+  background: var(--accent);
+  color: #101217;
+}
+.appearance-look-card[aria-pressed=true] .appearance-look-copy { color: var(--accent); }
+.appearance-look-preview { grid-template-columns: minmax(0, 1fr); }
+.appearance-look-preview > span { box-sizing: border-box; }
+.inspector-content .caption-appearance-workspace .appearance-look-help { border-top: 1px solid var(--line); }
 @media (forced-colors: active) {
   .appearance-look-card[aria-pressed=true] { border-color: Highlight; }
 }

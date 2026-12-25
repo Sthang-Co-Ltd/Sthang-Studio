@@ -27,10 +27,11 @@ their monospace stacks. The waveform caption-label fallback follows the same
 Khmer-first order. These UI choices never change the saved caption appearance,
 native preview/export font, or approved brand artwork.
 
-On desktop Home, use 16px toolbar labels and project names, 15px project
-metadata, and a 20px upload action. Align the toolbar with the right edge of
-Recent projects. Center the ready launcher's two columns horizontally and give
-one third of the spare height to the gap above them. Expanded setup starts at the top.
+On Home, put **Choose video or audio** before Recent projects. Give the import
+action one clear focal point and use a quiet reading axis for the ready launcher.
+Show initial setup next to or after import, never in front of it. Explain which
+steps caption generation needs without suggesting the user must connect AI
+before importing. Keep job and recovery actions when something needs attention.
 
 Use a restrained operational scale: 13px controls/body text, 12px helper text,
 11px compact metadata, 10px badges, and 14px section titles. Preserve larger
@@ -44,15 +45,14 @@ font delivery and [Third-Party Notices](THIRD_PARTY_NOTICES.md) for the licenses
 
 ## Interface language
 
-The Language control sits after Settings on Home and at the end of Settings →
-Profile under Interface language. Each option uses its native name and language
-attribute. The profile stores the choice after a successful save. A browser
+Home exposes a single language choice, and Settings → Profile puts Interface
+language first. Each option uses its native name and language attribute. The profile stores the choice after a successful save. A browser
 mirror sets the initial language while the profile loads. During a save, the
 switch and prompt expose their busy state and keep the active choice visible.
 
-When the profile has no saved choice, Home shows a bilingual prompt above setup
-and the upload control. It stays in the page flow and leaves keyboard focus
-where it is. Either choice saves the preference and dismisses the prompt.
+When the profile has no saved choice, the bilingual in-flow prompt replaces
+the duplicate Home header switch. It leaves keyboard focus with the user.
+Either choice saves the preference and dismisses the prompt.
 
 Keep English as the typed source catalog and the fallback for missing Khmer
 messages. Use named parameters, plural messages, and Western digits. Rich
@@ -113,8 +113,9 @@ Captions · Review · Appearance · Export
 Exactly one stage is current. Selecting it again keeps it open. **Captions**
 returns to caption editing and **Appearance** is available on video projects.
 **Export** opens the output workspace for editable SRT and finished captioned
-video. It has a lime fill and adds an inset ring when current. In Review, Export
-uses the secondary stage style so **Approve & next** has the strongest emphasis.
+video. The active stage uses a lime underline, not a filled CTA. Inactive stages
+remain neutral. Keep the strongest fill for a decision such as **Approve & next**
+or **Render captioned video**.
 
 At 1200px and above, center the rail between the project identity and the
 right-aligned Tools and Save actions. From 621 to 1199px, the rail can share a row
@@ -202,10 +203,18 @@ In Fine timing, the pan slider shows the whole clip with its current viewport
 outlined in lime once audio loads.
 Moving the window pauses follow and pans the detail. Seeking and caption edits
 remain on the detailed waveform. Full clip and Focus caption keep their usual roles.
-A narrower window keeps the canonical preview-first order and uses a vertically
-scrollable arrangement. Keep a compact preview above an open tool, bring its
-heading into view on entry, and give an empty caption list only the space it needs. Do not use a blocking modal for a task
-that requires watching or replaying the video.
+At intermediate widths, use the lateral space for real media and the current
+tool before shrinking the picture. Below 721px, stack the panes with the compact
+preview first, bringing the tool heading into view on entry. Before the first
+caption, leave room for Generate and Add caption instead of an empty list and
+panel arrangement.
+
+Review offers **Single cue** as a reversible choice, not a forced breakpoint.
+It keeps the same player and current cue, but puts the caption list out of view.
+**Workbench** restores the list. Editing, jumping to a cue and arranging panels
+need the list and bring it back. Keep the native playback controls and an
+explicit Replay action. On very short screens let the decision scroll instead of
+covering its cue. Do not use a blocking modal for a task that requires video.
 
 When no advanced workspace is selected, do not reserve a blank tool canvas beneath the media. Let the media surface use the available left-column height; only allocate extra vertical space when a workspace actually has content to show.
 
@@ -1262,10 +1271,18 @@ proposed** or **Use edited version**) until wording is present. **Keep current**
 and **Use timing only** remain available when their usual conditions are met.
 
 **Compare captions** shows the range, a plain change summary, and Current and
-Proposed previews. **Keep current** sits on the left and the lime **Use proposed**
-action sits on the right. **Use part** opens upward for text-only and timing-only
-decisions. **Try another way** holds the optional accuracy hint and the four
-refinement actions.
+Proposed previews. **Back to Review** (or **Back to Editor**, when opened from Activity) and plain
+Escape, when no foreground control owns the key, leave the comparison without
+applying it. Keep the same-project, same-media proposal draft available
+on return, including wording, Accuracy hint, preview side and loop. A recoverable
+playback error pauses or retries the player without dismissing the decision.
+Never apply or carry that draft into a different source automatically.
+Bare **R** matches Compare’s **Replay** outside controls that own the key.
+
+**Keep current** is the explicit take decision on the left; the lime
+**Use proposed** action sits on the right. **Use part** opens upward for text-only
+and timing-only decisions. **Try another way** holds the optional accuracy hint
+and the four refinement actions.
 
 Save grouping preset has independent pending feedback and a synchronous duplicate
 guard that survives closing/reopening the grouping workspace. Acknowledge the

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import type {
   AppProfile,
   CaptionAppearance,
@@ -336,6 +337,7 @@ export default function App() {
   } | null>(null);
   const [wordBatchUndo, setWordBatchUndo] = useState<{ ticket: ProjectTicket; applied: Array<{ before: CaptionSegment; after: CaptionSegment }> } | null>(null);
   const [busy, setBusy] = useState<MessageKey | ''>('');
+  const decisionPending = busy === 'notices.busy.applyingRegeneration' || busy === 'notices.busy.discardingProposal';
   const [generationModelSaving, setGenerationModelSaving] = useState(false);
   const generationModelWrite = useRef(false);
   const generationModelRevision = useRef(0);
@@ -550,6 +552,7 @@ export default function App() {
   } | null>(null);
   const generationAccuracyEntry = useRef<HTMLButtonElement>(null);
   const [exportVisit, setExportVisitState] = useState<{ ticket: ProjectTicket; session: ExportWorkspaceSession } | null>(null);
+  const [inlineVideoJobId, setInlineVideoJobId] = useState<string | null>(null);
   const exportVisitRef = useRef(exportVisit);
   const setExportVisit = (next: typeof exportVisit) => { exportVisitRef.current = next; setExportVisitState(next); };
   const [exportChoiceStorage] = useState(() => createExportSessionStorage(() => {
@@ -1137,7 +1140,7 @@ export default function App() {
     setHistoryEntries([]);
     setHistoryLoadState({ loading: false, loaded: false, error: '' });
   }
-  function beginNavigation() {
+  function beginNavigation(preserveReview = false) {
     operationRevision.current += 1;
     replaceStructureUndoScope(projectScope.current.capture());
     cancelUnfinishedRecovery();
@@ -1164,7 +1167,7 @@ export default function App() {
     setProposal(null);
     correctionPlayback.current = null;
     queuedCaption.current = null;
-    setReviewMode(false);
+    if (!preserveReview) setReviewMode(false);
     setReviewUndo(null);
     setBusy('');
     return projectScope.current.capture();
@@ -1370,8 +1373,14 @@ export default function App() {
 
   useEffect(() => () => { wordBatchController.current?.abort(); }, []);
 
+  const comparisonReturn = useRef<{
+    ticket: ProjectTicket; id: string; selection: string; position: number;
+  } | null>(null);
   useEffect(() => {
-    if (!proposal) return;
+    if (!proposal) { comparisonReturn.current = null; return; }
+    comparisonReturn.current = media.current ? {
+      ticket: viewTicket, id: proposal.id, selection: selectionIntentKey(selectionIntent.current), position: media.current.currentTime,
+    } : null;
     const saved = closedProposalDraft.current;
     const resume = saved?.id === proposal.id && projectScope.current.isCurrent(saved.ticket) ? saved : null;
     closedProposalDraft.current = null;
@@ -1655,7 +1664,8 @@ export default function App() {
   const activeExportJob = project ? activeJobs.find((job) => job.projectId === project.id && isExportJobType(job.type)) : undefined;
   const completedCaptionLayer = project ? jobs.find((job) => job.projectId === project.id
     && job.type === 'export-caption-layer' && job.status === 'completed' && job.resultCaptionLayer) : undefined;
-  const currentProjectToastJob = currentProjectActiveJob || activeExportJob;
+  const inlineExport = workspaceTool === 'export' && !proposal && activeExportJob?.id === inlineVideoJobId;
+  const currentProjectToastJob = currentProjectActiveJob || (inlineExport ? undefined : activeExportJob);
   const refinementJob = project ? activeJobs.find((job) => job.projectId === project.id && job.type === 'refine-proposal') : undefined;
   const latestCaptionJob = project ? jobs.find((job) => job.projectId === project.id && !isExportJobType(job.type)) : undefined;
   const generationOptions = project ? <GenerationOptions key={mediaKey} value={project.generationModel}
@@ -1667,6 +1677,17 @@ export default function App() {
   const { active, selection, indices: captionIndexMap } = useCaptionSelection(draft, selectionAnchor, selectionEnd, playheadMs);
   const reviewPosition = useMemo(() => reviewMode || workspaceTool === 'review'
     ? riskyIds.findIndex((id) => selection.idSet.has(id)) : -1, [reviewMode, workspaceTool, riskyIds, selection.idSet]);
+  const resolvedReviewCue = reviewMode && reviewPosition === -1 && selection.captions.length === 1
+    && !selection.captions[0].approved && !issueMap.has(selection.captions[0].id) && riskyIds.length > 0;
+  // Resume only a still-pending, unchanged cue during this editor visit.
+  const reviewResume = useRef<{ ticket: ProjectTicket; caption: CaptionSegment } | null>(null);
+  useLayoutEffect(() => {
+    if (reviewResume.current?.ticket !== viewTicket) reviewResume.current = null;
+    if (reviewMode && workspaceTool === 'review' && !proposal) {
+      reviewResume.current = reviewPosition >= 0 && selection.captions.length === 1
+        ? { ticket: viewTicket, caption: selection.captions[0] } : null;
+    }
+  }, [viewTicket, reviewMode, workspaceTool, proposal, reviewPosition, selection.captions]);
   function structureReviewQueue(rows: CaptionSegment[]) {
     return deriveCaptionReview(rows, vocabularyLines, qaSettings, mediaDurationMs).queueIds;
   }
@@ -2453,7 +2474,8 @@ export default function App() {
     try {
       if (!await saveBeforeSwitch('activity', job.id, () => isCurrentOperation(intent) && pendingJobResult.current === pending)) return;
       const returning = closedProposalDraft.current;
-      ticket = beginNavigation();
+      const sameEditorResult = Boolean(job.proposalId && (job.resultProjectId || job.projectId) === project?.id);
+      ticket = beginNavigation(sameEditorResult);
       // Reopening a result starts a new read epoch even within the same media.
       if (returning?.ticket === intent.ticket && returning.id === job.proposalId
         && (job.resultProjectId || job.projectId) === project?.id) {
@@ -2477,7 +2499,9 @@ export default function App() {
       // do not mark this navigation aborted merely because its first read ended.
       projectOpen.current = null;
       publishContextProject(target, contextObservation);
-      applyProject(target);
+      // A new read epoch does not mean the user chose a new caption range.
+      // applyProject still resets the editor on any change of media identity.
+      applyProject(target, true, { preserveSelection: sameEditorResult });
       ticket = projectScope.current.capture();
       if (job.proposalId) {
         if (!await loadProposal(target.id, job.proposalId, ticket, false, undefined, {
@@ -2667,6 +2691,11 @@ export default function App() {
     armReviewPlayback('review', range.startMs - reviewLeadMs(pass));
     media.current.play().catch(() => {});
   };
+  const editSelectionText = () => {
+    if (!selection.ids[0]) return;
+    editorLayout.current?.showWorkbench();
+    editor.current?.focusCaption(selection.ids[0]);
+  };
   const replaySelection = () => playReviewSelection('focus');
   const replaySelectionWithContext = () => playReviewSelection('context');
   const selectCaption = (id: string, extend: boolean, seekMs?: number) => {
@@ -2711,6 +2740,12 @@ export default function App() {
     const nextIndex = reviewPosition + delta;
     // Keyboard navigation shares the disabled Previous/Skip boundaries.
     if (nextIndex < 0 || nextIndex >= riskyIds.length) return;
+    const trigger = document.activeElement;
+    // Do not strand the keyboard on the body when Skip or Previous becomes disabled.
+    if ((nextIndex === riskyIds.length - 1 && trigger?.matches('.review-nav-actions [aria-keyshortcuts="S"]'))
+      || (nextIndex === 0 && trigger?.matches('.review-nav-actions button:first-child'))) {
+      trigger.parentElement?.querySelector<HTMLButtonElement>('[aria-keyshortcuts="R"]:enabled')?.focus({ preventScroll: true });
+    }
     moveToReviewCaption(riskyIds[nextIndex], play);
   };
   const shiftSelection = (delta: number) => {
@@ -2728,13 +2763,28 @@ export default function App() {
     if (reviewMode) schedulePlayback(replaySelection);
   };
 
-  const closeComparison = (preserveDraft = true) => {
+  const closeComparison = (preserveDraft = true, returning = true) => {
+    if (preserveDraft && decisionPending) return;
     if (preserveDraft && proposal) {
       closedProposalDraft.current = { ticket: viewTicket, id: proposal.id, wording: proposalEditedText,
         hint: proposalAccuracyHint, mode: proposalPreviewMode, loop: proposalLoop };
     }
-    if (document.activeElement === document.body || document.activeElement?.closest('.workspace-inspector')) {
-      document.querySelector<HTMLElement>('.workspace-tools-menu > summary')?.focus();
+    const origin = comparisonReturn.current;
+    const owner = reviewPlaybackOwner.current;
+    // Only undo our own audition. A user seek, a new selection or a retry owns
+    // its own playhead; never resume playback behind the user's back.
+    if (preserveDraft && origin?.ticket === viewTicket && origin.id === proposal?.id
+      && projectScope.current.isCurrent(viewTicket) && origin.selection === selectionIntentKey(selectionIntent.current)
+      && owner?.active && owner.kind === 'proposal' && owner.media === media.current
+      && !owner.media.error && !owner.media.seeking && Number.isFinite(origin.position)) {
+      owner.release();
+      owner.media.pause();
+      owner.media.currentTime = origin.position;
+    }
+    if (returning && (document.activeElement === document.body || document.activeElement?.closest('.workspace-inspector'))) {
+      if (workspaceTool === 'review') {
+        workspaceEntryFocus.current = { ticket: viewTicket, tool: 'review', previous: document.activeElement };
+      } else document.querySelector<HTMLElement>('.workspace-tools-menu > summary')?.focus();
     }
     setProposal(null);
   };
@@ -2770,10 +2820,16 @@ export default function App() {
       // shortcuts must never become a bare playback or approval action.
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey && !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       if (event.key === 'Escape') {
-        if (proposal) { closeComparison(); return; }
+        if (event.repeat || compositionInProgress.current) return;
         if (showGuide) { setShowGuide(false); return; }
         if (showCorrections || showProfile || showFindReplace || showHistory || showJobs || showUpdates) {
           closeCorrections(); setShowProfile(false); setShowFindReplace(false); closeHistory(); setShowJobs(false); setShowUpdates(false); return;
+        }
+        if (proposal) {
+          if (decisionPending || document.querySelector('[role="menu"][data-motion-state="open"]')
+            || CSS.supports('selector(:popover-open)') && document.querySelector(':popover-open')) return;
+          closeComparison();
+          return;
         }
         if (workspaceTool) {
           const closeTool = target?.closest('.workspace-inspector')?.querySelector<HTMLButtonElement>('[data-workspace-close]');
@@ -2798,11 +2854,13 @@ export default function App() {
       } else if (event.key === ' ') {
         event.preventDefault(); if (media.current?.paused) media.current.play().catch(() => {}); else media.current?.pause();
       } else if (event.key.toLowerCase() === 'r') {
-        event.preventDefault(); replaySelection();
+        event.preventDefault();
+        if (proposal) replayProposal();
+        else replaySelection();
       } else if (event.key.toLowerCase() === 'e' && selection.ids[0]) {
-        event.preventDefault(); editor.current?.focusCaption(selection.ids[0]);
+        event.preventDefault(); editSelectionText();
       } else if (event.key.toLowerCase() === 'j') {
-        event.preventDefault(); editor.current?.jumpToPlayhead();
+        event.preventDefault(); editorLayout.current?.showWorkbench(); editor.current?.jumpToPlayhead();
       } else if (reviewMode && !proposal && event.key === 'ArrowDown') {
         event.preventDefault(); selectRisk(1);
       } else if (reviewMode && !proposal && event.key === 'ArrowUp') {
@@ -3364,7 +3422,12 @@ export default function App() {
     if (!project || busy || currentProjectActiveJob || generationModelWrite.current || generationPreparation.current || mediaMutationInFlight.current) return;
     if (generationNeedsCheck) { openActivityFromNotice(); void refreshJobs({ feedback: true }); return; }
     if (generationNeedsAiSetup) { openSettings('ai'); return; }
-    if (health?.timing.configured === false) { openSettings('doctor'); void runDoctor(); return; }
+    if (health?.timing.configured === false) {
+      // Capture the opener in the Settings focus trap before the check disables it.
+      flushSync(() => openSettings('doctor'));
+      void runDoctor();
+      return;
+    }
     if ((!legacy && !llmSettings) || !health) {
       if (generationSetupFailed) setStartupAttempt((attempt) => attempt + 1);
       return;
@@ -3830,7 +3893,7 @@ export default function App() {
   };
 
   const applyProposal = async (mode: RegenerationApplyMode, editedText?: string) => {
-    if (!project || !proposal) return;
+    if (!project || !proposal || decisionPending) return;
     if ((mode === 'all' || mode === 'text-only') && editedText !== undefined && !editedText.trim()) {
       setError(t('notices.compare.enterWording'));
       return;
@@ -4529,6 +4592,7 @@ export default function App() {
   const hasHybrid = Boolean(project?.transcript?.tokens?.length && timing && (timing.engine === 'kfa-local' || timing.engine === 'faster-whisper-local'));
   const legacy = Boolean(project?.transcript && !hasHybrid);
   const showGeneration = !proposal && !hasHybrid && !workspaceTool && !exportRepair;
+  const generationStart = showGeneration && !legacy && draft.length === 0;
   const stage: Stage = workspaceTool === 'review' || workspaceTool === 'appearance' || workspaceTool === 'export'
     ? workspaceTool : 'captions';
   const reviewCaptionNumber = stage === 'review' ? (captionIndexMap.get(selection.ids[0]) ?? -1) + 1 : 0;
@@ -4626,7 +4690,10 @@ export default function App() {
     if (!draft.length) return;
     setWorkspaceTool('review');
     setReviewMode(true);
-    const id = riskyIds[0] || selection.ids[0] || draft[0]?.id;
+    const resume = reviewResume.current;
+    const id = resume?.ticket === viewTicket && riskyIds.includes(resume.caption.id)
+      && sameTimingRevision(draft[captionIndexMap.get(resume.caption.id) ?? -1], resume.caption)
+      ? resume.caption.id : riskyIds[0] || selection.ids[0] || draft[0]?.id;
     if (id) moveToReviewCaption(id, false);
   };
   const openWorkspaceFromGuide = (tool: 'accuracy' | 'review' | 'export') => {
@@ -4639,7 +4706,7 @@ export default function App() {
     else { setReviewMode(false); setWorkspaceTool(tool); }
   };
   const chooseWorkspaceTool = (tool: Exclude<WorkspaceTool, null>) => {
-    if (tool !== workspaceTool && !proposal && window.matchMedia('(max-width: 1199px)').matches) {
+    if (tool !== workspaceTool && !proposal && (tool === 'review' || window.matchMedia('(max-width: 1199px)').matches)) {
       workspaceEntryFocus.current = { ticket: viewTicket, tool, previous: document.activeElement };
     }
     accuracyDescriptionFocus.current = null;
@@ -4664,11 +4731,16 @@ export default function App() {
     if (workspaceTool === 'accuracy') restoreInlineAccuracyFocus();
   };
   const selectStage = (next: Stage) => {
-    if (next === 'export' && proposal) {
-      closeComparison();
-      setReviewMode(false);
-      workspaceEntryFocus.current = { ticket: viewTicket, tool: 'export', previous: document.activeElement };
-      setWorkspaceTool('export');
+    if (proposal) {
+      if (decisionPending || (next !== 'review' && next !== 'export')) return;
+      closeComparison(true, false);
+      workspaceEntryFocus.current = { ticket: viewTicket, tool: next, previous: document.activeElement };
+      if (next === 'review') {
+        if (workspaceTool !== 'review' || !reviewMode) openReviewWorkspace();
+      } else {
+        setReviewMode(false);
+        setWorkspaceTool('export');
+      }
       return;
     }
     if (next === stage) return;
@@ -5057,16 +5129,14 @@ export default function App() {
     <div className="home-tools" data-modal-return-fallback>
       {!showAllProjects && <button data-modal-return-target ref={homeProjectsButton} disabled={!!busy} onClick={() => changeProjectListView(true)}><FolderOpen size={16}/>{t('home.launcher.allProjects')}</button>}
       <div className="home-secondary-actions">{compactHome ? <HomeToolsDisclosure>{homeSecondaryActions}</HomeToolsDisclosure> : homeSecondaryActions}</div>
-      {!showAllProjects && <InterfaceLanguageSwitch saving={languageSaving} ready={Boolean(profile)} onChange={setInterfaceLanguage}/>}
+      {(showAllProjects || !profile || savedLanguage !== undefined) && <InterfaceLanguageSwitch saving={languageSaving} ready={Boolean(profile)} onChange={setInterfaceLanguage}/>}
     </div>
     <div className={projects.length && !showAllProjects ? 'returning-launcher' : undefined} hidden={showAllProjects} inert={showAllProjects || undefined}>
       <Upload compactBrand={compactHome} onUpload={upload} onCheckAttempt={checkUploadAttempt} onOpenRecovered={openRecentProject} busy={busy === 'notices.busy.uploading'} disabled={!!busy || !profile}
         disabledReason={!profile ? startupErrors.includes('Preferences') ? t('home.launcher.preferencesFailed') : t('home.launcher.loadingPreferencesForUpload')
           : busy && busy !== 'notices.busy.uploading' ? t('home.launcher.uploadBusy') : ''}
-        beforeDropzone={<>
-          {profile && savedLanguage === undefined && !showAllProjects && <InterfaceLanguagePrompt saving={languageSaving} onChange={setInterfaceLanguage}/>}
-          {showFirstRun ? <HomeSetupChecklist llmSettings={llmSettings} timingConfigured={health?.timing.configured} onSaveLlm={saveLlmSettings} onTestLlm={api.testLlmConnection} onCheckTiming={() => refreshSystemHealth()} onOpenDoctor={() => { openSettings('doctor'); window.setTimeout(() => void runDoctor(), 0); }} onDismiss={() => { setShowFirstRun(false); try { localStorage.setItem(FIRST_RUN_DISMISSED_KEY, '1'); } catch { /* optional */ } }}/> : llmSettings?.configured === false ? <button className="home-ai-setup" onClick={() => openSettings('ai')}><KeyRound size={16} aria-hidden="true"/>{t('home.launcher.setupAi')}</button> : undefined}
-        </>}/>
+        beforeDropzone={profile && savedLanguage === undefined && !showAllProjects && <InterfaceLanguagePrompt saving={languageSaving} onChange={setInterfaceLanguage}/>}
+        afterDropzone={showFirstRun ? <HomeSetupChecklist llmSettings={llmSettings} timingConfigured={health?.timing.configured} onSaveLlm={saveLlmSettings} onTestLlm={api.testLlmConnection} onCheckTiming={() => refreshSystemHealth()} onOpenDoctor={() => { openSettings('doctor'); window.setTimeout(() => void runDoctor(), 0); }} onDismiss={() => { setShowFirstRun(false); try { localStorage.setItem(FIRST_RUN_DISMISSED_KEY, '1'); } catch { /* optional */ } }}/> : llmSettings?.configured === false ? <button className="home-ai-setup" onClick={() => openSettings('ai')}><KeyRound size={16} aria-hidden="true"/>{t('home.launcher.setupAi')}</button> : undefined}/>
       {!showAllProjects && projects.length > 0 && <section className="recent" aria-labelledby="recent-projects-heading">
         <h2 id="recent-projects-heading">{t('home.launcher.recentProjects')}</h2>
         <ul className="recent-project-list" role="list" data-stills={trialStills ? true : undefined}>
@@ -5111,7 +5181,7 @@ export default function App() {
     {overlays}
   </main></LocaleProvider>;
 
-  return <LocaleProvider locale={interfaceLanguage}><main data-review-active={stage === 'review' || undefined} className={`workspace refined-workspace ${proposal ? 'has-caption-proposal' : ''} ${toastLayout.hasContent ? 'has-toasts' : ''} ${toastLayout.hasPersistentRecovery ? 'has-persistent-recovery' : ''} ${toastLayout.hasSaveFailure ? 'has-save-failure' : ''}`} onCompositionStartCapture={() => { compositionInProgress.current = true; setTextComposing(true); }} onCompositionEndCapture={() => { compositionInProgress.current = false; setTextComposing(false); }}>
+  return <LocaleProvider locale={interfaceLanguage}><main data-generation-start={generationStart || undefined} data-review-active={stage === 'review' || undefined} className={`workspace refined-workspace ${proposal ? 'has-caption-proposal' : ''} ${toastLayout.hasContent ? 'has-toasts' : ''} ${toastLayout.hasPersistentRecovery ? 'has-persistent-recovery' : ''} ${toastLayout.hasSaveFailure ? 'has-save-failure' : ''}`} onCompositionStartCapture={() => { compositionInProgress.current = true; setTextComposing(true); }} onCompositionEndCapture={() => { compositionInProgress.current = false; setTextComposing(false); }}>
     <header>
       <button className="back" aria-label={t('editor.header.back')} data-tooltip={t('editor.header.back')} disabled={Boolean(wordBatchMutation.current || mediaMutationStatus)} onClick={goHome}><ChevronLeft size={18}/></button>
       <div className="workspace-identity"><StudioBrand variant="compact" moduleLabel={t('editor.header.captions')} moduleDescriptor=""/><span className="workspace-divider"/><ProjectIdentity key={project.id} title={project.title} filename={project.media.originalName} status={project.transcriptNeedsSync ? t('editor.header.regroupingNeedsRefresh', { status: projectSaveStatus }) : projectSaveStatus}
@@ -5120,9 +5190,9 @@ export default function App() {
       <div className="header-actions">
         <nav className="stage-rail" aria-label={t('editor.header.stages')}>
           <button type="button" data-stage="captions" aria-pressed={stage === 'captions'} disabled={Boolean(proposal)} onClick={() => selectStage('captions')}><Captions size={16}/><span>{t('editor.header.captions')}</span></button>
-          <button type="button" data-stage="review" data-tooltip={t('editor.header.reviewTip')} aria-pressed={stage === 'review'} disabled={!draft.length && !reviewMode} onClick={() => selectStage('review')}><ListChecks size={16}/><span>{t('editor.header.review')}</span>{riskyIds.length > 0 && <b className="tool-badge">{riskyIds.length}</b>}</button>
+          <button type="button" data-stage="review" data-tooltip={t('editor.header.reviewTip')} aria-pressed={stage === 'review'} disabled={decisionPending || !draft.length && !reviewMode} onClick={() => selectStage('review')}><ListChecks size={16}/><span>{t('editor.header.review')}</span>{riskyIds.length > 0 && <b className="tool-badge">{riskyIds.length}</b>}</button>
           {isVideo && <button type="button" data-stage="appearance" aria-pressed={stage === 'appearance'} disabled={!draft.length || Boolean(proposal)} onClick={() => selectStage('appearance')}><Palette size={16}/><span>{t('editor.header.appearance')}</span></button>}
-          <button type="button" className={stage === 'review' || proposal ? undefined : 'primary'} data-stage="export" data-workspace-trigger="export" data-tooltip={t('editor.header.exportTip')} aria-pressed={!proposal && stage === 'export'} disabled={!draft.length || !!busy} onClick={() => selectStage('export')}><FileOutput size={16}/><span>{t('editor.header.export')}</span></button>
+          <button type="button" data-stage="export" data-workspace-trigger="export" data-tooltip={t('editor.header.exportTip')} aria-pressed={!proposal && stage === 'export'} disabled={!draft.length || !!busy} onClick={() => selectStage('export')}><FileOutput size={16}/><span>{t('editor.header.export')}</span></button>
         </nav>
         <WorkspaceToolsMenu
           activeJobs={activeJobs.length}
@@ -5131,7 +5201,7 @@ export default function App() {
           replaceDisabled={Boolean(currentProjectAnyActiveJob || busy)}
           technicalDetailsAvailable={hasHybrid}
           onTechnicalDetails={() => chooseWorkspaceTool('details')}
-          onArrangePanels={(anchor) => editorLayout.current?.openArrangement(anchor)}
+          onArrangePanels={generationStart ? undefined : (anchor) => editorLayout.current?.openArrangement(anchor)}
           onGuide={() => setShowGuide(true)}
           onCorrect={() => setShowFindReplace(true)}
           onHistory={() => void openHistory()}
@@ -5150,6 +5220,12 @@ export default function App() {
 
     <EditorLayout
       tool={proposal ? 'proposal' : workspaceTool}
+      generationStart={generationStart}
+      singleCueAvailable={workspaceTool === 'review' && !proposal && riskyIds.length > 0 && selection.ids.length === 1}
+      singleCueKey={mediaKey}
+      onReplay={replaySelection}
+      closeLabel={proposal ? t(workspaceTool === 'review' ? 'compare.dock.backToReview' : 'compare.dock.backToEditor') : undefined}
+      closeDisabled={Boolean(proposal && decisionPending)}
       workspaceEnter={workspaceTool && !proposal ? workspaceEnter : undefined}
       title={proposal ? t('workspace.compare') : workspaceTool ? t(({ review: 'editor.header.review', timeline: 'workspace.fineTiming', accuracy: 'workspace.accuracy', rhythm: 'grouping.title', appearance: 'editor.header.appearance', details: 'editor.tools.technical', export: 'editor.header.export' } as const)[workspaceTool]) : exportRepair ? t('export.repair.label') : t('editor.generation.generate')}
       open={Boolean(proposal || workspaceTool || !hasHybrid || exportRepair && projectScope.current.isCurrent(exportRepair.ticket))}
@@ -5163,7 +5239,11 @@ export default function App() {
         <div ref={mediaPreviewFocus} className="media-stage" data-media-preview-focus tabIndex={-1} role="region" aria-label={t('notices.playback.preview')}>
           <SourceMedia key={`source:${mediaKey}`} src={project.media.url} projectId={project.id} source={project.media.filename} video={isVideo} playbackRate={playbackRate} media={media} recoveryFocusTarget={mediaPreviewFocus} onElementChange={setMediaElement}
             onLoadedMetadata={onLoadedMetadata} onTimeUpdate={onMediaTimeUpdate}
-            onRetry={() => { setProposal(null); correctionPlayback.current = null; setProposalLoop(false); setReviewMode(false); }}/>
+            onRetry={() => {
+              if (!projectScope.current.isCurrent(viewTicket)) return;
+              cancelPlayback();
+              correctionPlayback.current = null;
+            }}/>
           {isVideo && <NativeCaptionPreview ref={nativeCaptionPreview} onChooseFont={proposal ? undefined : (trigger) => {
             cancelPlayback(); media.current?.pause(); setReviewMode(false);
             setFontFocusTrigger(trigger); setWorkspaceTool('appearance');
@@ -5209,6 +5289,7 @@ export default function App() {
     >
         {proposal && <RegenerationReviewDock
           proposal={proposal}
+          decisionPending={decisionPending}
           busy={!!busy}
           previewMode={proposalPreviewMode}
           loop={proposalLoop}
@@ -5251,6 +5332,7 @@ export default function App() {
             fontRevision={captionFontRevision}
             busy={Boolean(busy) || captionHandoffWorking}
             activeExportJob={activeExportJob}
+            onInlineVideoJobChange={setInlineVideoJobId}
             completedCaptionLayer={completedCaptionLayer}
             layerCancelPending={Boolean(activeExportJob && pendingJobActions[activeExportJob.id])}
             onCancelCaptionLayer={async (id) => {
@@ -5342,7 +5424,7 @@ export default function App() {
               setReviewMode(false);
               setWorkspaceTool('appearance');
             } : undefined}
-            onEditCaptionText={() => { if (selection.ids[0]) editor.current?.focusCaption(selection.ids[0]); }}
+            onEditCaptionText={editSelectionText}
             onWordPreview={(ownerId, change) => {
               if (change && projectScope.current.isCurrent(viewTicket) && timingTransactionMatches(draftRef.current, change)) {
                 setWordTimingPreview({ mediaKey, ownerId, change });
@@ -5374,11 +5456,12 @@ export default function App() {
               <div className="review-card-head">
                 <div className="review-score"><ListChecks size={22}/><strong id="review-remaining">{tn('review.card.remaining', riskyIds.length)}</strong></div>
               </div>
+              {resolvedReviewCue && <span className="review-no-flags" role="status">{t('review.card.noFlags')}</span>}
               <div className="review-caption" role="group" aria-label={t('review.card.captionText')}>
                 <p className={`review-caption-text${selection.captions[0]?.text ? '' : ' review-caption-empty'}`}>
                   {selection.captions[0]?.text || (selection.captions.length ? t('review.card.emptyCaption') : t('review.card.selectCaption'))}
                 </p>
-                <button type="button" className="review-caption-edit" aria-keyshortcuts="E" onClick={() => selection.ids[0] && editor.current?.focusCaption(selection.ids[0])} disabled={!selection.ids.length}>
+                <button type="button" className="review-caption-edit" aria-keyshortcuts="E" onClick={editSelectionText} disabled={!selection.ids.length}>
                   <PencilLine size={15} aria-hidden="true"/>
                   {t('review.card.editText')}
                 </button>
@@ -5392,7 +5475,7 @@ export default function App() {
             <div className="review-actions review-nav-actions">
               <button onClick={() => selectRisk(-1)} disabled={reviewPosition <= 0}><ChevronUp size={15}/>{t('review.card.previous')}</button>
               <button onClick={replaySelection} disabled={!selection.captions.length} aria-keyshortcuts="R"><Play size={15}/>{t('review.card.replay')}<kbd className="review-keycap" aria-hidden="true">R</kbd></button>
-              <button onClick={() => selectRisk(1, profile?.preferences.autoPlayNextReview ?? true)} disabled={reviewPosition === riskyIds.length - 1} aria-keyshortcuts="S"><ChevronDown size={15}/>{t('review.card.skip')}<kbd className="review-keycap" aria-hidden="true">S</kbd></button>
+              <button onClick={() => selectRisk(1, profile?.preferences.autoPlayNextReview ?? true)} disabled={reviewPosition === riskyIds.length - 1} aria-keyshortcuts="S"><ChevronDown size={15}/>{t(resolvedReviewCue ? 'review.card.nextFlagged' : 'review.card.skip')}<kbd className="review-keycap" aria-hidden="true">S</kbd></button>
               <label className="review-autoplay-toggle"><input type="checkbox" checked={profile?.preferences.autoPlayNextReview ?? true} onChange={(event) => void setAutoPlayNext(event.target.checked)}/>{t('review.card.autoPlayNext')}</label>
             </div>
             <div className="review-actions review-decision-actions">

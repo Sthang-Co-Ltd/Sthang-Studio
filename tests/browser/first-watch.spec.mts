@@ -225,7 +225,7 @@ test('a proposal completion opens comparison without a watch prompt', async ({ p
   await dock.locator('textarea').fill('Locally edited wording');
   await dock.locator('.regen-refine-options summary').click();
   await dock.locator('.regen-hint input').fill('Local accuracy hint');
-  await page.getByRole('button', { name: 'Close tool', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to editor', exact: true }).click();
   await page.getByLabel('Open project tools', { exact: true }).click();
   await page.getByRole('menuitem', { name: /Processing jobs/ }).click();
   await page.getByRole('dialog', { name: 'Activity', exact: true }).getByRole('button', { name: 'Open result', exact: true }).click();

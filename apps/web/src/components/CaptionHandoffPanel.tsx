@@ -185,6 +185,7 @@ export function CaptionHandoffPanel({ project, busy, onExport, downloadFocusTarg
   session, onSessionChange, saveBlocked = false, invalidCaptions = false, selectedFormatBlocked = false, styledLayoutBlocked = false }: CaptionHandoffPanelProps) {
   const { t, tn } = useI18n();
   const styleOptionsTitle = useId();
+  const srtTransferTitle = useId();
   const { destination, advancedFormat } = session;
   const setAdvancedFormat = (format: AdvancedFormat | null) => onSessionChange({ ...session, advancedFormat: format });
   const [exporting, setExporting] = useState<CaptionFileFormat | null>(null);
@@ -275,11 +276,19 @@ export function CaptionHandoffPanel({ project, busy, onExport, downloadFocusTarg
 
   return <div className="caption-handoff-panel">
     <section className="handoff-primary" aria-label={t('export.handoff.srtLabel')}>
-      <button className="handoff-download-primary" type="button" aria-describedby="srt-styling-note" disabled={!hasCaptions || busy || Boolean(exporting) || restoring || saveBlocked || invalidCaptions} onClick={(event) => void exportFormat('srt', event.currentTarget)}>
+      <div className="handoff-primary-copy"><span id="srt-styling-note">{t('export.handoff.srtStyle')}</span></div>
+      <p className="handoff-time-note" id="srt-time-note"><span>{t('export.handoff.sourceTiming')}</span></p>
+      {overlapPairs > 0 && <div className="handoff-overlap-warning" id="srt-overlap-note" role="status">
+        <TriangleAlert size={15}/><div><strong>{tn('export.handoff.overlapPairs', overlapPairs)}</strong><span>{destination === 'final-cut' ? t('export.handoff.finalCutOverlap') : t('export.handoff.overlap')}</span></div>
+      </div>}
+      <button className="handoff-download-primary" type="button"
+        aria-describedby={overlapPairs > 0 ? 'srt-styling-note srt-time-note srt-overlap-note' : 'srt-styling-note srt-time-note'} disabled={!hasCaptions || busy || Boolean(exporting) || restoring || saveBlocked || invalidCaptions} onClick={(event) => void exportFormat('srt', event.currentTarget)}>
         <Download size={15}/>{exporting === 'srt' ? t('export.handoff.preparing') : t('export.handoff.downloadSrt')}
       </button>
-      <div className="handoff-primary-copy"><span id="srt-styling-note">{t('export.handoff.srtStyle')}</span></div>
     </section>
+
+    {actionError && <div className="handoff-action-error" role="alert"><TriangleAlert size={15}/><span>{actionError}</span></div>}
+    {status && <div className="handoff-action-status" role="status">{status}</div>}
 
     <section className="handoff-destination" aria-labelledby="handoff-destination-title">
       <h3 id="handoff-destination-title">{t('export.handoff.importInstructions')}</h3>
@@ -304,16 +313,6 @@ export function CaptionHandoffPanel({ project, busy, onExport, downloadFocusTarg
         {destinationGuide.doc && <a href={destinationGuide.doc.href} target="_blank" rel="noopener noreferrer">{t(destinationGuide.doc.label)}<ExternalLink size={13}/></a>}
       </div>
     </section>
-
-    <div className="handoff-transfer-summary" aria-label={t('export.handoff.transferLabel')}>
-      <div><strong>{t('export.handoff.keeps')}</strong><span>{summary.keeps}</span></div>
-      <div><strong>{t('export.handoff.setAgain')}</strong><span>{summary.reset}</span></div>
-    </div>
-
-    <p className="handoff-time-note"><TriangleAlert size={14}/><span>{t('export.handoff.sourceTiming')}</span></p>
-    {overlapPairs > 0 && <div className="handoff-overlap-warning" role="status">
-      <TriangleAlert size={15}/><div><strong>{tn('export.handoff.overlapPairs', overlapPairs)}</strong><span>{destination === 'final-cut' ? t('export.handoff.finalCutOverlap') : t('export.handoff.overlap')}</span></div>
-    </div>}
 
     <details className="handoff-advanced" open={session.advancedOpen} onToggle={(event) => {
       const open = event.currentTarget.open;
@@ -378,8 +377,12 @@ export function CaptionHandoffPanel({ project, busy, onExport, downloadFocusTarg
       </div>
     </div>}
 
+    <div className="handoff-transfer-summary" role="group" aria-labelledby={srtTransferTitle}>
+      <h3 id={srtTransferTitle}>{t('export.handoff.transferLabel')}</h3>
+      <div><strong>{t('export.handoff.keeps')}</strong><span>{summary.keeps}</span></div>
+      <div><strong>{t('export.handoff.setAgain')}</strong><span>{summary.reset}</span></div>
+    </div>
+
     <div className="handoff-local-note">{t('export.handoff.local')}</div>
-    {actionError && <div className="handoff-action-error" role="alert"><TriangleAlert size={15}/><span>{actionError}</span></div>}
-    {status && <div className="handoff-action-status" role="status">{status}</div>}
   </div>;
 }

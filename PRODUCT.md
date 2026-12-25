@@ -528,7 +528,7 @@ action, text entry, or unsaved work so the user knows what must finish first.
 
 ## Project discovery and reopening (source-only)
 
-Home keeps a compact six-project recent list beside the upload workflow. A labeled
+Home puts media import first, with a compact six-project recent list below it. A labeled
 **All projects** view makes the complete saved collection reachable with project
 name search, last-edited/created/name ordering, and bounded 24-project pages.
 Search includes projects beyond the current page and preserves Khmer text.
@@ -718,8 +718,17 @@ proof of disk download, and matching content is not renderer or release validati
 
 ## Review and editing refinements (source-only)
 
+**Back to Review** or **Back to Editor** leaves a comparison without applying a
+take. Escape is also available outside focused controls that own the key.
+The current proposal’s draft wording, Accuracy hint, preview side and loop
+are retained within the same project and source. **Keep current** remains an
+explicit decision, not a navigation action. A playback error leaves the
+comparison available for retry.
+
 Repeated Review decisions keep the caption list stable while the next target
-remains comfortably visible. Removing an approved row from a filtered queue
+remains comfortably visible. If editing clears the current cue’s flags, keep
+that cue available for text edits and replay. **Next flagged cue** moves the
+selection without approving the cue. Removing an approved row from a filtered queue
 preserves the next surviving row's position where the scroll range permits it.
 Scripted navigation honors reduced motion and preserves explicit playback-follow
 and manual browsing behavior.

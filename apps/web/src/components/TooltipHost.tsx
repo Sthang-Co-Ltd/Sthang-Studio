@@ -79,7 +79,8 @@ export function TooltipHost() {
     };
     const dismiss = () => { dismissed = active.current?.target || pending || hovered || focused; hide(); };
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.isComposing) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229
+        && !event.getModifierState('AltGraph') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
         // A hint still waiting for its hover delay has no visible surface to
         // dismiss. It must never take Escape from an open menu or dialog.
         if (active.current && available(active.current.target)) { event.preventDefault(); event.stopPropagation(); }

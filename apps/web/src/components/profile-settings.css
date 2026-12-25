@@ -1,0 +1,119 @@
+/* Keep the settings shell stable. Lines group related controls without framing
+   every individual field, status or count. Do not restyle the first-run key form. */
+.profile-modal {
+  --settings-copy: #b3bbc6;
+  --settings-gutter: clamp(16px, 2vw, 26px);
+}
+.profile-modal :is(.profile-body, .ai-settings-body, .doctor-body) {
+  padding: 20px var(--settings-gutter) 24px;
+  min-width: 0;
+}
+.profile-modal .settings-tabs { gap: 0 6px; padding-inline: var(--settings-gutter); }
+.profile-modal .settings-tabs button:not(.selected) { color: var(--settings-copy); }
+.profile-modal .settings-tabs button:hover { background: var(--panel); }
+.profile-modal :is(button, a, input, textarea, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.profile-modal .interface-language-field {
+  justify-content: space-between;
+  padding: 0 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+.profile-modal .profile-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 14px 0 20px;
+}
+.profile-modal .profile-stats > div {
+  padding: 0;
+  align-items: baseline;
+  flex-direction: row;
+  gap: 5px;
+  border: 0;
+  background: none;
+}
+.profile-modal .profile-stats b { font-size: 13px; font-variant-numeric: tabular-nums; }
+.profile-modal .profile-stats span { font-size: 12px; color: var(--settings-copy); text-transform: none; }
+.profile-body #profile-glossary-label, .profile-body .profile-backup > strong {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.profile-modal :is(.pack-card span, .muted-copy, .doctor-intro span, .doctor-check span, .doctor-summary span,
+  .ai-connection-copy span, .secure-storage-note span, .ai-settings-actions > span, .ai-section-title span) {
+  color: var(--settings-copy);
+}
+.profile-modal :is(.profile-body, .ai-settings-body) :is(textarea, input)::placeholder {
+  color: #9ea8b4;
+  opacity: 1;
+}
+.profile-body .profile-actions :is(button, a), .profile-body :is(.pack-card, .pack-create) button {
+  min-height: 38px;
+  justify-content: center;
+  transition: border-color 120ms ease-out;
+}
+.profile-body :is(.profile-actions, .pack-card, .pack-create) :is(button:enabled, a):hover { border-color: #6d7787; }
+.profile-body :is(.profile-actions, .pack-card, .pack-create) :is(button:disabled, [aria-disabled=true]) {
+  opacity: .55;
+  cursor: not-allowed;
+}
+.profile-body :is(.topic-pack-section, .profile-backup) {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.profile-body .pack-list { gap: 0; }
+.profile-body .pack-card {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  overflow-wrap: anywhere;
+  padding: 12px 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.profile-body .pack-card + .pack-card, .doctor-body .doctor-check + .doctor-check { border-top: 1px solid var(--line); }
+.profile-body .pack-card .danger-quiet { color: #e3a2a4; background: transparent; border-color: transparent; }
+
+/* Group the credential, its privacy note and the advanced settings in one
+   reading column. Keep pending, stale and failed states independently visible. */
+.profile-modal .ai-settings-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.profile-modal :is(.ai-connection-card, .ai-settings-section, .secure-storage-note, .doctor-intro, .doctor-check) {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+.profile-modal .ai-connection-card { grid-template-columns: auto minmax(0, 1fr); padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.profile-modal .ai-connection-copy span { white-space: normal; overflow-wrap: anywhere; }
+.profile-modal .ai-connection-card .ai-connection-icon { width: auto; height: auto; background: none; border: 0; }
+.profile-modal .secure-storage-note { color: #d4dce4; margin-top: 14px; }
+.profile-modal .ai-model-settings { border-top: 1px solid var(--line); }
+.profile-modal .ai-settings-actions { flex-wrap: wrap; padding-block-start: 10px; }
+.profile-modal .doctor-checks { gap: 0; }
+.profile-modal .doctor-check { padding-block: 12px; }
+.profile-modal .doctor-intro { grid-template-columns: auto minmax(0, 1fr) auto; padding-block: 12px; }
+.profile-modal .doctor-summary { grid-template-columns: minmax(0, 1fr) auto; overflow-wrap: anywhere; }
+@media (max-width: 1199px), (pointer: coarse) {
+  .profile-modal .settings-tabs button, .profile-body .profile-actions :is(button, a),
+  .profile-body :is(.pack-card, .pack-create) button, .profile-modal .doctor-intro button,
+  .profile-modal .ai-key-field button { min-height: 44px; min-width: 44px; }
+}
+@media (max-width: 620px) {
+  .profile-modal .settings-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .profile-modal .settings-tabs button { justify-content: flex-start; text-align: start; }
+  .profile-modal .settings-tabs svg { flex: none; }
+  .profile-body .pack-create { flex-direction: column; }
+  .profile-body .pack-create label { flex-basis: auto; }
+  .profile-modal .profile-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .profile-modal .doctor-intro { grid-template-columns: auto minmax(0, 1fr); }
+  .profile-modal .doctor-intro button { grid-column: 1 / -1; }
+  .profile-modal .doctor-summary { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
+  .profile-modal .doctor-summary button { grid-column: 1; grid-row: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .profile-body :is(.profile-actions, .pack-card, .pack-create) :is(button, a) { transition: none; }
+}

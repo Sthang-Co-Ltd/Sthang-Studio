@@ -1,23 +1,25 @@
 .media-stage[data-media-preview-focus]:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }
 .source-media-status {
   position: absolute;
-  top: 12px;
-  left: 12px;
-  right: 12px;
+  inset: 12px 12px auto;
   z-index: 5;
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
-  justify-content: space-between;
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
   padding: 12px;
-  border: 1px solid #56603b;
+  border: 1px solid #414750;
   border-radius: 10px;
-  background: #171b12;
-  color: #f3f5ec;
+  background: #17191d;
+  color: #eceff3;
   font-size: 13px;
+  line-height: 1.6;
 }
-.source-media-status button { flex-shrink: 0; min-height: 36px; }
-@media (max-width: 620px) {
-  .source-media-status { flex-wrap: wrap; }
+.source-media-status span { flex: 1 1 14em; min-width: 0; }
+.source-media-status button { min-height: 36px; max-width: 100%; }
+@media (max-width: 1199px) {
   .source-media-status button { min-height: 44px; }
 }

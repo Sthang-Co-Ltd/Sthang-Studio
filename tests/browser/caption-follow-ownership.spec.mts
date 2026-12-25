@@ -103,7 +103,7 @@ for (const width of [1440, 390]) test(`resuming Follow during native playback re
   await expectNativeNodes(page);
 });
 
-test('rapid Follow on then off yields to a newer manual caption selection', async ({ page }) => {
+for (const held of [false, true]) test('rapid Follow on then off yields to a newer manual caption selection' + (held ? ' with a held press' : ''), async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 900 });
   await openProject(page);
   await rememberNativeNodes(page);
@@ -119,7 +119,16 @@ test('rapid Follow on then off yields to a newer manual caption selection', asyn
   await expect(follow(page)).toHaveAttribute('aria-pressed', 'true');
   await follow(page).click(); // The creator pauses before any queued jump is due.
   await expect(follow(page)).toHaveAttribute('aria-pressed', 'false');
-  await row(page, 2).locator('.row-index').click(); // Newer explicit selection wins.
+  const index = row(page, 2).locator('.row-index');
+  if (held) {
+    // Allow deferred focus work to run before the pointer is released.
+    await index.hover();
+    const pressedTop = await list(page).evaluate((node) => node.scrollTop);
+    await page.mouse.down();
+    await page.clock.runFor(100);
+    expect(await list(page).evaluate((node) => node.scrollTop)).toBe(pressedTop);
+    await page.mouse.up();
+  } else await index.click();
   await expect.poll(() => selection(page)).toEqual(['follow-2']);
   const before = await page.locator('video').evaluate((video: HTMLVideoElement) => video.currentTime);
   const scrollBefore = await list(page).evaluate((node) => node.scrollTop);

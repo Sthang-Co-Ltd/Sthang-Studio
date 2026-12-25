@@ -84,6 +84,7 @@ export function HomeSetupChecklist({ llmSettings, timingConfigured, onSaveLlm, o
 
   return <section className="first-run-card" aria-label={t('setup.home.gettingStarted')}>
     <div className="first-run-heading"><h2>{t('setup.home.heading')}</h2><button type="button" onClick={onDismiss} aria-label={t('setup.home.dismissGettingStarted')}><X size={15} aria-hidden="true"/>{t('setup.home.dismiss')}</button></div>
+    <p className="first-run-purpose">{t('setup.home.purpose')}</p>
     <ol className="first-run-steps" role="list">
       {steps.map((step, index) => {
         const expanded = expansion.open === step.id;
@@ -103,10 +104,6 @@ export function HomeSetupChecklist({ llmSettings, timingConfigured, onSaveLlm, o
           </> : <div className="first-run-step-header">{label}</div>}
         </li>;
       })}
-      <li>
-        <div className="first-run-step-header"><span className="first-run-number" aria-hidden="true">3</span><b>{t('setup.home.chooseVideo')}</b><small>{t('setup.home.available')}</small></div>
-        <p className="first-run-video">{t('setup.home.dropVideo')}</p>
-      </li>
     </ol>
   </section>;
 }

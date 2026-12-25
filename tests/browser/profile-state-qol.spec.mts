@@ -109,6 +109,7 @@ test('a delayed topic-pack deletion publishes its pack change while keeping a ne
     await openProject(page); await openProfile(page);
     await glossary(page).fill('Unrelated unsaved form text កម្ពុជា');
     await settings(page).getByRole('button', { name: 'Delete topic pack Target context', exact: true }).click();
+    await page.getByRole('alertdialog', { name: 'Delete “Target context”?' }).getByRole('button', { name: 'Delete topic pack', exact: true }).click();
     await expect.poll(() => packWrites).toBe(1);
     await closeProfile(page);
     await rememberCorrection(page);

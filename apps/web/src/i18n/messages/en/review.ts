@@ -24,6 +24,8 @@ export const review = {
     previous: "Previous",
     replay: "Replay",
     skip: "Skip",
+    noFlags: "No flags on this cue",
+    nextFlagged: "Next flagged cue",
     autoPlayNext: "Auto-play next",
     improve: "Improve…",
     approveNext: "Approve & next",

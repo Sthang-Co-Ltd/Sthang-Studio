@@ -141,13 +141,23 @@ test('an open row menu follows caption scrolling and pane resizing without scrol
 
 test('scrolling the mobile workbench updates an open menu and dismisses before its trigger is obscured', async ({ page }) => {
   await openEditor(page, { width: 390, height: 844 });
-  await placeTrigger(page, 'bottom');
+  // Place the trigger near the top edge. On taller screens the outer
+  // workbench can hit its scroll limit while a bottom-edge row is still clear.
+  await placeTrigger(page, 'top');
+  await page.locator('.caption-list').evaluate((list) => { list.scrollTop -= 28; });
   await trigger(page).press('ArrowDown');
   await expectUsableFocus(page);
   await page.locator('.editor-workbench').evaluate((workbench) => { workbench.scrollTop += 12; });
   await expect(menu(page)).toBeVisible();
   await expectUsableFocus(page);
-  await page.locator('.editor-workbench').evaluate((workbench) => { workbench.scrollTop += 400; });
+  const crossed = await trigger(page).evaluate((button) => {
+    const workbench = button.closest<HTMLElement>('.editor-workbench')!;
+    const preview = workbench.querySelector<HTMLElement>('.stage-column')!;
+    const clear = button.getBoundingClientRect().top >= preview.getBoundingClientRect().bottom;
+    workbench.scrollTop += 400;
+    return clear && button.getBoundingClientRect().top < preview.getBoundingClientRect().bottom;
+  });
+  expect(crossed).toBe(true);
   await expect(trigger(page)).toHaveAttribute('aria-expanded', 'false');
   await expect(trigger(page)).toBeFocused();
   await expectEvidencePreserved(page);
@@ -166,7 +176,9 @@ test('a short phone can open row actions while the normal preview stays visible'
 });
 
 test('one click opens the first row menu flush with the bottom of a short phone screen', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 760 });
+  // At 760px the compact header now leaves the first trigger fully above
+  // the bottom edge, even at scrollTop 0. Keep testing a flush-edge click.
+  await page.setViewportSize({ width: 390, height: 740 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await openProject(page);
   const first = page.getByLabel('More actions for caption 1', { exact: true });

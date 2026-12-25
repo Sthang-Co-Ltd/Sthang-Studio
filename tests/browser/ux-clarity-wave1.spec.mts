@@ -88,6 +88,19 @@ for (const width of [1280, 390]) test(`Render remains visible and leaves keyboar
     expect(renderBox.height).toBeGreaterThanOrEqual(44);
   }
   const resolution = page.getByLabel('Resolution', { exact: true });
+  if (width === 1280) {
+    // Resolution now fits above the sticky action before scrolling. Prove
+    // both can be hit, then expand real findings to exercise occlusion too.
+    for (const control of [resolution, render]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      expect(await control.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      })).toBe(true);
+    }
+    await page.locator('.export-check-details > summary').click();
+    await expect(page.locator('.export-check-details .export-check-list')).toBeVisible();
+  }
   await page.getByLabel('Frame rate', { exact: true }).evaluate(async (node: HTMLSelectElement, scroller) => {
     node.focus({ preventScroll: true });
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));

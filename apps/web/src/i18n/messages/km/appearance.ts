@@ -38,7 +38,8 @@ export const appearanceMessages: KhmerMessages<EnglishMessages['appearance']> = 
     fontUnavailableOption: "{font} · មិនអាចប្រើបាន",
     installedFonts: "បានដំឡើងលើកុំព្យូទ័រនេះ ({count})",
     fontRegularOption: "{font} · តែកម្រាស់ធម្មតា",
-    fontCountHelp: "រកឃើញពុម្ពអក្សរខ្មែរដែលប្រើបានចំនួន {count} លើកុំព្យូទ័រនេះ។ ឯកសារ .ttf និង .otf ដែលបានបន្ថែមនឹងរក្សាទុកក្នុង Studio។",
+    addFontHelp: "ឯកសារ .ttf និង .otf ដែលបានបន្ថែមនឹងរក្សាទុកក្នុង Studio។",
+    fontCountHelp: "រកឃើញពុម្ពអក្សរខ្មែរចំនួន {count} លើកុំព្យូទ័រនេះ។",
     fontDiscoveryHelp: "ពុម្ពអក្សរខ្មែរដែលប្រើបានលើកុំព្យូទ័រនេះនឹងបង្ហាញនៅទីនេះដោយស្វ័យប្រវត្តិ។ ឯកសារ .ttf និង .otf ដែលបានបន្ថែមនឹងរក្សាទុកក្នុង Studio។",
     manageAddedFonts: "គ្រប់គ្រងពុម្ពអក្សរដែលបានបន្ថែម <b>{count}</b>",
     addedFontRegularBold: "ធម្មតា + ដិត · បានបន្ថែមក្នុង Studio",
@@ -164,6 +165,7 @@ export const appearanceMessages: KhmerMessages<EnglishMessages['appearance']> = 
   undo: "ត្រឡប់វិញ",
   looks: {
     fullCaption: "គំរូម៉ូដអក្សរ · អូសដើម្បីអានអក្សររត់ទាំងមូល",
+    close: "បិទការប្រៀបធៀប",
     compare: "ប្រៀបធៀបម៉ូដអក្សរ",
     currentVersion: "បច្ចុប្បន្ន",
     candidate: "ម៉ូដសាកល្បង",

@@ -46,6 +46,9 @@ async function browseToHelium(page: Page) {
     expect(writes).toEqual([]);
   }
   await expect(summary(page)).toContainText('Automatic');
+  await expect(selectedChoice(page)).toHaveAccessibleDescription('Draft');
+  await expect(picker(page).getByRole('radio', { name: 'Automatic' })).toHaveAccessibleDescription('Saved');
+  await expect(disclosure(page).getByRole('status')).toHaveText('Still using Automatic.');
 }
 
 async function applyWithKeyboard(page: Page) {
@@ -144,6 +147,7 @@ test('closing AI options during a failed save stays closed without a late focus 
     await summary(page).press('Enter');
     await expect(disclosure(page)).not.toHaveAttribute('open');
     await expect(summary(page)).toBeFocused();
+    await expect(summary(page).getByText('Saving choice…')).toBeVisible();
     const mark = summary(page).locator('.generation-model-mark');
     await expect(mark).toBeVisible();
     await expect(mark).toHaveAttribute('data-model-family', 'automatic');
@@ -152,6 +156,7 @@ test('closing AI options during a failed save stays closed without a late focus 
     await expect(disclosure(page)).not.toHaveAttribute('open');
     await expect(summary(page)).toBeFocused();
     await expect(summary(page)).toContainText('Automatic');
+    await expect(summary(page).getByText('Choice not applied')).toBeVisible();
     expect(writes).toHaveLength(1); await keptEvidence(page, before);
   } finally { hold.release(); }
 });

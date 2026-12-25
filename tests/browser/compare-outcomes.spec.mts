@@ -56,6 +56,9 @@ async function setupComparison(page: Page, configure?: (proposal: RegenerationPr
 
 test('the default comparison is a choice between two versions', async ({ page }) => {
   await setupComparison(page);
+  await expect(dock(page).getByText('Take not applied', { exact: true })).toBeVisible();
+  await expect(dock(page).locator('.regen-change-wording dd')).toHaveCount(2);
+  await expect(dock(page).locator('.regen-comparison article:not(.proposed)')).toHaveCount(0);
   const footer = dock(page).locator('.regen-apply-actions');
   await expect(footer.getByRole('button')).toHaveText(['Keep current', 'Use part', 'Use proposed']);
   for (const label of ['Keep current', 'Use part', 'Use proposed']) await expect(button(page, label)).toBeVisible();
@@ -151,6 +154,7 @@ for (const fallback of ['diff budget', 'missing segmenter']) test('Compare retai
     }
   }
   await expect(diff.locator('dd')).toHaveText([before, after]);
+  await expect(dock(page).locator('.regen-comparison article:not(.proposed) p')).toContainText('Removed cue');
   await expect(diff.locator('mark')).toHaveCount(0);
   await next.press('Enter');
   await expect(diff.locator('dt')).toHaveText('Added caption');

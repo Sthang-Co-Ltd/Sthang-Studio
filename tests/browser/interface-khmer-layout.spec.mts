@@ -49,7 +49,9 @@ for (const viewport of viewports) {
     await page.goto('/');
     await expect(page.locator('html')).toHaveAttribute('lang', 'km');
     await expect(page.locator('.first-run-ai')).toBeVisible();
-    await expect(page.locator('.first-run-steps li')).toHaveCount(3);
+    await expect(page.locator('.first-run-steps li')).toHaveCount(2);
+    await expect(page.locator('.first-run-purpose')).toHaveText(km.setup.home.purpose);
+    await expect(page.locator('.dropzone')).toBeInViewport({ ratio: 1 });
     await capture(page, 'home-setup-incomplete', homeRegions, state.projects);
 
     configured = true;

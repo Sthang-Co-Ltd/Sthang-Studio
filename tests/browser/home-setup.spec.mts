@@ -25,9 +25,10 @@ const key = (scope: Locator) => scope.getByLabel('API key', { exact: true });
 const settings = (page: Page) => page.getByRole('dialog', { name: 'Settings', exact: true });
 const evidence = '.codex-tmp/wave2c1/';
 
-async function freshSetup(page: Page, options: { configured?: boolean; userAgent?: string } = {}) {
+async function freshSetup(page: Page, options: { configured?: boolean; userAgent?: string; noSavedLanguage?: boolean } = {}) {
   const fixture = await installFixture(page);
   fixture.projects = [];
+  if (options.noSavedLanguage) delete fixture.profile.preferences.interfaceLanguage;
   const state = { configured: options.configured ?? false, timing: 'missing', failSave: false, healthReads: 0,
     holdHealth: undefined as Promise<void> | undefined,
     requests: [] as { method: string; path: string; body: unknown }[] };
@@ -78,24 +79,28 @@ async function freshSetup(page: Page, options: { configured?: boolean; userAgent
   return state;
 }
 
-for (const [width, height] of [[1440, 900], [1366, 768]]) test('both steps missing keeps the upload surface in view at ' + width + 'px', async ({ page }) => {
+for (const [width, height] of [[1440, 900], [1366, 768], [1280, 720], [390, 844], [320, 568]]) test('both steps missing keeps the upload surface in view at ' + width + 'px', async ({ page }) => {
   await page.setViewportSize({ width, height });
-  await freshSetup(page);
+  await freshSetup(page, { noSavedLanguage: true });
+  await expect(page.locator('.interface-language-prompt')).toBeVisible();
+  await expect(page.locator('.home-tools .interface-language-switch')).toHaveCount(0);
   await expect(card(page).getByRole('heading', { name: 'Caption setup' })).toBeVisible();
-  await expect(card(page).getByRole('listitem')).toHaveCount(3);
+  await expect(card(page).getByRole('listitem')).toHaveCount(2);
   await expect(ai(page)).toHaveAttribute('aria-expanded', 'true');
   await expect(key(card(page))).toHaveAttribute('type', 'password');
   await expect(key(card(page))).toHaveAttribute('autocomplete', 'off');
   await expect(timing(page)).toHaveAttribute('aria-expanded', 'false');
   await expect(timing(page)).toContainText('Not set up yet');
-  await expect(card(page).getByText('Drop a video below. You can add it now; captions need steps 1 and 2.')).toBeVisible();
+  await expect(card(page).getByText('Import and edit without setup. Complete both steps to generate captions.')).toBeVisible();
   await expect(card(page).getByText('Model settings')).toHaveCount(0);
   const dropzone = page.getByRole('button', { name: 'Choose a video or audio file', exact: true });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  const top = await dropzone.evaluate((node) => node.getBoundingClientRect().top);
-  console.log('Home dropzone top at ' + width + 'x' + height + ' = ' + top + 'px');
+  const upload = (await dropzone.boundingBox())!;
+  expect(upload.y + upload.height).toBeLessThanOrEqual((await card(page).boundingBox())!.y);
   await page.screenshot({ path: evidence + 'home-' + width + 'x' + height + '.png' });
-  await expect(dropzone).toBeInViewport();
+  await expect(dropzone).toBeEnabled();
+  await expect(dropzone).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
 });
 
 test('inline Test & save uses the same requests as Settings and advances without exposing the saved key', async ({ page }) => {
@@ -192,12 +197,13 @@ test('the keyboard reaches controls in order and disclosure headers retain visib
   await freshSetup(page);
   const home = card(page);
   const dismiss = home.getByRole('button', { name: 'Dismiss getting started' });
-  await dismiss.focus();
+  await page.locator('.dropzone').focus();
   const nextTab = async (target: Locator) => {
     await page.keyboard.press('Tab');
     await expect(target).toBeFocused();
     expect(await target.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
   };
+  await nextTab(dismiss);
   await nextTab(ai(page));
   await nextTab(home.getByRole('link', { name: 'Get a key' }));
   await nextTab(key(home));

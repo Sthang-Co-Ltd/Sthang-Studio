@@ -118,15 +118,17 @@ test('Home and Settings Profile persist both options with native labels and pres
   await page.goto('/');
   await expect(prompt(page)).toBeVisible();
   const language = homeSwitch(page);
+  await expect(language).toHaveCount(0);
+  await option(prompt(page), 'Keep English').press('Enter');
+  await expect(prompt(page)).toHaveCount(0);
   await expectChoice(language, 'en');
   await expect(page.locator('.home-tools > :last-child')).toHaveClass('interface-language-switch');
-  await option(language, 'English').click();
-  await expect(prompt(page)).toHaveCount(0);
+  await expect(option(language, 'English')).toBeFocused();
   await option(language, 'ខ្មែរ').click();
   await expectChoice(language, 'km');
   await expect(lang(page)).toHaveAttribute('lang', 'km');
   await page.getByRole('button', { name: km.home.launcher.settings, exact: true }).click();
-  const profileField = (locale: 'en' | 'km') => settings(page, locale).locator('.profile-body > :last-child');
+  const profileField = (locale: 'en' | 'km') => settings(page, locale).locator('.profile-body > :first-child');
   await option(settings(page, 'km'), km.settings.tabs.profile).click();
   await expect(profileField('km').getByText(km.common.interfaceLanguage, { exact: true })).toBeVisible();
   const profileSwitch = (locale: 'en' | 'km') => profileField(locale).getByRole('group');
@@ -320,6 +322,29 @@ test('closing Activity opened from a job notice returns focus to the Khmer Tools
   await expect(trigger).toBeFocused();
 });
 
+test('a delayed first language choice does not pull focus back from import', async ({ page }) => {
+  const state = await installFixture(page);
+  delete state.profile.preferences.interfaceLanguage;
+  const deferred = hold();
+  await page.route('**/api/profile', async (route) => {
+    if (route.request().method() === 'PATCH') await deferred.untilReleased;
+    await route.fallback();
+  });
+  await page.goto('/');
+  const keep = option(prompt(page), 'Keep English');
+  try {
+    await keep.press('Enter');
+    await expect(keep).toHaveAttribute('aria-busy', 'true');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('.dropzone')).toBeFocused();
+  } finally {
+    deferred.release();
+  }
+  await expectChoice(homeSwitch(page), 'en');
+  await expect(prompt(page)).toHaveCount(0);
+  await expect(page.locator('.dropzone')).toBeFocused();
+});
+
 test('the phone prompt and switch have 44px targets without horizontal scroll', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const state = await installFixture(page);
@@ -327,13 +352,20 @@ test('the phone prompt and switch have 44px targets without horizontal scroll', 
   await page.goto('/');
   await expect(prompt(page)).toBeVisible();
   const buttons = prompt(page).getByRole('button').or(homeSwitch(page).getByRole('button'));
-  await expect(buttons).toHaveCount(4);
-  for (const button of await buttons.all()) {
-    await expect(button).toBeVisible();
-    const box = (await button.boundingBox())!;
-    expect(box.width).toBeGreaterThanOrEqual(44);
-    expect(box.height).toBeGreaterThanOrEqual(44);
+  for (const state of ['prompt', 'saved']) {
+    await expect(buttons).toHaveCount(2);
+    for (const button of await buttons.all()) {
+      await expect(button).toBeVisible();
+      const box = (await button.boundingBox())!;
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+    expect(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth))).toBe(390);
+    await captureHome(page, 'home-390x844-' + state + '.png');
+    if (state === 'prompt') {
+      await option(prompt(page), 'Keep English').click();
+      await expect(prompt(page)).toHaveCount(0);
+      await expectChoice(homeSwitch(page), 'en');
+    }
   }
-  expect(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth))).toBe(390);
-  await captureHome(page, 'home-390x844.png');
 });

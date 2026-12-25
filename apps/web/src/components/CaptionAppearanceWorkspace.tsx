@@ -832,13 +832,33 @@ export function CaptionAppearanceWorkspace({
     />
 
     <div className="appearance-essential-grid">
-      <div className="appearance-font-field"><span>{t('appearance.workspace.khmerFont')}</span>{installedFonts.length + addedFontOptions.length > 1 && <FontSearch projectId={project.id} sampleCaptionText={sampleCaptionText} bold={appearance.bold} query={fontQuery} onQueryChange={setFontQuery} options={fontSearchResults} selected={appearance.fontFamily} count={installedFonts.length} onSelect={chooseFont}/>}<div className="appearance-font-picker"><select ref={fontPickerRef} aria-label={t('appearance.workspace.khmerFont')} value={appearance.fontFamily} disabled={loadingFonts && !fonts.length} aria-busy={loadingFonts || undefined} onChange={(event) => chooseFont(event.target.value)}>{!currentFontAvailable && appearance.fontFamily && <option value={appearance.fontFamily}>{loadingFonts ? t('appearance.workspace.fontChecking', { font: appearance.fontFamily }) : fontDiscoveryFailed ? t('appearance.workspace.fontUnverified', { font: appearance.fontFamily }) : t('appearance.workspace.fontUnavailableOption', { font: appearance.fontFamily })}</option>}{addedFontOptions.length > 0 && <optgroup label={t('appearance.workspace.addedToStudio')}>{addedFontOptions.map((font) => <option key={font.name} value={font.name}>{font.boldAvailable ? font.name : t('appearance.workspace.fontRegularOption', { font: font.name })}</option>)}</optgroup>}{installedFonts.length > 0 && <optgroup label={t('appearance.workspace.installedFonts', { count: installedFonts.length })}>{installedFonts.map((font) => <option key={font.name} value={font.name}>{font.boldAvailable ? font.name : t('appearance.workspace.fontRegularOption', { font: font.name })}</option>)}</optgroup>}{loadingFonts && !fontOptions.length && <option value={appearance.fontFamily}>{t('appearance.workspace.checkingLocalFonts')}</option>}</select><button ref={fontAddRef} type="button" disabled={addingFonts || Boolean(removingFontId)} onClick={() => fontInputRef.current?.click()}><Plus size={14}/>{addingFonts ? t('appearance.workspace.addingFont') : t('appearance.workspace.addFont')}</button><input ref={fontInputRef} className="appearance-font-file-input" type="file" accept=".ttf,.otf,font/ttf,font/otf" multiple onChange={(event) => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ''; void addFonts(files); }}/></div><small>{installedFonts.length ? t('appearance.workspace.fontCountHelp', { count: installedFonts.length }) : t('appearance.workspace.fontDiscoveryHelp')}</small></div>
+      <div className="appearance-font-field"><span>{t('appearance.workspace.khmerFont')}</span>{installedFonts.length + addedFontOptions.length > 1 && <FontSearch projectId={project.id} sampleCaptionText={sampleCaptionText} bold={appearance.bold} query={fontQuery} onQueryChange={setFontQuery} options={fontSearchResults} selected={appearance.fontFamily} count={installedFonts.length} onSelect={chooseFont}/>}<div className="appearance-font-picker"><select ref={fontPickerRef} aria-label={t('appearance.workspace.khmerFont')} value={appearance.fontFamily} disabled={loadingFonts && !fonts.length} aria-busy={loadingFonts || undefined} onChange={(event) => chooseFont(event.target.value)}>{!currentFontAvailable && appearance.fontFamily && <option value={appearance.fontFamily}>{loadingFonts ? t('appearance.workspace.fontChecking', { font: appearance.fontFamily }) : fontDiscoveryFailed ? t('appearance.workspace.fontUnverified', { font: appearance.fontFamily }) : t('appearance.workspace.fontUnavailableOption', { font: appearance.fontFamily })}</option>}{addedFontOptions.length > 0 && <optgroup label={t('appearance.workspace.addedToStudio')}>{addedFontOptions.map((font) => <option key={font.name} value={font.name}>{font.boldAvailable ? font.name : t('appearance.workspace.fontRegularOption', { font: font.name })}</option>)}</optgroup>}{installedFonts.length > 0 && <optgroup label={t('appearance.workspace.installedFonts', { count: installedFonts.length })}>{installedFonts.map((font) => <option key={font.name} value={font.name}>{font.boldAvailable ? font.name : t('appearance.workspace.fontRegularOption', { font: font.name })}</option>)}</optgroup>}{loadingFonts && !fontOptions.length && <option value={appearance.fontFamily}>{t('appearance.workspace.checkingLocalFonts')}</option>}</select><button ref={fontAddRef} type="button" title={t('appearance.workspace.addFontHelp')} disabled={addingFonts || Boolean(removingFontId)} onClick={() => fontInputRef.current?.click()}><Plus size={14}/>{addingFonts ? t('appearance.workspace.addingFont') : t('appearance.workspace.addFont')}</button><input ref={fontInputRef} className="appearance-font-file-input" type="file" accept=".ttf,.otf,font/ttf,font/otf" multiple onChange={(event) => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ''; void addFonts(files); }}/></div><small>{installedFonts.length ? t('appearance.workspace.fontCountHelp', { count: installedFonts.length }) : t('appearance.workspace.fontDiscoveryHelp')}</small></div>
       {colorField('textColor')}
       <AppearanceRange key={`fontSize1080:${project.id}:${project.media.filename}`} label={t('appearance.workspace.size')} value={appearance.fontSize1080} defaultValue={DEFAULT_CAPTION_APPEARANCE.fontSize1080} min={22} max={120} step={1} unit="px" context={t('appearance.workspace.at1080p')} onChange={(value, history) => updateAppearance((current) => ({ ...current, fontSize1080: value }), { history })}/>
       <AppearanceRange key={`positionBottomPct:${project.id}:${project.media.filename}`} label={t('appearance.workspace.position')} value={appearance.positionBottomPct} defaultValue={DEFAULT_CAPTION_APPEARANCE.positionBottomPct} min={3} max={82} step={1} unit="%" context={t('appearance.workspace.fromBottom')} onChange={(value, history) => updateAppearance((current) => ({ ...current, positionBottomPct: value }), { history })}/>
     </div>
 
     {addedFonts.length > 0 && <details className="appearance-font-manager"><summary>{tr('appearance.workspace.manageAddedFonts', { count: addedFonts.length }, {})}</summary><div className="appearance-font-manager-list">{addedFonts.map((font) => <div className="appearance-font-manager-row" key={font.id}><div><strong>{font.name}</strong><span>{font.boldAvailable ? t('appearance.workspace.addedFontRegularBold') : t('appearance.workspace.addedFontRegular')}</span></div><button type="button" className="danger-quiet" disabled={addingFonts || Boolean(removingFontId)} onClick={() => void removeAddedFont(font)}><Trash2 size={14}/>{removingFontId === font.id ? t('appearance.workspace.removingFont') : t('appearance.workspace.remove')}</button></div>)}</div></details>}
+
+    <section className="appearance-replay-section">
+      <div className="appearance-motion-actions">
+        {onReplayEffect && <button
+          type="button"
+          className="primary-effect-action"
+          disabled={replayIsPreparing || replayPlaying || replayUnavailable}
+          title={replayUnavailableCopy || undefined}
+          onClick={() => void replayEffect()}
+        >
+          {replayIsPreparing ? <LoaderCircle className="spin" size={14}/> : <Play size={14}/>}
+          {replayIsPreparing ? t('appearance.workspace.preparingReplay') : t('appearance.workspace.replayEffect')}
+        </button>}
+        {onCancelReplayEffect && replayIsPreparing && <button type="button" onClick={cancelReplayEffect}>{t('appearance.workspace.cancelReplay')}</button>}
+        {onCancelReplayEffect && replayPlaying && <button type="button" onClick={cancelReplayEffect}>{t('appearance.workspace.stopReplay')}</button>}
+        {motionPreset !== 'none' && <button type="button" onClick={() => updateAppearance((current) => ({ ...current, motionPreset: 'none' }))}><RotateCcw size={14}/>{t('appearance.workspace.turnMotionOff')}</button>}
+      </div>
+      {sampleCaptionText?.trim() && <div className="appearance-replay-target" aria-label={t('appearance.workspace.replayTargetCaption')}><span>{t('appearance.workspace.replayTarget')}</span><b>{sampleCaptionText.trim()}</b></div>}
+      {replayUnavailableCopy && <span className="appearance-motion-help unavailable">{replayUnavailableCopy}</span>}
+    </section>
 
     <details className="appearance-motion-disclosure appearance-option-group"><summary>{t('appearance.workspace.motionSummary', { motion: t(`appearance.workspace.motionName.${motionPreset}`) })}</summary>
     <section className="caption-effects-section appearance-motion-section appearance-option-body" aria-labelledby="appearance-motion-title">
@@ -869,25 +889,6 @@ export function CaptionAppearanceWorkspace({
       </div>
     </section>
     </details>
-    <section className="appearance-replay-section">
-      <div className="appearance-motion-actions">
-        {onReplayEffect && <button
-          type="button"
-          className="primary-effect-action"
-          disabled={replayIsPreparing || replayPlaying || replayUnavailable}
-          title={replayUnavailableCopy || undefined}
-          onClick={() => void replayEffect()}
-        >
-          {replayIsPreparing ? <LoaderCircle className="spin" size={14}/> : <Play size={14}/>}
-          {replayIsPreparing ? t('appearance.workspace.preparingReplay') : t('appearance.workspace.replayEffect')}
-        </button>}
-        {onCancelReplayEffect && replayIsPreparing && <button type="button" onClick={cancelReplayEffect}>{t('appearance.workspace.cancelReplay')}</button>}
-        {onCancelReplayEffect && replayPlaying && <button type="button" onClick={cancelReplayEffect}>{t('appearance.workspace.stopReplay')}</button>}
-        {motionPreset !== 'none' && <button type="button" onClick={() => updateAppearance((current) => ({ ...current, motionPreset: 'none' }))}><RotateCcw size={14}/>{t('appearance.workspace.turnMotionOff')}</button>}
-      </div>
-      {sampleCaptionText?.trim() && <div className="appearance-replay-target" aria-label={t('appearance.workspace.replayTargetCaption')}><span>{t('appearance.workspace.replayTarget')}</span><b>{sampleCaptionText.trim()}</b></div>}
-      {replayUnavailableCopy && <span className="appearance-motion-help unavailable">{replayUnavailableCopy}</span>}
-    </section>
 
     <details className="appearance-word-details appearance-option-group" open={appearance.highlightMode === 'word' || wordPreparation?.hasUndo || wordPreparation?.running}><summary ref={wordHighlightSummaryRef}>{appearance.highlightMode === 'word' ? t('appearance.workspace.highlightOn') : t('appearance.workspace.highlightOff')}</summary>
     <section className="appearance-word-highlight appearance-option-body" aria-label={t('appearance.workspace.spokenHighlight')}>
@@ -949,6 +950,7 @@ export function CaptionAppearanceWorkspace({
       </details>
     </div>
     </details>
+    <details className="appearance-look-help"><summary>{t('appearance.looks.about')}</summary><p>{t('appearance.looks.help')}</p></details>
     <details className="appearance-preview-details"><summary>{t('appearance.workspace.aboutPreview')}</summary><p>{t('appearance.workspace.previewHelp')}</p></details>
 
     <div className="appearance-workspace-footer"><span>{t('appearance.workspace.outputHelp')}</span></div>

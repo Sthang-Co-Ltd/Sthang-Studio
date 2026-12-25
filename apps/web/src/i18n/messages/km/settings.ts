@@ -44,6 +44,10 @@ export const settingsMessages: KhmerMessages<EnglishMessages['settings']> = {
     deleted: "បានលុបកញ្ចប់ប្រធានបទ «{name}» ហើយ។",
     deleteFailed: "មិនអាចបញ្ជាក់ការលុបកញ្ចប់ប្រធានបទ «{name}» បានទេ។ សូមព្យាយាមលុបវាម្ដងទៀត។",
     applyLabel: "អនុវត្ត {name}",
+    confirmTitle: "លុប «{name}» ឬ?",
+    confirmMessage: "កញ្ចប់ប្រធានបទនេះនឹងត្រូវលុបចេញពីប្រវត្តិរូប។ គម្រោងដែលមានស្រាប់នឹងមិនផ្លាស់ប្ដូរទេ។",
+    confirm: "លុបកញ្ចប់ប្រធានបទ",
+    changed: "បញ្ជីកញ្ចប់ប្រធានបទបានផ្លាស់ប្ដូរ។ សូមពិនិត្យបញ្ជីម្ដងទៀត មុននឹងលុប។",
     deleteLabel: "លុបកញ្ចប់ប្រធានបទ {name}",
     summary: {
       other: "{count} ពាក្យ · {description}",
@@ -58,6 +62,7 @@ export const settingsMessages: KhmerMessages<EnglishMessages['settings']> = {
   },
   retry: "ផ្ទុកការកំណត់ម្ដងទៀត",
   profile: {
+    backup: "ការបម្រុងទុកប្រវត្តិរូប",
     keyTerms: "ពាក្យសំខាន់ៗ",
     rules: "ច្បាប់ដែលបានយល់ព្រម",
     events: "កំណត់ត្រាកែតម្រូវ",
