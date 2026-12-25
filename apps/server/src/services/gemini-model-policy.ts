@@ -20,6 +20,13 @@ export function canonicalGeminiModel(model: string): string {
   return id;
 }
 
+// This is a Studio preference upgrade, not a provider alias. Never apply it
+// to a job's pinned model, transcript provenance or checkpoint identity.
+export function preferredGeminiModel(model: string): string {
+  const id = canonicalGeminiModel(model);
+  return id === 'gemini-4-hydrogen' ? 'gemini-helium' : id;
+}
+
 export function dedicatedTranscriptionModel(model: string): boolean {
   return /^gemini-3\.5-transcribe(?:$|-)/i.test(canonicalGeminiModel(model));
 }
@@ -32,7 +39,7 @@ export function dedicatedTranscriptionModel(model: string): boolean {
 export function geminiTranscriptionGenerationConfig(model: string): { thinking_level: 'low' } | undefined {
   const id = canonicalGeminiModel(model);
   if (dedicatedTranscriptionModel(id)) return undefined; // Separate verbatim transcription API shape.
-  return /^gemini-(?:3(?:\.|-|$)|2\.5(?:-|$))/i.test(id) || id === 'gemini-4-hydrogen'
+  return /^gemini-(?:3(?:\.|-|$)|2\.5(?:-|$))/i.test(id) || id === 'gemini-helium' || id === 'gemini-4-hydrogen'
     ? { thinking_level: 'low' }
     : undefined;
 }
@@ -50,8 +57,8 @@ export function resolveGeminiModelPair(model: string, fallbackModel: string): { 
     return { model: defaultGeminiModel, fallbackModel: defaultGeminiFallbackModel };
   }
 
-  const resolvedModel = canonicalGeminiModel(requestedModel);
-  const resolvedFallback = canonicalGeminiModel(requestedFallback);
+  const resolvedModel = preferredGeminiModel(requestedModel);
+  const resolvedFallback = preferredGeminiModel(requestedFallback);
   return {
     model: resolvedModel,
     fallbackModel: resolvedFallback && resolvedFallback !== resolvedModel ? resolvedFallback : '',

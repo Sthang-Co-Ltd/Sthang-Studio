@@ -35,7 +35,7 @@ async function initialProject(page: Page) {
 }
 const modelNames = {
   automatic: 'Automatic', 'gemini-3.8-flash': 'Gemini 3.8 Flash',
-  'gemini-4-hydrogen': 'Gemini 4 Hydrogen', 'gemini-3.6-flash': 'Gemini 3.6 Flash',
+  'gemini-helium': 'Gemini Helium', 'gemini-3.6-flash': 'Gemini 3.6 Flash',
 } as const;
 type ModelId = keyof typeof modelNames;
 const modelGroup = (page: Page) => page.getByRole('group', { name: 'Caption model', exact: true });
@@ -374,13 +374,13 @@ for (const surface of ['Generate', 'Accuracy'] as const) {
   });
 }
 
-test('Generate offers all four choices, saves Hydrogen per project, survives reopening, and never writes global settings', async ({ page }) => {
+test('Generate offers all four choices, saves Helium per project, survives reopening, and never writes global settings', async ({ page }) => {
   await initialProject(page);
   const group = await options(page);
   await expect(radio(group, 'automatic')).toBeChecked();
   await expect(group.locator('.generation-model-name')).toHaveText(Object.values(modelNames));
   let saved: ModelId = 'automatic';
-  for (const value of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-4-hydrogen', 'automatic', 'gemini-4-hydrogen'] as const) {
+  for (const value of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-helium', 'automatic', 'gemini-helium'] as const) {
     await modelRow(group, value).click();
     await expect(radio(group, value)).toBeEnabled();
     await expect(radio(group, value)).toBeChecked();
@@ -403,30 +403,30 @@ test('Generate offers all four choices, saves Hydrogen per project, survives reo
   await page.getByRole('button', { name: 'Back to Home', exact: true }).click();
   await page.getByRole('button', { name: /Audit landscape/ }).click();
   await expect(modelGroup(page)).toBeHidden();
-  await expectSummaryModel(page, 'gemini-4-hydrogen');
-  await expect(radio(await options(page), 'gemini-4-hydrogen')).toBeChecked();
+  await expectSummaryModel(page, 'gemini-helium');
+  await expect(radio(await options(page), 'gemini-helium')).toBeChecked();
   expect(modelWrites).toHaveLength(5);
   expect(state.requests.filter((r) => r.path === '/api/system/llm-settings' && r.method !== 'GET')).toEqual([]);
 });
 
-test('Generate waits for Apply and submits saved Hydrogen with a different draft', async ({ page }) => {
+test('Generate waits for Apply and submits saved Helium with a different draft', async ({ page }) => {
   const { transcript, captions } = state.projects[0];
   await initialProject(page); const group = await options(page);
   let release!: () => void; hold = new Promise<void>((resolve) => { release = resolve; });
-  await modelRow(group, 'gemini-4-hydrogen').click();
+  await modelRow(group, 'gemini-helium').click();
   await applyModel(page).click();
   await expect(group.getByRole('radio', { disabled: true })).toHaveCount(4);
   await expectSummaryModel(page, 'automatic');
   await expect(page.getByRole('button', { name: 'Generate captions', exact: true })).toBeDisabled();
   expect(submissions).toHaveLength(0);
   release();
-  await expectSummaryModel(page, 'gemini-4-hydrogen');
+  await expectSummaryModel(page, 'gemini-helium');
   await modelRow(group, 'gemini-3.6-flash').click();
   await expect(radio(group, 'gemini-3.6-flash')).toBeChecked();
-  await expectSummaryModel(page, 'gemini-4-hydrogen');
+  await expectSummaryModel(page, 'gemini-helium');
   await page.getByRole('button', { name: 'Generate captions', exact: true }).click();
   await expect.poll(() => submissions.length).toBe(1);
-  expect(submissions[0].generationModel).toBe('gemini-4-hydrogen');
+  expect(submissions[0].generationModel).toBe('gemini-helium');
   expect(modelWrites).toHaveLength(1);
   await page.getByRole('button', { name: 'Close Activity', exact: true }).click();
   Object.assign(state.projects[0], { transcript, captions });
@@ -456,19 +456,19 @@ test('failed Apply preserves captions and the saved summary and can retry the sa
   expect(modelWrites.map((write) => write.generationModel)).toEqual(['gemini-3.8-flash', 'gemini-3.8-flash']);
 });
 
-test('full regeneration waits for Apply, uses saved Hydrogen, and locks the choice during the caption save', async ({ page }) => {
+test('full regeneration waits for Apply, uses saved Helium, and locks the choice during the caption save', async ({ page }) => {
   await openProject(page); await page.getByRole('button', { name: 'Accuracy', exact: true }).click();
   const group = await options(page);
   const regenerate = page.getByRole('button', { name: 'Improve all captions', exact: true });
   let releaseModel!: () => void;
   hold = new Promise<void>((resolve) => { releaseModel = resolve; });
-  await modelRow(group, 'gemini-4-hydrogen').click();
+  await modelRow(group, 'gemini-helium').click();
   await applyModel(page).click();
   await expect(regenerate).toBeDisabled();
   await expectSummaryModel(page, 'automatic');
   expect(submissions).toHaveLength(0);
   releaseModel();
-  await expectSummaryModel(page, 'gemini-4-hydrogen');
+  await expectSummaryModel(page, 'gemini-helium');
   await modelRow(group, 'gemini-3.8-flash').click();
   await expect(radio(group, 'gemini-3.8-flash')).toBeChecked();
   let release!: () => void; const barrier = new Promise<void>((r) => { release = r; }); let entered = false;
@@ -481,7 +481,7 @@ test('full regeneration waits for Apply, uses saved Hydrogen, and locks the choi
   await expect.poll(() => entered).toBe(true);
   await expect(group.getByRole('radio', { disabled: true })).toHaveCount(4); expect(submissions).toHaveLength(0);
   release(); await expect.poll(() => submissions.length).toBe(1);
-  expect(submissions[0].generationModel).toBe('gemini-4-hydrogen');
+  expect(submissions[0].generationModel).toBe('gemini-helium');
   expect(modelWrites).toHaveLength(1);
 });
 
@@ -490,11 +490,11 @@ test('a model-related failure reveals AI options and the selector remains usable
   await initialProject(page);
   await expect(page.locator('.generation-options')).toHaveAttribute('open', '');
   const group = modelGroup(page);
-  const hydrogen = radio(group, 'gemini-4-hydrogen');
-  const row = modelRow(group, 'gemini-4-hydrogen');
+  const helium = radio(group, 'gemini-helium');
+  const row = modelRow(group, 'gemini-helium');
   await row.click();
   await applyModel(page).click();
-  await expectSummaryModel(page, 'gemini-4-hydrogen');
+  await expectSummaryModel(page, 'gemini-helium');
   await page.screenshot({ path: info.outputPath('generation-desktop.png'), fullPage: true });
   await page.setViewportSize({ width: 320, height: 844 });
   await row.scrollIntoViewIfNeeded();
@@ -502,14 +502,14 @@ test('a model-related failure reveals AI options and the selector remains usable
   expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.locator('.generation-options > summary').press('Tab');
-  await expect(hydrogen).toBeFocused();
-  expect(await hydrogen.evaluate((node) => node.matches(':focus-visible'))).toBe(true);
+  await expect(helium).toBeFocused();
+  expect(await helium.evaluate((node) => node.matches(':focus-visible'))).toBe(true);
   await expect(row).toHaveCSS('outline-style', 'solid');
   await expect(row).toHaveCSS('outline-width', '2px');
   await page.screenshot({ path: info.outputPath('generation-mobile.png'), fullPage: true });
   await page.locator('.generation-options > summary').click();
-  await expectSummaryModel(page, 'gemini-4-hydrogen');
-  await page.locator('.generation-options').screenshot({ path: info.outputPath('generation-mobile-hydrogen-folded.png') });
+  await expectSummaryModel(page, 'gemini-helium');
+  await page.locator('.generation-options').screenshot({ path: info.outputPath('generation-mobile-helium-folded.png') });
 });
 
 test('a delayed completed-job response cannot undo a newer saved model choice', async ({ page }) => {

@@ -48,7 +48,7 @@ Everything else is secondary and should appear progressively, at the moment it b
 ## Project caption model choice
 
 Current source exposes a collapsed **AI options** disclosure with Automatic,
-Gemini 3.8 Flash, Gemini 4 Hydrogen, and Gemini 3.6 Flash. **Apply model** saves the
+Gemini 3.8 Flash, Gemini Helium, and Gemini 3.6 Flash. **Apply model** saves the
 selected choice locally for this project. The summary and new caption jobs use the
 last saved choice. Automatic uses the configured
 primary/fallback policy. An explicit model uses only that model for new generation,
@@ -61,7 +61,7 @@ existing job or review proposal. Older jobs without a pair snapshot Automatic on
 their first execution after upgrade. Model choice alone must not change the
 caption content revision, overwrite captions/context, or expire a review proposal.
 The original Automatic/Flash choices are published in [0.89 release evidence](docs/V0.89-RELEASE.md).
-Hydrogen is an optional development addition pending a reviewed release. Automatic
+Helium is an optional development addition pending a reviewed release. Automatic
 still defaults to 3.8 Flash with 3.6 Flash as fallback. Supported context-aware
 caption models use an explicit low thinking level; legacy environment overrides
 cannot raise it. See [model choice and request policy](docs/GENERATION-MODEL-CHOICE.md).

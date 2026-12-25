@@ -219,7 +219,7 @@ export function AiSettingsPanel({ settings, onSave, onTest, onForget, variant = 
         <div className="ai-model-grid">
           <label><span>{t('setup.ai.primary')}</span><input list={modelOptionsId} value={model} onChange={(event) => { revisions.current.model++; edited.current.model = true; setModel(event.target.value); resetFeedback(); }}/></label>
           <label><span>{t('setup.ai.fallback')} <em>{t('setup.ai.optional')}</em></span><input list={modelOptionsId} value={fallbackModel} onChange={(event) => { revisions.current.fallback++; edited.current.fallback = true; setFallbackModel(event.target.value); resetFeedback(); }} placeholder={t('setup.ai.disableFallback')}/></label>
-          <datalist id={modelOptionsId}><option value="gemini-3.8-flash"/><option value="gemini-4-hydrogen"/><option value="gemini-3.6-flash"/></datalist>
+          <datalist id={modelOptionsId}><option value="gemini-3.8-flash"/><option value="gemini-helium"/><option value="gemini-3.6-flash"/></datalist>
         </div>
         <details className="ai-model-help"><summary>{t('setup.ai.aboutModels')}</summary><p>{t('setup.ai.modelHelp')}</p></details>
       </details>}

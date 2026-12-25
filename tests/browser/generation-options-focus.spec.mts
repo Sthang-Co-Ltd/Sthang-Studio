@@ -36,10 +36,10 @@ async function openOptions(page: Page) {
   await page.keyboard.press('Tab'); await expect(selectedChoice(page)).toBeFocused();
   await page.evaluate(() => { document.querySelector('video')?.pause(); (window as any).__generationFocusNodes = [document.querySelector('video'), document.querySelector('.caption-list')]; });
 }
-async function browseToHydrogen(page: Page) {
+async function browseToHelium(page: Page) {
   await expect(selectedChoice(page)).toBeFocused();
   await expect(selectedChoice(page)).toHaveValue('automatic');
-  for (const model of ['gemini-3.8-flash', 'gemini-4-hydrogen']) {
+  for (const model of ['gemini-3.8-flash', 'gemini-helium']) {
     await page.keyboard.press('ArrowDown');
     await expect(selectedChoice(page)).toHaveValue(model);
     await expect(selectedChoice(page)).toBeFocused();
@@ -52,11 +52,11 @@ async function browseToHydrogen(page: Page) {
 }
 
 async function applyWithKeyboard(page: Page) {
-  await browseToHydrogen(page);
+  await browseToHelium(page);
   await page.keyboard.press('Tab');
   await expect(applyModel(page)).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect.poll(() => writes.map((body) => body.generationModel)).toEqual(['gemini-4-hydrogen']);
+  await expect.poll(() => writes.map((body) => body.generationModel)).toEqual(['gemini-helium']);
   await expect(picker(page).getByRole('radio', { disabled: true })).toHaveCount(4);
   await expect(summary(page)).toContainText('Automatic');
   await expect(disclosure(page).getByRole('status')).toHaveText('Saving choice…');
@@ -78,7 +78,7 @@ async function keptEvidence(page: Page, captions: FixtureState['projects'][numbe
 }
 
 for (const width of [1440, 390]) {
-  test(`two arrow presses browse to Hydrogen and Apply saves it once at ${width}px`, async ({ page }, info) => {
+  test(`two arrow presses browse to Helium and Apply saves it once at ${width}px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 1000 });
     await openOptions(page);
     const before = structuredClone(state.projects[0].captions);
@@ -92,35 +92,35 @@ for (const width of [1440, 390]) {
       expect(await page.locator('video').evaluate((node: HTMLVideoElement) => node.paused && node.currentTime)).toBe(time);
       await page.screenshot({ path: info.outputPath(`model-focus-pending-${width}.png`), animations: 'disabled' });
       hold.release();
-      await expect(summary(page)).toContainText('Gemini 4 Hydrogen');
+      await expect(summary(page)).toContainText('Gemini Helium');
       await expect(summary(page).locator('.generation-model-mark')).toHaveAttribute('data-model-family', 'gemini');
       await expect(selectedChoice(page)).toBeEnabled();
       await expect(applyModel(page)).toBeFocused();
       await page.keyboard.press('Shift+Tab');
       await expect(selectedChoice(page)).toBeFocused();
-      await expect(selectedChoice(page)).toHaveValue('gemini-4-hydrogen');
+      await expect(selectedChoice(page)).toHaveValue('gemini-helium');
       expect(writes).toHaveLength(1);
       await keptEvidence(page, before);
     } finally { hold.release(); }
   });
 }
 
-test('failed Apply retains the Hydrogen draft and retries only on a second Apply', async ({ page }) => {
+test('failed Apply retains the Helium draft and retries only on a second Apply', async ({ page }) => {
   await openOptions(page);
   hold = deferred(); failure = true;
   try {
     await applyWithKeyboard(page);
     hold.release();
     await expect(saveError(page)).toBeVisible();
-    await expect(selectedChoice(page)).toHaveValue('gemini-4-hydrogen');
+    await expect(selectedChoice(page)).toHaveValue('gemini-helium');
     await expect(summary(page)).toContainText('Automatic');
     await expect(applyModel(page)).toBeEnabled();
     await expect(applyModel(page)).toBeFocused();
     expect(writes).toHaveLength(1);
     failure = false;
     await page.keyboard.press('Enter');
-    await expect(summary(page)).toContainText('Gemini 4 Hydrogen');
-    expect(writes.map((body) => body.generationModel)).toEqual(['gemini-4-hydrogen', 'gemini-4-hydrogen']);
+    await expect(summary(page)).toContainText('Gemini Helium');
+    expect(writes.map((body) => body.generationModel)).toEqual(['gemini-helium', 'gemini-helium']);
   } finally { hold.release(); }
 });
 
@@ -132,7 +132,7 @@ test('model-save completion leaves newer caption editing and its draft focused',
     const caption = page.getByLabel('Caption 1 text', { exact: true });
     await caption.fill('Newer caption draft កម្ពុជា');
     hold.release();
-    await expect(summary(page)).toContainText('Gemini 4 Hydrogen');
+    await expect(summary(page)).toContainText('Gemini Helium');
     await expect(caption).toBeFocused(); await expect(caption).toHaveValue('Newer caption draft កម្ពុជា');
     expect(writes).toHaveLength(1); await keptEvidence(page, before);
   } finally { hold.release(); }

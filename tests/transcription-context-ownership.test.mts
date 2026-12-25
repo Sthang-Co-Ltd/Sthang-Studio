@@ -74,7 +74,7 @@ for (const [index, scenario] of savedContexts.entries()) test('transcription com
   const current = await store.withProjectWrite(start.id, async (value, persist) => {
     assert.ok(value);
     return persist({ ...value, title: 'Newer saved project name', mode: 'single-line',
-      transcriptionContext: structuredClone(scenario.saved), generationModel: 'gemini-4-hydrogen',
+      transcriptionContext: structuredClone(scenario.saved), generationModel: 'gemini-helium',
       media: { ...value.media, originalName: 'Current source label.mp4' },
       updatedAt: '2026-01-03T00:00:00.000Z' }, { updateGenerationModel: true });
   });
@@ -85,7 +85,7 @@ for (const [index, scenario] of savedContexts.entries()) test('transcription com
   assert.equal(committed.title, current.title);
   assert.equal(committed.mode, current.mode);
   assert.deepEqual(committed.media, current.media);
-  assert.equal(committed.generationModel, 'gemini-4-hydrogen');
+  assert.equal(committed.generationModel, 'gemini-helium');
   assert.equal(committed.captionAppearance?.fontSize1080, 91);
   assert.deepEqual(committed.captions, result.captions);
   assert.deepEqual(committed.transcript, result.transcript, 'generation evidence still describes the submitted job');

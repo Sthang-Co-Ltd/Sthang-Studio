@@ -45,7 +45,7 @@ export const setup = {
     optional: "optional",
     disableFallback: "Leave blank to disable",
     aboutModels: "About these models",
-    modelHelp: "Recommended: Gemini 3.8 Flash with 3.6 Flash as fallback. Gemini 4 Hydrogen is also an option. These caption models use low thinking. Google routes 3.7 Flash to 3.8, so it cannot serve as a separate fallback. The fallback uses the same key if the primary is temporarily unavailable. Leave the fallback blank to disable automatic failover. Gemini Transcribe is experimental and outside the automatic chain.",
+    modelHelp: "Recommended: Gemini 3.8 Flash with 3.6 Flash as fallback. Gemini Helium is also an option. These caption models use low thinking. Google routes 3.7 Flash to 3.8, so it cannot serve as a separate fallback. The fallback uses the same key if the primary is temporarily unavailable. Leave the fallback blank to disable automatic failover. Gemini Transcribe is experimental and outside the automatic chain.",
     testSuccess: "API key and model lookup checked",
     testWarning: "Connection reached Google with a warning",
     neverSaved: "No settings saved yet",
