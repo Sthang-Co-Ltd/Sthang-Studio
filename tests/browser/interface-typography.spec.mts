@@ -26,8 +26,9 @@ for (const width of [1440, 390, 375, 320]) {
     await expect(page.getByLabel('Open project tools', { exact: true })).toHaveCSS('font-family', /^"Plus Jakarta Sans",/);
     await expect(page.locator('.caption-row textarea').first()).toHaveCSS('font-family', /^"Noto Sans Khmer", "Plus Jakarta Sans", sans-serif$/);
     await expect(page.locator('.time-stack input').first()).toHaveCSS('font-family', /monospace/);
-    await expect(page.locator('.time-stack input').first()).toHaveCSS('font-size', '13px');
-    await expect(page.locator('.caption-row textarea').first()).toHaveCSS('font-size', width <= 620 ? '14px' : '15px');
+    const paneWidth = await page.locator('.caption-panel').evaluate((panel) => panel.clientWidth);
+    await expect(page.locator('.time-stack input').first()).toHaveCSS('font-size', paneWidth <= 394 ? '12px' : '13px');
+    await expect(page.locator('.caption-row textarea').first()).toHaveCSS('font-size', '16px');
     const rowFit = await page.locator('.caption-row').first().evaluate((row) => {
       const text = row.querySelector('.caption-text-cell')!.getBoundingClientRect();
       const times = row.querySelector('.time-stack')!.getBoundingClientRect();

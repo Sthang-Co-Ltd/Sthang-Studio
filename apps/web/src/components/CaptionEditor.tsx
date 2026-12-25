@@ -112,6 +112,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   const [timestampDrafts] = useState(() => ({ start: new Map() as InvalidTimestampDrafts, end: new Map() as InvalidTimestampDrafts }));
   const focusText = useRef<Record<string, string>>(Object.create(null));
   const focusTimingBasis = useRef<Record<string, CaptionSegment>>(Object.create(null));
+  const pendingTimestampError = useRef<HTMLElement | null>(null);
   const pointerActionFocus = useRef<HTMLButtonElement | null>(null);
   const pendingAddFocus = useRef<{ id: string; from: HTMLButtonElement } | null>(null);
   const pendingViewportRestore = useRef<PendingViewportRestore | null>(null);
@@ -206,11 +207,13 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
       window.clearTimeout(resetTimer);
       resetTimer = undefined;
       pointerActionFocus.current = null;
+      pendingTimestampError.current?.removeAttribute('data-defer-error');
+      pendingTimestampError.current = null;
     };
     const clearAfterPointer = () => {
       // Discard unused markers after release/capture loss. A later touch
       // compatibility mousedown re-arms the marker before its native focus.
-      if (pointerActionFocus.current) {
+      if (pointerActionFocus.current || pendingTimestampError.current) {
         window.clearTimeout(resetTimer);
         resetTimer = window.setTimeout(clearPointerFocus, 0);
       }
@@ -749,7 +752,18 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
           if ((focusText.current[rowKey] ?? caption.text) !== event.text) { onTextCommit(); onEditCommit?.(); }
           delete focusTimingBasis.current[rowKey]; delete focusText.current[rowKey]; return;
         case 'wordTiming': onWordTiming?.(id); return;
-        case 'pointerAction': pointerActionFocus.current = event.button; return;
+        case 'pointerAction': {
+          pointerActionFocus.current = event.button;
+          // Blur commits the draft immediately. Keep a new validation message
+          // from moving the pressed row until click or pointer cancellation.
+          const field = document.activeElement;
+          if (event.button && field instanceof HTMLInputElement && list.current?.contains(field)
+            && field.matches('.timestamp-input input:not([aria-invalid="true"])')) {
+            pendingTimestampError.current = field.parentElement;
+            field.parentElement?.setAttribute('data-defer-error', '');
+          }
+          return;
+        }
         case 'actionSelect': onSelect(id, false); return;
         case 'approve': toggleApproval(index, caption); return;
         case 'openMenu': menuKeyboard.openAt(event.position, rowKey); setOpenMenuId(rowKey); return;

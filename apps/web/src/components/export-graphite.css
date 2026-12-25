@@ -193,6 +193,9 @@
 }
 @media (max-width: 1199px), (pointer: coarse) {
   .export-workspace.export-graphite { gap: 10px; }
+  /* Keep the SRT action alongside its timing and styling notes on phones. */
+  .export-workspace.export-graphite:has(.handoff-primary) { gap: 6px; }
+  .export-graphite .handoff-primary { gap: 6px; }
   .export-graphite .export-warnings > button { min-height: 44px; }
   .export-graphite .export-checks .export-support-recheck { min-height: 44px; }
   .export-graphite :is(.export-mode-switch button, .export-quality-choice button, .export-appearance-summary > button, .export-checks button, .export-advanced summary, .export-preset-tools summary, .export-setting-grid select, .export-advanced-grid select, .export-advanced-grid input[type=number], .export-preset-bar select, .export-preset-tools-body input, .export-preset-tools-body select, .handoff-download-primary, .handoff-advanced-action button, .handoff-rendered-video button, .handoff-restore label) { min-height: 44px; }

@@ -305,7 +305,9 @@ for (const language of ['en', 'km'] as const) {
       }));
       expect(geometry.rows).toBe(2);
       expect(geometry.overflow).toBeLessThanOrEqual(1);
-      expect(new Set(geometry.heights).size).toBe(1);
+      // Fractional transforms during panel entry can round the two rows differently.
+      expect(geometry.heights).toHaveLength(6);
+      for (const height of geometry.heights) expect(height).toBeCloseTo(52, 2);
       expect(geometry.clipped).toBe(false);
       if (width === 1440) await page.locator('.workspace-inspector').screenshot({ path: info.outputPath('looks-' + language + '.png'), animations: 'disabled' });
     }

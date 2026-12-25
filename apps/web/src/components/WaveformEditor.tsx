@@ -1133,7 +1133,13 @@ export function WaveformEditor({
       }}
       onPreview={onPreview} onStopPreview={onStopPreview} onOpenAppearance={onOpenAppearance} onEditText={onEditCaptionText} onWordControlReady={onTimingControlReady}/>}
     {editMode === 'words' && <div className="timing-move-controls"><label>{t('timing.waveform.step')}<select aria-label={t('timing.waveform.wordNudgeStep')} value={stepMs} onChange={(event) => setStepMs(Number(event.target.value))}>{[10, 50, 100].map((value) => <option key={value} value={value}>{value} ms</option>)}</select></label></div>}
-    <details className="timing-options"><summary>{t('timing.waveform.options')}</summary>
+    <details className="timing-options" onToggle={(event) => {
+      const section = event.currentTarget;
+      const inspector = section.closest('.inspector-content');
+      if (section.open && inspector && inspector.scrollHeight > inspector.clientHeight && section.contains(document.activeElement)) {
+        section.querySelector('.timing-options-controls')?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      }
+    }}><summary>{t('timing.waveform.options')}</summary>
       <div className="timing-options-controls">
         <label><input type="checkbox" checked={allowOverlap} onChange={(event) => setAllowOverlap(event.target.checked)}/>{t('timing.waveform.allowOverlap')}</label>
         <label><input type="checkbox" checked={sharedBoundary} onChange={(event) => setSharedBoundary(event.target.checked)}/>{t('timing.waveform.sharedBoundary')}</label>

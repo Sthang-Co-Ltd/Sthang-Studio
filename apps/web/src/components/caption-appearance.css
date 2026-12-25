@@ -138,8 +138,8 @@
   .appearance-essential-grid .appearance-number-heading { display: contents; }
   .appearance-essential-grid .appearance-number-heading > label { grid-column: 1; grid-row: 1; }
   .appearance-essential-grid .appearance-number-context { grid-column: 2; grid-row: 1; font-size: 12px; line-height: 1.55; }
-  .appearance-essential-grid .appearance-number-actions { grid-column: 3; grid-row: 1 / 3; align-self: center; }
-  .appearance-essential-grid .appearance-number-control input[type=range] { grid-column: 1 / 3; grid-row: 2; min-width: 0; }
+  .appearance-essential-grid .appearance-number-actions { grid-column: 3; grid-row: 1; align-self: center; }
+  .appearance-essential-grid .appearance-number-control input[type=range] { grid-column: 1 / -1; grid-row: 2; min-width: 0; }
   .appearance-essential-grid .appearance-number-feedback { grid-column: 1 / -1; grid-row: 3; }
 }
 @media (max-width: 1199px), (pointer: coarse) {

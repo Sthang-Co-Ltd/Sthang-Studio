@@ -85,6 +85,9 @@ export function EditorLayout({ preview, toolbar, captions, children, tool, works
     cancelNativeFocusReveal();
     if (!(target instanceof HTMLElement)) return;
     const row = target.hasAttribute('data-caption-id');
+    // A pointer press already targets a visible cue. Don't move it before
+    // release. Programmatic row focus still reveals the caption wording.
+    if (row && target.matches(':active')) return;
     if (!row && !window.matchMedia('(max-width: 1199px)').matches) return;
     if (!row && !(target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement && !['checkbox', 'range'].includes(target.type))) return;
     if (isFocusPreservingCaptionViewport(target)) return;

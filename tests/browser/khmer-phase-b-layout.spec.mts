@@ -4,7 +4,7 @@ import { expect, test as base, type Locator, type Page } from '@playwright/test'
 import { createCaptionData, hydrateCaptionWordTimings, type ProcessingJob, type RegenerationProposal } from '@kcs/shared';
 import { km } from '../../apps/web/src/i18n/messages/km/index.js';
 import { formatInterfaceDate } from '../../apps/web/src/i18n/dates.js';
-import { appearance, cleanFixtures, expandAppearanceSection, installFixture, openProject, prepareFixtures, type FixtureState } from './fixtures.mjs';
+import { appearance, cleanFixtures, expandAppearanceSection, installFixture, openProject, prepareFixtures, source, type FixtureState } from './fixtures.mjs';
 import { captureKhmerLayout, openKhmerTool as openTool, revealDetails as reveal } from './khmer-layout-assertions.mjs';
 import { closeOwnedBrowserContext } from './owned-browser-routes.mjs';
 import { deferredHighlight, stubHighlightRoutes } from './word-highlight-routes.mjs';
@@ -103,7 +103,11 @@ function sweep(page: Page, state: FixtureState) {
       await anchor.scrollIntoViewIfNeeded();
     }
     await captureKhmerLayout(page, surface, regions, state.projects, {
-      evidence, phase: 'B', fixtureContent: ['Archived fixture', 'Fixture Khmer', appearance.fontFamily, fixtureBefore, fixtureAfter],
+      evidence, phase: 'B',
+      fixtureContent: [
+        'Archived fixture', 'Fixture Khmer', appearance.fontFamily, fixtureBefore, fixtureAfter,
+        ...(surface === 'export-video' ? [source.hdr.toUpperCase()] : []),
+      ],
     });
   };
 }

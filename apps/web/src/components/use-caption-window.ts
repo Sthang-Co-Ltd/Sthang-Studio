@@ -80,12 +80,15 @@ export function useCaptionWindow(
       // Publish spacer changes and compensate once, before this frame paints.
       // Only rows strictly above the anchor participate in the correction.
       if (jump && !destination) landing.current = null;
-      if (changed) flushSync(() => setRevision(value => value + 1));
-      if (destination && jump) {
-        const row = destination.getBoundingClientRect();
-        const offset = Math.max(0, Math.min(jump.offset, node.clientHeight - row.height - padding.current));
-        shift = row.top - node.getBoundingClientRect().top - offset;
+      // Tall neighbors can push the destination outside overscan while the
+      // spacers are committed. Resolve its new position before it can unmount.
+      const target = destination && jump ? index.rowPosition(jump.key) : undefined;
+      if (target !== undefined && destination && jump) {
+        const height = destination.getBoundingClientRect().height;
+        const offset = Math.max(0, Math.min(jump.offset, node.clientHeight - height - padding.current));
+        shift = padding.current + index.offset(target) - originalTop - offset;
       }
+      if (changed) flushSync(() => setRevision(value => value + 1));
       if (shift) {
         const desired = originalTop + shift + (destination ? 0 : rounding.current);
         node.scrollTop = desired;

@@ -105,6 +105,7 @@ test('latest timing and approval actions compose without losing another native f
   await expect(start).toHaveValue('unfinished timestamp');
   await expect(start).toHaveAttribute('aria-invalid', 'true');
   await expect(row(page, 'heavy-2').locator('.row-approve')).toHaveAttribute('aria-pressed', 'true');
+  await expect(row(page, 'heavy-0').getByRole('alert')).toBeVisible();
   await expectCaptionWindow(page, 1000);
 });
 
