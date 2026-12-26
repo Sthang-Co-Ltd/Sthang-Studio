@@ -7,10 +7,13 @@
 ## Visual world
 
 - Dark, precise, restrained.
-- Studio lime `#D7FF4F` is the active/product accent.
-- Appearance groups use neutral graphite surfaces with subtle gradients and
-  white/gray text. Reserve lime for active controls, primary actions and focus;
-  do not tint whole groups green.
+- Frame the footage in ink (`#111316`) with graphite tool panels (`#1B1E22`).
+  Use shared surface tokens for Home, the library and the editor.
+- Studio lime `#D7FF4F` marks the primary decision, keyboard focus, the current
+  stage and precise playback targets. Give secondary controls, routine save
+  feedback and range tracks neutral colors. Distinguish a selected option with
+  a steel fill and a light edge or check, independent of the focus outline.
+  User-selected colors, Look samples and native captions keep their own colors.
 - Sthang orange is reserved for parent-brand references.
 - Approved Studio logos and in-house STHANG wordmarks are immutable and governed by `BRAND.md`, `AGENTS.md`, and `brand-manifest.json`.
 - The approved ribbon-S mark and STHANG wordmark source assets have transparent backgrounds; use the correct dark/light surface variant rather than adding a baked background or CSS filter.
@@ -200,7 +203,9 @@ when adjacent; with Preview in the middle it uses the caption column only and
 the inspector retains full height. Timing controls stay in the inspector. Layout
 geometry changes cancel any pending timing drag before moving its canvas.
 In Fine timing, the pan slider shows the whole clip with its current viewport
-outlined in lime once audio loads.
+outlined in lime once audio loads. Use a steel waveform and spectrum so the
+lime playhead remains visible at peaks. Only editable boundaries show grips.
+Keep inactive lanes visible as context and preserve amber lock indicators.
 Moving the window pauses follow and pans the detail. Seeking and caption edits
 remain on the detailed waveform. Full clip and Focus caption keep their usual roles.
 At intermediate widths, use the lateral space for real media and the current
@@ -332,13 +337,16 @@ Replay remains available outside Motion, including when Motion is closed.
 
 Keep three distinct choices: **Look**, **Motion**, and **Word emphasis**. Present
 six static labeled Look samples, a selected/Custom state, and **Reset look**.
+In **Compare looks**, name the Look under the still and check the displayed
+side. Reserve the filled accent for **Apply candidate**. Keep the Compare
+button visible when focus returns after Apply or Escape.
 Applying a Look changes decoration only. Retain full user presets separately and
 label the scope as all project captions. Samples are illustrative; the native
 video remains the final layout reference. Never animate the entire gallery.
 
 Motion offers **None / Fade / Rise / Soft Pop**, a bounded duration and explicit
-**Replay effect**. Keep all four choices labeled in a two-column layout on narrow
-screens. Explain the selected effect and that opening frames are prepared first; do not
+**Replay effect**. Use two columns on narrow screens and in a narrow Khmer
+inspector, including on a wide desktop. Explain the selected effect and that opening frames are prepared first; do not
 promise full pre-rendering of all word/overlap states. Keep **Turn motion off**
 separate from Look reset. New changes cancel pending replay. Effects expose one
 appearance Undo/Redo step, with continuous slider input grouped into one gesture.

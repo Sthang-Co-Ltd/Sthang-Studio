@@ -5,8 +5,8 @@
 .appearance-word-highlight-head > button { flex: none; min-width: 52px; font-weight: 650; }
 .appearance-word-highlight button:not(:where(.project-color-field *)) { min-height: 36px; padding: 7px 12px; background: #1a1d22; border: 1px solid #444b55; border-radius: 7px; color: #e0e5ec; cursor: pointer; font-size: 13px; }
 .appearance-word-highlight button:not(:where(.project-color-field *)):hover:not(:disabled) { background: #252a31; border-color: #626c7a; }
-.appearance-word-highlight button.selected { color: #d7ff4f; border-color: #9bb642; }
-.appearance-word-highlight button.selected:hover:not(:disabled) { border-color: #d7ff4f; }
+.appearance-word-highlight button.selected { color: var(--text-strong); border-color: var(--stroke); background: var(--selected); }
+.appearance-word-highlight button.selected:hover:not(:disabled) { border-color: var(--control); }
 .appearance-word-highlight :is(button,input):focus-visible { outline: 2px solid #d7ff4f; outline-offset: 3px; }
 .appearance-word-highlight .appearance-highlight-note { color: var(--appearance-group-muted, #9ca4af); font-size: 12px; }
 @media (max-width: 620px) { .appearance-word-highlight :is(button,input) { min-height: 44px; } }

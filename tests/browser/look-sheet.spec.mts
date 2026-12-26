@@ -20,6 +20,13 @@ for (const width of [320, 1440]) test(`Compare looks freezes one picture and app
   await openProject(page);
   await page.locator('[data-stage=appearance]').click();
   const trigger = page.getByRole('button', { name: width === 320 ? km.appearance.looks.compare : 'Compare looks', exact: true });
+  const expectVisibleFocus = async () => {
+    await expect(trigger).toBeFocused();
+    await expect.poll(() => trigger.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return [rect.top + 2, rect.bottom - 2].every(y => button.contains(document.elementFromPoint(rect.x + rect.width / 2, y)));
+    })).toBe(true);
+  };
   const section = page.locator('.look-comparison');
   const current = section.locator('.look-comparison-switch button').first();
   const candidate = section.locator('.look-comparison-switch button').last();
@@ -46,6 +53,12 @@ for (const width of [320, 1440]) test(`Compare looks freezes one picture and app
   await expect(section).toHaveCount(0);
   await trigger.press('Enter');
   await section.getByRole('combobox').selectOption('solid-box');
+  const candidateName = await section.locator('option:checked').innerText();
+  const sampleName = section.locator('figcaption strong');
+  await expect(sampleName).toHaveText(candidateName);
+  await expect(section.locator('.look-comparison-controls > button')).toHaveCSS('background-color', 'rgb(215, 255, 79)');
+  await expect(candidate.locator('svg')).toBeVisible();
+  await expect(current.locator('svg')).toBeHidden();
   const surface = section.locator('canvas');
   const still = await surface.evaluate((el) => el.toDataURL());
   const caption = section.locator('.look-comparison-caption > span');
@@ -58,9 +71,13 @@ for (const width of [320, 1440]) test(`Compare looks freezes one picture and app
   const box = await registration();
   const paint = await caption.evaluate((el) => getComputedStyle(el).backgroundColor);
   await current.press('Enter');
+  await expect(sampleName).not.toHaveText(candidateName);
+  await expect(current.locator('svg')).toBeVisible();
+  await expect(candidate.locator('svg')).toBeHidden();
   await expect(caption).not.toHaveCSS('background-color', paint);
   await expect(caption).toHaveText(text!);
   await candidate.press('Space');
+  await expect(sampleName).toHaveText(candidateName);
   await expect(caption).toHaveCSS('background-color', paint);
   expect(await surface.evaluate((el) => el.toDataURL())).toBe(still);
   expect(await registration()).toEqual(box);
@@ -72,12 +89,12 @@ for (const width of [320, 1440]) test(`Compare looks freezes one picture and app
   await section.evaluate((el) => el.scrollIntoView({ block: 'end', behavior: 'instant' }));
   await section.screenshot({ path: info.outputPath('look-comparison-' + width + '.png') });
   await candidate.press('Escape');
-  await expect(trigger).toBeFocused();
+  await expectVisibleFocus();
   expect(writes()).toHaveLength(0);
   await trigger.press('Enter');
   await section.getByRole('combobox').selectOption('solid-box');
   await section.getByRole('button', { name: width === 320 ? km.appearance.looks.applyCandidate : 'Apply candidate', exact: true }).click();
-  await expect(trigger).toBeFocused();
+  await expectVisibleFocus();
   await expect.poll(() => writes().length).toBe(1);
   expect(writes()[0].body.appearance).toMatchObject({ backgroundEnabled: true, fontFamily: baseline.fontFamily, positionBottomPct: baseline.positionBottomPct });
 });
@@ -185,13 +202,11 @@ for (const [width, height] of [[180, 320], [640, 160]]) test(`Look comparison re
   ]);
   await page.setViewportSize({ width: 320, height: 844 });
   await installFixture(page);
+  // Exercise the real playback URL. The packaged app correctly blocks data: video.
+  await page.route('**/media/landscape.mp4', route => route.fulfill({ contentType: 'video/mp4', body: clip }));
   await openProject(page);
   await page.locator('[data-stage=appearance]').click();
   const media = page.locator('video');
-  await media.evaluate((video, base64) => {
-    video.src = 'data:video/mp4;base64,' + base64;
-    video.load();
-  }, clip.toString('base64'));
   await expect.poll(() => media.evaluate((video) => video.readyState >= 2 && video.videoWidth)).toBe(width);
   await page.getByRole('button', { name: 'Compare looks' }).click();
   const panel = page.locator('.look-comparison');

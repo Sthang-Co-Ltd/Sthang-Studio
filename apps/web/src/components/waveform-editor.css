@@ -1,10 +1,15 @@
 .waveform-card:is(.fine-timing, .timing-waveform-surface) { container-type: inline-size; padding: 14px; min-width: 0; color: #dce1e7; }
 :is(.fine-timing, .timing-waveform-surface) button, :is(.fine-timing, .timing-waveform-surface) select { min-height: 36px; border: 1px solid #3a424d; border-radius: 7px; background: #171d24; color: #dce1e7; padding: 7px 10px; font: inherit; font-size: 12px; cursor: pointer; }
 :is(.fine-timing, .timing-waveform-surface) button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
-:is(.fine-timing, .timing-waveform-surface) button:hover:not(:disabled) { background: #242d35; border-color: #89985e; }
+:is(.fine-timing, .timing-waveform-surface) button:where(:not(.selected)):hover:not(:disabled) { background: var(--pressed); border-color: var(--stroke); }
 :is(.fine-timing, .timing-waveform-surface) button:disabled { opacity: .45; cursor: default; }
 :is(.fine-timing, .timing-waveform-surface) :is(button, input, select, summary, canvas):focus-visible { outline: 2px solid #d7ff4f; outline-offset: 3px; }
-:is(.fine-timing, .timing-waveform-surface) .selected { border-color: #a3bb5a; background: #243019; color: #e4ff9a; }
+:is(.fine-timing, .timing-waveform-surface) .waveform-data-canvas:focus-visible { outline-offset: -3px; }
+:is(.fine-timing, .timing-waveform-surface) .selected { border-color: var(--control); background: var(--selected); color: var(--text-strong); }
+:is(.fine-timing, .timing-waveform-surface) button.selected[aria-pressed=true] { box-shadow: inset 0 -2px var(--control); }
+@media (forced-colors: active) {
+  :is(.fine-timing, .timing-waveform-surface) .selected { text-decoration: underline 2px Highlight; text-underline-offset: .2em; }
+}
 /* Keep navigation and audition together, including when extra controls need scrolling. */
 .timing-header { position: sticky; top: -14px; z-index: 3; margin: -14px -14px 0; padding: 6px 14px; border-bottom: 1px solid #2d343d; background: #0f1216; }
 .timing-caption-nav { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
@@ -96,7 +101,7 @@
 .word-timing-chips .word-needs-review { border-style: dashed; border-color: #bd9658; }
 .word-timing-selected { border-top: 1px solid #354151; padding-top: 10px; }
 .word-timing-selected-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-.word-timing-candidate { border: 1px solid #8ba653; background: #172211; border-radius: 8px; padding: 10px; margin: 10px 0; font-size: 13px; line-height: 1.5; }
+.word-timing-candidate { border: 1px solid var(--stroke); background: var(--surface-1); border-radius: 8px; padding: 10px; margin: 10px 0; font-size: 13px; line-height: 1.5; }
 .word-timing-candidate > div { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .timing-repair-diagram { margin: 10px 0; padding: 10px 12px; color: #e4e9ed; background: #111519; border-radius: 6px; }
 .timing-repair-diagram figcaption { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: #c0c8cf; }

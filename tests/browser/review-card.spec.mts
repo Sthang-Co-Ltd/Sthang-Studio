@@ -406,6 +406,49 @@ test('Review navigation and decisions keep their keyboard order', async ({ page 
   }
 });
 
+test('Khmer Review keeps phone keyboard targets clear of the sticky preview and decisions', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const state = await installFixture(page);
+  state.profile.preferences.interfaceLanguage = 'km';
+  state.projects[0].captions[0].text = 'ឆ្លងកាត់ផ្លូវនៅពេលព្រឹក ពួកយើងជួបគ្នាម្ដងទៀត';
+  await openProject(page);
+  await page.locator('[data-stage=review]').click();
+  await waitForReviewLayout(page);
+  await expect(page.locator('.inspector-heading')).toBeFocused();
+
+  const nav = page.locator('.review-nav-actions');
+  const replay = nav.locator('[aria-keyshortcuts="R"]');
+  const skip = nav.locator('[aria-keyshortcuts="S"]');
+  const autoplay = nav.getByRole('checkbox');
+  expect((await nav.locator('label').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  const hitTest = (el: Element) => {
+    const rect = el.getBoundingClientRect();
+    return [rect.top + 2, rect.bottom - 2].every(y => el.contains(document.elementFromPoint(rect.x + rect.width / 2, y)));
+  };
+  for (const control of [replay, skip, autoplay]) await expect.poll(() => control.evaluate(hitTest)).toBe(true);
+  await page.locator('.review-caption-edit').focus();
+  for (const control of [replay, skip, autoplay]) {
+    if (control === autoplay) {
+      // Simulate browsing back up while Skip owns focus. The next Tab must
+      // reveal the entire label even when its input is inside the viewport.
+      await control.evaluate(input => {
+        const bar = document.querySelector('.review-decision-actions')!.getBoundingClientRect();
+        const box = input.getBoundingClientRect();
+        input.closest('.editor-workbench')!.scrollBy({ top: box.y + box.height / 2 - (bar.y + bar.height / 2), behavior: 'instant' });
+      });
+      expect(await autoplay.evaluate(hitTest)).toBe(false);
+    }
+    await page.keyboard.press('Tab');
+    await expect(control).toBeFocused();
+    await expect.poll(() => control.evaluate(hitTest)).toBe(true);
+  }
+  await expect.poll(() => nav.locator('label').evaluate(hitTest)).toBe(true);
+  const checked = await autoplay.isChecked();
+  await page.keyboard.press('Space');
+  await expect(autoplay).toBeChecked({ checked: !checked });
+});
+
 test('long content leaves the desktop decision bar fully visible at scroll zero', async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   const state = await installFixture(page);
@@ -524,9 +567,10 @@ test('phone long-caption entry pins decisions only while the card is on screen',
 
   await card.evaluate((node) => {
     const port = node.closest('.editor-workbench')!;
-    const bounds = port.getBoundingClientRect();
-    const target = bounds.top + port.clientHeight * 0.45;
-    port.scrollTo({ top: port.scrollTop + node.getBoundingClientRect().top - target, behavior: 'instant' });
+    // Place half the card below the scrollport, independent of the evidence height.
+    const card = node.getBoundingClientRect();
+    const target = port.getBoundingClientRect().bottom - card.height / 2;
+    port.scrollTo({ top: port.scrollTop + card.top - target, behavior: 'instant' });
   });
   const cardBox = (await card.boundingBox())!;
   expect(cardBox.y).toBeLessThan(844);

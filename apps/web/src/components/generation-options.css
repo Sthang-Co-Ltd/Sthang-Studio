@@ -31,7 +31,7 @@
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-.generation-options > summary:hover { background: #262b28; }
+.generation-options > summary:hover { background: var(--pressed); }
 .generation-options .generation-unapplied {
   grid-column: 1 / -1;
   color: #e3c789;
@@ -53,7 +53,7 @@
   padding: 6px 10px;
   border: 1px solid transparent;
   border-radius: 9px;
-  color: #edf1ec;
+  color: var(--text-strong);
   font-size: 14px;
   line-height: 1.55;
   cursor: pointer;
@@ -69,7 +69,7 @@
 }
 .generation-model-mark { display: block; flex: none; width: 18px; height: 18px; object-fit: contain; }
 .generation-current-model .generation-model-mark { width: 16px; height: 16px; }
-.generation-model-mark[data-model-family=automatic] { color: #c5ccc5; }
+.generation-model-mark[data-model-family=automatic] { color: var(--text); }
 .generation-options .generation-model-choice .generation-model-name { font-size: 14px; color: inherit; overflow-wrap: anywhere; }
 .generation-options .generation-model-choice small {
   display: inline-flex;
@@ -77,10 +77,10 @@
   gap: 4px;
   font-size: 13px;
 }
-.generation-model-saved { color: var(--accent); }
+.generation-model-saved { color: var(--text); }
 .generation-model-draft { color: #e3c789; }
-.generation-model-choice:has(:checked) { background: #2a302d; }
-.generation-options fieldset:enabled .generation-model-choice:hover { background: #303733; }
+.generation-model-choice:has(:checked) { background: var(--selected); border-color: var(--stroke); }
+.generation-options fieldset:enabled .generation-model-choice:hover { background: var(--pressed); border-color: var(--control); }
 .generation-options fieldset:disabled .generation-model-choice { color: var(--muted); cursor: default; }
 .generation-options summary:focus-visible,
 .generation-options .generation-model-apply:focus-visible,
@@ -111,13 +111,13 @@
   border: 1px solid #849088;
   border-radius: 9px;
   background: transparent;
-  color: #edf1ec;
+  color: var(--text-strong);
   font-size: 14px;
   font-weight: 650;
   cursor: pointer;
 }
 .generation-model-apply[aria-disabled=false]:hover,
-.transcribe-card .generation-accuracy > button:hover { background: #2a302d; }
+.transcribe-card .generation-accuracy > button:hover { background: var(--pressed); }
 .generation-options .generation-model-apply[aria-disabled=true] {
   color: var(--muted);
   border-color: var(--line);
@@ -148,7 +148,7 @@
   min-width: 0;
   color: var(--muted);
 }
-.generation-accuracy-copy strong { font-size: 14px; color: #edf1ec; }
+.generation-accuracy-copy strong { font-size: 14px; color: var(--text-strong); }
 .generation-accuracy-copy small { color: var(--muted); font-size: 13px; font-weight: 500; }
 .transcribe-card > div > span,
 .transcribe-card .generation-accuracy-copy span { font-size: 13px; color: var(--muted); line-height: 1.55; }

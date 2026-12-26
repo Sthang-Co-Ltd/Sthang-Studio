@@ -611,12 +611,12 @@ export default function App() {
     if (request.tool === 'review' && !request.fromGuide && target && inspector && window.matchMedia('(max-width: 620px)').matches) {
       const workbench = inspector.closest('.editor-workbench');
       const preview = workbench?.querySelector('.stage-column');
-      const skip = inspector.querySelector('.review-nav-actions [aria-keyshortcuts="S"]');
+      const navigation = inspector.querySelector('.review-nav-actions');
       const decisions = inspector.querySelector('.review-decision-actions');
-      if (workbench && preview && skip && decisions) {
-        // Reveal Skip only as far as the focused heading can stay clear of the preview.
+      if (workbench && preview && navigation && decisions) {
+        // Reveal both rows, including Auto-play, while keeping the focused heading clear.
         const roomAbove = target.getBoundingClientRect().top - preview.getBoundingClientRect().bottom - 4;
-        const obscured = skip.getBoundingClientRect().bottom - decisions.getBoundingClientRect().top + 4;
+        const obscured = navigation.getBoundingClientRect().bottom - decisions.getBoundingClientRect().top + 4;
         const advance = Math.min(roomAbove, obscured);
         if (advance > 0) workbench.scrollBy({ top: advance, behavior: 'instant' });
       }
@@ -5472,7 +5472,22 @@ export default function App() {
               </div>
               {!!selectedReviewReasons?.length && <ul className="review-reasons" role="list" aria-label={t('review.card.reasons')}>{selectedReviewReasons.map(({ code, params }, index) => <li key={`${code}:${index}`}><strong>{t(`review.reason.${code}.label`, params)}</strong> <span>{t(`review.reason.${code}.hint`, params)}</span></li>)}</ul>}
             </div>
-            <div className="review-actions review-nav-actions">
+            <div className="review-actions review-nav-actions" onFocusCapture={event => {
+              const target = event.target;
+              const decisions = event.currentTarget.parentElement?.querySelector('.review-decision-actions');
+              if (!decisions) return;
+              // Tab can land behind the sticky decision bar. Let native focus
+              // scrolling finish, and never move a control during a pointer press.
+              requestAnimationFrame(() => {
+                if (document.activeElement !== target || !decisions.isConnected || target.matches(':active')) return;
+                const control = (target.closest('label') ?? target).getBoundingClientRect();
+                const bar = decisions.getBoundingClientRect();
+                if (control.top >= bar.bottom || control.bottom + 4 <= bar.top) return;
+                const inspector = target.closest('.inspector-content');
+                const port = inspector && getComputedStyle(inspector).overflowY === 'visible' ? inspector.closest('.editor-workbench') : inspector;
+                port?.scrollBy({ top: control.bottom + 4 - bar.top, behavior: 'instant' });
+              });
+            }}>
               <button onClick={() => selectRisk(-1)} disabled={reviewPosition <= 0}><ChevronUp size={15}/>{t('review.card.previous')}</button>
               <button onClick={replaySelection} disabled={!selection.captions.length} aria-keyshortcuts="R"><Play size={15}/>{t('review.card.replay')}<kbd className="review-keycap" aria-hidden="true">R</kbd></button>
               <button onClick={() => selectRisk(1, profile?.preferences.autoPlayNextReview ?? true)} disabled={reviewPosition === riskyIds.length - 1} aria-keyshortcuts="S"><ChevronDown size={15}/>{t(resolvedReviewCue ? 'review.card.nextFlagged' : 'review.card.skip')}<kbd className="review-keycap" aria-hidden="true">S</kbd></button>

@@ -27,6 +27,49 @@ test.beforeEach(async ({ page }) => {
   state.profile.preferences.autoPlayNextReview = false;
 });
 
+test('stacked Appearance scrolls inside the workbench and leaves the stage rail in view', async ({ page }) => {
+  state.profile.preferences.interfaceLanguage = 'km';
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openProject(page);
+  for (const [width, height] of [[390, 844], [320, 740], [720, 800]]) {
+    await page.setViewportSize({ width, height });
+    await page.locator('[data-stage=review]').click();
+    await page.locator('[data-stage=appearance]').click();
+    await expect(page.locator('.appearance-font-picker select')).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page.locator('.stage-rail')).toBeInViewport({ ratio: 1 });
+    const bounds = await page.locator('.inspector-heading').evaluate(heading => ({
+      extraHeight: document.documentElement.scrollHeight - innerHeight,
+      gap: heading.getBoundingClientRect().top - document.querySelector('.stage-column')!.getBoundingClientRect().bottom,
+    }));
+    expect(bounds.extraHeight).toBeLessThanOrEqual(1);
+    expect(bounds.gap).toBeGreaterThanOrEqual(4);
+    expect(bounds.gap).toBeLessThanOrEqual(16);
+  }
+});
+
+test('pressed options stay distinguishable from keyboard focus in forced colors', async ({ page }) => {
+  await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
+  await openProject(page);
+  await stage(page, 'appearance').press('Enter');
+  await page.locator('.appearance-motion-disclosure > summary').press('Enter');
+  const motion = page.locator('.appearance-segmented button[aria-pressed=true]');
+  await motion.focus();
+  await expect(motion).toHaveCSS('text-decoration-line', 'underline');
+  await expect(motion).toHaveCSS('outline-style', 'solid');
+  await expect(page.locator('.appearance-segmented button[aria-pressed=false]').first()).toHaveCSS('text-decoration-line', 'none');
+
+  await stage(page, 'export').press('Enter');
+  await expect(page.getByLabel('Resolution', { exact: true })).toBeEnabled();
+  const quality = page.locator('.export-quality-choice button[aria-pressed=true]');
+  await quality.focus();
+  await expect(quality).toHaveCSS('text-decoration-line', 'underline');
+  await expect(quality).toHaveCSS('outline-style', 'solid');
+  await page.keyboard.press('Tab');
+  await expect(quality).not.toBeFocused();
+  await expect(quality).toHaveCSS('text-decoration-line', 'underline');
+});
+
 test('the current stage owns the inspector and Captions owns its tools', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openProject(page);

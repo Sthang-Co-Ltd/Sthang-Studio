@@ -124,7 +124,11 @@ export function CaptionLooksGallery({ appearance, mediaElement, sampleCaptionTex
   const sample = boundedSampleText(sampleCaptionText);
   function closeComparison() {
     setComparison(null);
-    compareButton.current?.focus({ preventScroll: true });
+    const trigger = compareButton.current;
+    if (!trigger) return;
+    trigger.focus({ preventScroll: true });
+    // The sticky preview can cover the trigger when closing from below the still.
+    trigger.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   }
 
   return <section className="caption-effects-section appearance-look-section" aria-labelledby="appearance-look-title" onKeyDown={(event) => {
@@ -160,11 +164,12 @@ export function CaptionLooksGallery({ appearance, mediaElement, sampleCaptionTex
         }}>{CAPTION_LOOKS.map((look) => <option key={look.id} value={look.id}>{lookLabel(look)}</option>)}</select>
       </label>
       <LookComparisonFrame media={mediaElement} text={comparison.text} appearance={appearance}
+        previewName={side === 'current' ? activeLookLabel : lookLabel(comparison.candidate)}
         decoration={side === 'current' ? appearance : comparison.candidate.decoration}>
         <div className="look-comparison-controls">
           <div className="look-comparison-switch" role="group" aria-label={t('appearance.looks.sample')}>
             {(['current', 'candidate'] as const).map((choice) => <button key={choice} type="button" aria-pressed={side === choice}
-              onClick={() => setSide(choice)}>{t(choice === 'current' ? 'appearance.looks.currentVersion' : 'appearance.looks.candidate')}</button>)}
+              onClick={() => setSide(choice)}><Check size={14} aria-hidden="true"/>{t(choice === 'current' ? 'appearance.looks.currentVersion' : 'appearance.looks.candidate')}</button>)}
           </div>
           <button type="button" disabled={comparison.candidate.id === activeLook}
             onClick={() => { onSelect(comparison.candidate.id); closeComparison(); }}>{t('appearance.looks.applyCandidate')}</button>
@@ -193,8 +198,8 @@ export function CaptionLooksGallery({ appearance, mediaElement, sampleCaptionTex
   </section>;
 }
 
-function LookComparisonFrame({ media, text, appearance, decoration, children }: {
-  media: HTMLMediaElement | null; text: string; appearance: CaptionAppearance; decoration: CaptionLook['decoration']; children: ReactNode;
+function LookComparisonFrame({ media, text, appearance, previewName, decoration, children }: {
+  media: HTMLMediaElement | null; text: string; appearance: CaptionAppearance; previewName: string; decoration: CaptionLook['decoration']; children: ReactNode;
 }) {
   const { t } = useI18n();
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -258,6 +263,9 @@ function LookComparisonFrame({ media, text, appearance, decoration, children }: 
         </div>
       </div>
     </div>
-    <figcaption>{t(!frameWidth ? 'appearance.looks.frameUnavailable' : scrollable ? 'appearance.looks.fullCaption' : 'appearance.looks.sample')}</figcaption>
+    <figcaption>
+      {frameWidth > 0 && <><strong>{previewName}</strong> · </>}
+      {t(!frameWidth ? 'appearance.looks.frameUnavailable' : scrollable ? 'appearance.looks.fullCaption' : 'appearance.looks.sample')}
+    </figcaption>
   </figure>{frameWidth > 0 && children}</>;
 }

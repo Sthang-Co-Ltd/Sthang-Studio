@@ -155,6 +155,13 @@ for (const viewport of viewports) {
     const review = page.locator('.review-card');
     const reasons = review.locator('.review-reasons > li');
     await expect(reasons).toHaveCount(2);
+    const cue = review.locator('.review-caption-text');
+    await expect(cue).toHaveCSS('font-size', '18px');
+    await expect(cue).toHaveCSS('white-space', 'pre-wrap');
+    expect(await cue.evaluate(el => {
+      const style = getComputedStyle(el);
+      return parseFloat(style.lineHeight) / parseFloat(style.fontSize);
+    })).toBeGreaterThanOrEqual(1.7);
     const approve = review.getByRole('button', { name: km.review.card.approveNext, exact: true });
     await expect(review.locator('.review-decision-actions')).toHaveCSS('position', 'sticky');
     if (viewport.width === 390) await expect.soft(approve).toBeInViewport({ ratio: 1 });

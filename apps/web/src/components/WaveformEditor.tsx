@@ -614,7 +614,7 @@ export function WaveformEditor({
           if (energy < 0.055) continue;
           const y = 22 + (bands - 1 - band) / bands * 105;
           const alpha = Math.min(0.82, energy * 1.05);
-          ctx.fillStyle = `rgba(215,255,79,${alpha})`;
+          ctx.fillStyle = `rgba(139,158,174,${alpha})`;
           ctx.fillRect(x, y, 2, Math.ceil(106 / bands) + 1);
         }
       }
@@ -623,7 +623,8 @@ export function WaveformEditor({
       const endIndex = Math.ceil(viewEndMs / durationMs * samples.length);
       const samplesPerPixel = Math.max(1, (endIndex - startIndex) / width);
       const middle = 80;
-      ctx.strokeStyle = '#aacf3b';
+      // Separate the audio envelope from the lime cursor at full amplitude.
+      ctx.strokeStyle = '#71808b';
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let x = 0; x < width; x += 1) {
@@ -634,7 +635,7 @@ export function WaveformEditor({
         ctx.lineTo(x + 0.5, middle + max * 54);
       }
       ctx.stroke();
-      ctx.strokeStyle = '#2b331b';
+      ctx.strokeStyle = '#39434d';
       ctx.beginPath(); ctx.moveTo(0, middle + 0.5); ctx.lineTo(width, middle + 0.5); ctx.stroke();
     }
 
@@ -643,14 +644,15 @@ export function WaveformEditor({
       const x1 = timeToX(caption.startMs);
       const x2 = timeToX(caption.endMs);
       const isSelected = selected.has(caption.id);
-      ctx.fillStyle = isSelected ? 'rgba(215,255,79,.15)' : caption.approved ? 'rgba(87,190,132,.08)' : 'rgba(126,138,154,.055)';
+      const editable = isSelected && editMode === 'caption' && !caption.timingLocked;
+      ctx.fillStyle = isSelected ? 'rgba(137,167,202,.25)' : caption.approved ? 'rgba(87,190,132,.08)' : 'rgba(126,138,154,.055)';
       ctx.fillRect(x1, 142, Math.max(2, x2 - x1), 32);
-      ctx.strokeStyle = caption.timingLocked ? '#e7b95d' : isSelected ? '#d7ff4f' : '#48505b';
+      ctx.strokeStyle = caption.timingLocked ? '#e7b95d' : editable ? '#d7ff4f' : isSelected ? '#aeb6c0' : '#48505b';
       ctx.lineWidth = isSelected ? 2 : 1;
       ctx.strokeRect(x1 + 0.5, 142.5, Math.max(1, x2 - x1 - 1), 31);
-      if (isSelected) {
+      if (editable) {
         for (const x of [x1, x2]) {
-          ctx.fillStyle = caption.timingLocked ? '#e7b95d' : '#d7ff4f';
+          ctx.fillStyle = '#d7ff4f';
           ctx.fillRect(x - 4, 139, 8, 38);
           ctx.strokeStyle = 'rgba(215,255,79,.55)';
           ctx.beginPath(); ctx.moveTo(x, 22); ctx.lineTo(x, 138); ctx.stroke();
@@ -659,7 +661,7 @@ export function WaveformEditor({
       if (x2 - x1 > 35) {
         ctx.save();
         ctx.beginPath(); ctx.rect(Math.max(0, x1 + 8), 144, Math.max(0, Math.min(width, x2 - 8) - Math.max(0, x1 + 8)), 28); ctx.clip();
-        ctx.fillStyle = isSelected ? '#ecf6ce' : '#adb5c0';
+        ctx.fillStyle = isSelected ? '#f0f2f5' : '#adb5c0';
         ctx.font = '12px "Noto Sans Khmer", sans-serif';
         ctx.fillText(caption.text, Math.max(0, x1 + 8), 163);
         ctx.restore();
@@ -691,12 +693,12 @@ export function WaveformEditor({
         const x2 = timeToX(word.endMs);
         const activeWord = word.id === selectedWord?.id;
         const tentative = word.needsReview || word.source === 'estimated';
-        ctx.fillStyle = tentative ? 'rgba(112,76,25,.92)' : activeWord ? '#314619' : '#151e29';
+        ctx.fillStyle = tentative ? 'rgba(112,76,25,.92)' : activeWord ? '#363f4a' : '#151e29';
         ctx.fillRect(x1, 100, Math.max(2, x2 - x1), 33);
         ctx.strokeStyle = tentative ? '#f0c179' : activeWord ? '#d7ff4f' : '#8d9aa9';
         ctx.lineWidth = activeWord ? 2 : 1;
         ctx.strokeRect(x1 + .5, 100.5, Math.max(1, x2 - x1 - 1), 32);
-        if (activeWord) for (const x of [x1, x2]) {
+        if (activeWord && !currentCaption.timingLocked && !validCandidate) for (const x of [x1, x2]) {
           ctx.fillStyle = '#d7ff4f'; ctx.fillRect(x - 4, 98, 8, 36);
         }
         ctx.save();
@@ -708,7 +710,7 @@ export function WaveformEditor({
       }
     }
 
-  }, [timingDock, width, durationMs, loading, memoryKey, mode, spectrum, peaks, viewStartMs, viewDurationMs, viewEndMs, drawnCaptions, tokens, selected, currentCaption, editMode, showReferenceWords, selectedWord?.id]);
+  }, [timingDock, width, durationMs, loading, memoryKey, mode, spectrum, peaks, viewStartMs, viewDurationMs, viewEndMs, drawnCaptions, tokens, selected, currentCaption, editMode, showReferenceWords, selectedWord?.id, validCandidate]);
 
   // The moving cursor has its own transparent layer; it never invalidates the
   // expensive waveform/spectrum, word anchors, or caption background drawing.

@@ -8,7 +8,7 @@ html:lang(km) :is(
   .caption-panel, .review-card, .transcribe-card, .first-watch, .toast-stack,
   .ai-settings-body, .studio-confirm-dialog, .preview-version-badge,
   .profile-modal, .privacy-upgrade-dialog, .contribution-prompt, .media-replacement-dialog
-) :is(button, summary, a, label, p, span, strong, small, em, dt, dd, legend, h2, [role="alert"]),
+) :is(button, summary, a, label, p:not(.review-caption-text), span, strong, small, em, dt, dd, legend, h2, [role="alert"]),
 html:lang(km) :is(.home-tools > button, .home-secondary-actions button, .home-secondary-tools > summary, .empty-stage h1, .empty-stage .lead,
   .dropzone, .upload-validation, .upload-storage-feedback, .home-ai-setup, .review-focus-label) {
   letter-spacing: 0;
@@ -263,7 +263,7 @@ html:lang(km) .caption-text-cell textarea {
 
 @media (max-width: 1199px) {
   html:lang(km) :is(.home-tools > button, .home-secondary-actions button, .home-secondary-tools > summary, .header-actions .stage-rail > button,
-    .header-actions > button, .workspace-tools-menu > summary, .caption-panel .panel-tool, .review-card button,
+    .header-actions > button, .workspace-tools-menu > summary, .caption-panel .panel-tool, .review-card button, .review-nav-actions label,
     .first-watch button, .project-name-button) {
     min-height: 44px;
   }
@@ -288,13 +288,14 @@ html:lang(km) .caption-text-cell textarea {
   }
 }
 
-/* Phase B inspector and sheets retain room for Khmer control labels. */
+/* Keep caption content on the cue's own Noto Sans Khmer size and leading.
+   These metrics are for translated interface copy. */
 html:lang(km) :is(
   .workspace-tool-strip, .editor-layout-announcement, .editor-arrange-popover,
   .workspace-inspector, .timing-waveform-surface, .job-modal, .history-modal,
   .find-replace-modal, .correction-modal, .update-panel, .new-user-guide,
   .project-library, .project-bin, .project-storage-report
-) :is(button, summary, a[href], select, label, input:not([type="range"], [type="checkbox"]), textarea, p, h2, h3, h4) {
+) :is(button, summary, a[href], select, label, input:not([type="range"], [type="checkbox"]), textarea, p:not(.review-caption-text), h2, h3, h4) {
   font-size: max(14px, 1em);
   line-height: 1.4;
   overflow-wrap: break-word;
@@ -305,8 +306,20 @@ html:lang(km) :is(
   .workspace-inspector, .timing-waveform-surface, .job-modal, .history-modal,
   .find-replace-modal, .correction-modal, .update-panel, .new-user-guide,
   .project-library, .project-bin, .project-storage-report
-) :is(p, small) {
+) :is(p:not(.review-caption-text), small) {
   line-height: 1.55;
+}
+
+html:lang(km) .editor-enlarge-preview,
+html:lang(km) .workspace-inspector :is(.look-actions button, .appearance-history button, .review-nav-actions button) {
+  font-size: 14px;
+  line-height: 1.4;
+  padding-inline: 7px;
+}
+
+/* A narrow inspector can sit inside a full desktop window. */
+@container (max-width: 370px) {
+  html:lang(km) .appearance-segmented { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 html:lang(km) :is(

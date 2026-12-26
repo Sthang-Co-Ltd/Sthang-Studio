@@ -95,6 +95,17 @@ test('word boundaries gain the same forgiving targets without shifting neighbori
   await openTiming(page, true);
   await page.getByRole('button', { name: 'Full clip', exact: true }).click();
   const { canvas, box, x, y } = await waveformPoint(page, 200, 4000, 116);
+  // The first word and caption share a start. Only the editable lane
+  // should draw a lime grip across that boundary, independent of playback.
+  await expect.poll(() => canvas.evaluate((node: HTMLCanvasElement) => {
+    const context = node.getContext('2d')!;
+    const start = Math.round(node.width * 200 / 4000);
+    const grip = (y: number) => {
+      const [r, g, b] = context.getImageData(start, Math.round(y * node.height / 184), 1, 1).data;
+      return g > 220 && r > 180 && b < 110;
+    };
+    return { word: grip(116), caption: grip(158) };
+  })).toEqual({ word: true, caption: false });
   await page.mouse.move(x + 11, y);
   await expect(canvas).toHaveClass(/hover-edge/);
   await page.mouse.down();
