@@ -16,9 +16,16 @@ if (-not $ActivationLaunch) {
     Write-Host 'A Studio installation or update is in progress.'
     exit 42 # run-windows.bat closes the redundant launcher without pausing.
   }
+  if ($LASTEXITCODE -eq 44) { exit 1 } # Broker already printed manual recovery instructions.
   if ($LASTEXITCODE -ne 0) {
     throw 'Studio could not complete update recovery. Close any installer and try again.'
   }
+}
+
+# Activation launches skip recover because their parent holds the lock. A
+# pending manual installation can never be a valid OTA activation target.
+if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $InstallRoot) '.manual-install-pending')) {
+  throw 'Wait for setup to finish. If it stopped, run Install Sthang Studio.bat again from the extracted Windows package.'
 }
 
 $SourceRoot = $InstallRoot

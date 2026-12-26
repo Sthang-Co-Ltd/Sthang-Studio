@@ -301,20 +301,112 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
   $Launcher = Get-Content -LiteralPath (Join-Path $Root 'run-windows.bat') -Raw
   Assert-True ($Launcher -match 'scripts\\launch-studio\.ps1') 'The stable Windows launcher is not wired to the update broker.'
   $Installer = Join-Path $Root 'scripts\install-release-package.ps1'
+  # Only the disposable fixture copy exits abruptly. Exercise the actual
+  # on-disk transaction without adding a fault-injection flag to the installer.
+  function Stop-ManualFixtureAfter([string]$Statement, [string]$Condition = '$true') {
+    $fixture = Join-Path $TempRoot 'interrupt-install.ps1'
+    $source = [IO.File]::ReadAllText($Installer)
+    Assert-True ($source.Contains($Statement)) "Missing interruption point: $Statement"
+    [IO.File]::WriteAllText($fixture, $source.Replace($Statement, "$Statement; if ($Condition) { [Environment]::Exit(74) }"))
+    $null = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $fixture -SourceRoot $Package
+    Assert-True ($LASTEXITCODE -eq 74) "Did not interrupt setup after $Statement"
+  }
+  function Wait-ManualFixture([string]$Path) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    while (-not [IO.File]::Exists($Path)) {
+      if ([DateTime]::UtcNow -ge $deadline) { throw "Timed out waiting for fixture $Path" }
+      Start-Sleep -Milliseconds 50
+    }
+  }
+  function Test-SetupWriter {
+    # The batch file starts a nested, bounded writer. Only our own outer
+    # PowerShell process exits. The nested command must still exclude retries.
+    $ready = Join-Path $env:LOCALAPPDATA 'writer.ready'
+    $release = Join-Path $env:LOCALAPPDATA 'writer.release'
+    $done = Join-Path $env:LOCALAPPDATA 'writer.done'
+    [IO.File]::WriteAllText((Join-Path $Package 'scripts\writer.ps1'), @'
+$ErrorActionPreference = 'Stop'
+[IO.File]::WriteAllText((Join-Path $env:LOCALAPPDATA 'writer.ready'), 'ready')
+$deadline = [DateTime]::UtcNow.AddSeconds(45)
+while (-not [IO.File]::Exists((Join-Path $env:LOCALAPPDATA 'writer.release'))) {
+  if ([DateTime]::UtcNow -ge $deadline) { exit 8 }
+  Start-Sleep -Milliseconds 50
+}
+[IO.File]::WriteAllText((Join-Path (Get-Location).Path 'node_modules\child.txt'), 'child completed')
+'@)
+    [IO.File]::WriteAllLines($setup, @('@echo off', 'mkdir node_modules',
+      'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ".\scripts\writer.ps1"',
+      'if errorlevel 1 exit /b 8', 'echo done>"%LOCALAPPDATA%\writer.done"'))
+    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -SourceRoot "{1}"' -f $Installer, $Package
+    $outer = Start-Process -FilePath powershell.exe -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    try {
+      Wait-ManualFixture $ready
+      Assert-True (-not $outer.HasExited) 'Setup did not wait for its writer.'
+      $outer.Kill()
+      Assert-True ($outer.WaitForExit(10000)) 'The disposable installer parent did not stop.'
+      [IO.File]::WriteAllText($setup, '@exit /b 7')
+      $retry = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Installer -SourceRoot $Package
+      Assert-True ($LASTEXITCODE -eq 1 -and ($retry -join ' ') -match 'Another Studio installation or update is running') 'Setup raced a live writer.'
+      Assert-True ([IO.File]::Exists((Join-Path $pending 'previous-v1\apps\old.txt'))) 'A retry moved the original app under a live writer.'
+    } finally {
+      [IO.File]::WriteAllText($release, 'finish')
+      $outer.Dispose()
+    }
+    Wait-ManualFixture $done
+    Assert-True ([IO.File]::Exists((Join-Path $installedRoot 'node_modules\child.txt'))) 'The writer never finished.'
+    # The done signal immediately precedes cmd exit. Wait for its last handle.
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ($true) {
+      try {
+        [IO.File]::Open((Join-Path $studioRoot '.manual-install.lock'), 'Open', 'ReadWrite', 'None').Dispose()
+        break
+      } catch [IO.IOException] {
+        if ([DateTime]::UtcNow -ge $deadline) { throw }
+        Start-Sleep -Milliseconds 50
+      }
+    }
+  }
+  function Test-InterruptedLaunch {
+    $broker = Join-Path $installedRoot 'scripts\update-runtime.mjs'
+    $nodePath = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+    $pendingPath = Join-Path $updateRoot 'pending-install.json'
+    $blocked = & $nodePath $broker recover $installedRoot
+    Assert-True ($LASTEXITCODE -eq 44 -and ($blocked -join ' ') -match 'Install Sthang Studio\.bat') 'The broker did not report interrupted setup.'
+    $blocked = & {
+      $ErrorActionPreference = 'Continue'
+      & $nodePath $broker apply $pendingPath 2>&1
+    }
+    Assert-True ($LASTEXITCODE -eq 1 -and ($blocked | Out-String) -match 'Install Sthang Studio\.bat') 'An OTA apply bypassed interrupted setup.'
+    # The real desktop target and launcher run only fixture scripts for the
+    # shortcut, managed Node lookup and app service. They never reach Desktop.
+    Push-Location -LiteralPath $installedRoot
+    try { $blocked = & $env:ComSpec /d /c 'call ".\run-windows.bat" <nul 2>&1' }
+    finally { Pop-Location }
+    Assert-True ($LASTEXITCODE -eq 1 -and ($blocked -join ' ') -match 'Install Sthang Studio\.bat') 'Shortcut did not request manual recovery.'
+    Assert-True (-not [IO.File]::Exists((Join-Path $installedRoot 'service-started'))) 'A partially installed app was started.'
+    foreach ($name in $controls) {
+      Assert-True (-not [IO.File]::Exists((Join-Path $updateRoot $name))) "Launch or OTA wrote $name during interrupted setup."
+      Assert-True ([IO.File]::ReadAllText((Join-Path $pending "previous-v1\updates\$name")) -eq 'original') "Launch or OTA disturbed saved $name."
+    }
+  }
   $OriginalLocalAppData = $env:LOCALAPPDATA
   try {
-    $Package = Join-Path $TempRoot 'manual release'
+    $Package = Join-Path $TempRoot 'Sthang Studio Files'
+    $entry = Join-Path $TempRoot 'Install Sthang Studio.bat'
+    Copy-Item -LiteralPath (Join-Path $Root 'packaging\windows\Install Sthang Studio.bat') -Destination $entry
     foreach ($relative in @('apps\server', 'scripts', 'packages', 'local-timing', 'config', 'docs', '.sthang')) {
       [IO.Directory]::CreateDirectory((Join-Path $Package $relative)) | Out-Null
     }
     foreach ($file in Get-ChildItem -LiteralPath $Root -File -Force) {
       [IO.File]::WriteAllText((Join-Path $Package $file.Name), 'fixture')
     }
-    foreach ($relative in @('scripts\install-new-pc.ps1', 'docs\OTA-UPDATES.md', '.sthang\product-manifest.json',
+    foreach ($relative in @('scripts\install-new-pc.ps1', 'scripts\update-runtime.mjs', 'docs\OTA-UPDATES.md', '.sthang\product-manifest.json',
       '.sthang\macos-release-build.json', 'apps\new.txt')) {
       [IO.File]::WriteAllText((Join-Path $Package $relative), 'new')
     }
-    foreach ($mode in @('MissingSetup', 'CopyFailure', 'SetupFailure', 'EnvRestoreFailure', 'OtaDuringSetup', 'Success')) {
+    foreach ($mode in @('MissingSetup', 'CopyFailure', 'SetupFailure', 'EnvRestoreFailure', 'OtaDuringSetup',
+      'InterruptedCopy', 'InterruptedControls', 'InterruptedRecovery', 'ChangedSettings', 'RetrySuccess',
+      'LegacyBackup', 'LinkedBackup', 'InterruptedWriter', 'Success', 'RetryAfterControls')) {
       $env:LOCALAPPDATA = Join-Path $TempRoot $mode
       $installedRoot = Join-Path $env:LOCALAPPDATA 'Sthang Studio\app'
       $updateRoot = Join-Path $installedRoot 'updates'
@@ -351,18 +443,87 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
       $batch += $(if ($mode -eq 'SetupFailure') { 'exit /b 7' } else { 'exit /b 0' })
       [IO.File]::WriteAllLines($setup, [string[]]$batch, [Text.Encoding]::ASCII)
       if ($mode -eq 'MissingSetup') { [IO.File]::Delete($setup) }
+      $studioRoot = Split-Path -Parent $installedRoot
+      $pending = Join-Path $studioRoot '.manual-install-pending'
+      if ($mode -eq 'InterruptedWriter') {
+        Test-SetupWriter
+      } elseif ($mode -like 'Interrupted*' -or $mode -in @('ChangedSettings', 'RetrySuccess', 'RetryAfterControls')) {
+        if ($mode -eq 'RetryAfterControls') {
+          foreach ($relative in @('run-windows.bat', 'scripts\launch-studio.ps1', 'scripts\update-runtime.mjs',
+            'scripts\update-protocol.mjs', 'scripts\web-runtime-identity.mjs')) {
+            Copy-Item -LiteralPath (Join-Path $Root $relative) -Destination (Join-Path $Package $relative) -Force
+          }
+          [IO.File]::WriteAllText((Join-Path $Package 'scripts\ensure-shortcut.ps1'), 'exit 0')
+          [IO.File]::WriteAllText((Join-Path $Package 'scripts\windows-managed-runtime.ps1'),
+            'function Get-StudioManagedNode { return (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source }')
+          [IO.File]::WriteAllText((Join-Path $Package 'scripts\dev.mjs'), "import fs from 'node:fs'; fs.writeFileSync('service-started', 'yes');")
+          [IO.File]::WriteAllLines($setup, @('@echo off', 'mkdir node_modules\typescript\bin', 'if not exist .venv\Scripts mkdir .venv\Scripts',
+            'echo fixture>node_modules\typescript\bin\tsc', 'echo fixture>.venv\Scripts\python.exe', 'echo replacement>node_modules\new.txt', 'exit /b 0'))
+          Stop-ManualFixtureAfter 'Move-Entry $control (Join-Path $Previous "updates\$name")' '$name -eq "active.json"'
+          Test-InterruptedLaunch
+        } elseif ($mode -eq 'InterruptedControls') {
+          Stop-ManualFixtureAfter 'Move-Entry $control (Join-Path $Previous "updates\$name")'
+          Assert-True (-not [IO.File]::Exists((Join-Path $updateRoot 'transaction.json'))) 'Expected a partially reset control set.'
+        } else {
+          Stop-ManualFixtureAfter 'Copy-Item -LiteralPath (Join-Path $SourceRoot $name) -Destination $installed -Recurse -Force'
+          Assert-True (-not [IO.File]::Exists((Join-Path $installedRoot 'apps\server\.env'))) 'Expected a missing active .env.'
+          Assert-True ([IO.File]::Exists((Join-Path $pending 'prior-update-runtime.mjs'))) 'Expected the displaced broker.'
+        }
+        if ($mode -eq 'InterruptedRecovery') {
+          Stop-ManualFixtureAfter 'Move-Entry $installed (Join-Path $Discard $name)'
+          Assert-True ([IO.File]::Exists((Join-Path $pending 'incomplete\apps\new.txt'))) 'Did not interrupt rollback at the candidate rename.'
+        }
+        # Fail the next setup. Its rollback must restore the original working
+        # installation, never the incomplete files left by a prior process.
+        if ($mode -in @('RetrySuccess', 'RetryAfterControls')) {
+          Copy-Item -LiteralPath $Installer -Destination (Join-Path $Package 'scripts\install-release-package.ps1')
+        } elseif ($mode -eq 'ChangedSettings') {
+          [IO.File]::WriteAllText((Join-Path $installedRoot 'apps\server\.env'), 'later edits')
+        } else {
+          [IO.File]::WriteAllText($setup, '@exit /b 7')
+        }
+      }
+      if ($mode -eq 'LegacyBackup') {
+        $legacy = Join-Path $studioRoot ('.manual-install-' + [Guid]::NewGuid().ToString('N'))
+        [IO.Directory]::CreateDirectory($legacy) | Out-Null
+        [IO.File]::WriteAllText((Join-Path $legacy 'server.env.backup'), 'older')
+      }
+      if ($mode -eq 'LinkedBackup') {
+        $other = Join-Path $TempRoot 'unrelated'
+        [IO.Directory]::CreateDirectory((Join-Path $other 'previous-v1')) | Out-Null
+        [IO.File]::WriteAllText((Join-Path $other 'previous-v1\package.json'), 'unrelated')
+        New-Item -ItemType Junction -Path $pending -Target $other | Out-Null
+      }
       $lockedSource = $null
       try {
         if ($mode -eq 'CopyFailure') {
           $lockedSource = [IO.File]::Open((Join-Path $Package 'apps\new.txt'), 'Open', 'ReadWrite', 'None')
         }
-        $output = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Installer -SourceRoot $Package
+        if ($mode -in @('RetrySuccess', 'RetryAfterControls')) {
+          # Exercise the packaged double-click entry with the same dummy setup.
+          Push-Location -LiteralPath $TempRoot
+          try { $output = & $env:ComSpec /d /c 'call ".\Install Sthang Studio.bat" <nul' }
+          finally { Pop-Location }
+        } else {
+          $output = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Installer -SourceRoot $Package
+        }
         $result = $LASTEXITCODE
       } finally {
         if ($lockedSource) { $lockedSource.Dispose() }
+        if ($mode -eq 'LinkedBackup' -and [IO.Directory]::Exists($pending)) { [IO.Directory]::Delete($pending) }
       }
-      if ($mode -eq 'Success') {
+      if ($mode -eq 'ChangedSettings') {
+        Assert-True ($result -eq 1 -and ($output -join ' ') -match 'settings changed') 'Setup accepted a changed settings file.'
+        Assert-True ([IO.File]::ReadAllText((Join-Path $installedRoot 'apps\server\.env')) -eq 'later edits') 'Setup displaced newer settings.'
+        Assert-True ([IO.File]::ReadAllText((Join-Path $pending 'previous-v1\apps\server\.env')) -eq 'original') 'Setup lost prior settings.'
+        Assert-True ([IO.File]::ReadAllText((Join-Path $pending 'prior-update-runtime.mjs')) -eq 'original') 'Setup lost the saved broker.'
+        continue
+      }
+      if ($mode -in @('Success', 'RetrySuccess', 'RetryAfterControls')) {
         Assert-True ($result -eq 0) 'The manual recovery installation did not complete.'
+        Assert-True (-not [IO.Directory]::Exists($pending)) 'Successful setup left a pending installation.'
+        $expectedBroker = if ($mode -eq 'RetryAfterControls') { [IO.File]::ReadAllText((Join-Path $Root 'scripts\update-runtime.mjs')) } else { 'new' }
+        Assert-True ([IO.File]::ReadAllText((Join-Path $installedRoot 'scripts\update-runtime.mjs')) -eq $expectedBroker) 'Setup failed to refresh the broker.'
         Assert-True ([IO.File]::Exists((Join-Path $installedRoot 'node_modules\new.txt'))) 'Setup did not install candidate dependencies.'
         Assert-True ([IO.File]::ReadAllText((Join-Path $installedRoot 'apps\new.txt')) -eq 'new') 'Cleaning up the old dependency junction damaged the new workspace.'
         Assert-True (-not [IO.File]::Exists((Join-Path $installedRoot 'apps\old.txt'))) 'Old source survived successful replacement.'
@@ -382,8 +543,20 @@ Write-Host "$Mode extraction, -Force overwrite and missing ZIP checks passed."
         if ($mode -eq 'CopyFailure') {
           Assert-True (($output -join ' ') -match 'new\.txt') 'The fixture did not reach the locked source file.'
         }
-        if ($mode -in @('SetupFailure', 'OtaDuringSetup')) {
+        if ($mode -in @('SetupFailure', 'OtaDuringSetup') -or $mode -like 'Interrupted*') {
           Assert-True (($output -join ' ') -match 'setup stopped with exit code 7') 'The fixture did not reach the destructive setup failure.'
+        }
+        if ($mode -like 'Interrupted*') {
+          Assert-True (-not [IO.Directory]::Exists($pending)) 'Rollback left a pending manual recovery.'
+          Assert-True (-not [IO.File]::Exists((Join-Path $installedRoot 'INSTALL-NEW-PC.bat'))) 'Rollback kept a previously absent launcher.'
+        }
+        if ($mode -eq 'LegacyBackup') {
+          Assert-True (($output -join ' ').Contains($legacy)) 'Setup did not identify the unverified legacy backup.'
+          Assert-True ([IO.File]::ReadAllText((Join-Path $legacy 'server.env.backup')) -eq 'older') 'Setup modified an unverified backup.'
+        }
+        if ($mode -eq 'LinkedBackup') {
+          Assert-True (($output -join ' ') -match 'linked path') 'Setup did not reject the linked backup.'
+          Assert-True ([IO.File]::ReadAllText((Join-Path $other 'previous-v1\package.json')) -eq 'unrelated') 'Setup followed a recovery junction.'
         }
         if ($mode -eq 'EnvRestoreFailure') {
           $backup = @(Get-ChildItem -LiteralPath (Split-Path -Parent $installedRoot) -Recurse -Filter 'server.env.backup')
