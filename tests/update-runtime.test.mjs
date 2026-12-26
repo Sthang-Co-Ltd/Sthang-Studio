@@ -666,7 +666,7 @@ test('activation rolls back if the launched process exits despite matching healt
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, 'updates', 'active.json'), 'utf8')), previous);
     await assert.rejects(fs.access(path.join(root, 'updates', 'transaction.json')));
   } finally {
-    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
