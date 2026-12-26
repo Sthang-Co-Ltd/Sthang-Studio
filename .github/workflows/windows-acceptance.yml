@@ -32,17 +32,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  native-windows:
-    name: Real Windows bootstrap and fixture-signed OTA rollback
+  # The release CLI verifies a single provenance group before any checkout.
+  # Keep this ahead of the matrix, including when retrying the full run.
+  provenance:
+    name: 01 Windows release inputs
     runs-on: windows-latest
-    timeout-minutes: 150
-    env:
-      CI: "true"
-      KCS_NONINTERACTIVE: "1"
-      KCS_OPEN_BROWSER: "false"
-      ORT_DISABLE_TELEMETRY: "1"
-      HF_HUB_DISABLE_TELEMETRY: "1"
-      DO_NOT_TRACK: "1"
+    permissions: {}
+    timeout-minutes: 5
     steps:
       - name: Record release dispatch inputs
         shell: bash
@@ -54,6 +50,24 @@ jobs:
           printf 'candidate_commit=%s\nrecovery_sha256=%s\nota_sha256=%s\n' \
             "$STUDIO_CANDIDATE_COMMIT" "$STUDIO_RECOVERY_SHA256" "$STUDIO_OTA_SHA256"
 
+  native-windows:
+    name: Windows x64 (${{ matrix.scenario }})
+    needs: provenance
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [clean, current-manual, current-ota, historical-ota]
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      CI: "true"
+      KCS_NONINTERACTIVE: "1"
+      KCS_OPEN_BROWSER: "false"
+      ORT_DISABLE_TELEMETRY: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+      STUDIO_WINDOWS_SCENARIO: ${{ matrix.scenario }}
+    steps:
       - name: Check out reviewed native-acceptance harness read-only
         uses: actions/checkout@v4
         with:
@@ -61,6 +75,7 @@ jobs:
           # changing the exact release candidate packages and their SHA-256s.
           ref: ${{ github.sha }}
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
 
       - name: Select reviewed Node 24.21.0 x64
@@ -73,10 +88,56 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          node scripts/ci/installed-export.mjs --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Installed export fixture controls failed.' }
+          node --check scripts/ci/installed-state.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Installed Studio state helper syntax failed.' }
           node --check scripts/ci/windows-ota-acceptance.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Windows OTA fixture JavaScript syntax failed.' }
           node scripts/ci/windows-ota-acceptance.mjs --self-test
           if ($LASTEXITCODE -ne 0) { throw 'Windows OTA fixture static guards failed.' }
+
+      - name: Prepare Windows Khmer fonts
+        id: fonts-prepare
+        if: matrix.scenario == 'clean'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        with:
+          phase: prepare
+
+      - name: Install missing Windows Khmer fonts
+        id: fonts-install
+        if: matrix.scenario == 'clean' && steps.fonts-prepare.outputs.needed == 'true'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        with:
+          phase: install
+
+      - name: Install Windows Khmer supplemental fonts for native rendering tests
+        if: matrix.scenario == 'clean'
+        uses: ./.github/actions/setup-windows-khmer-fonts
+        with:
+          phase: finalize
+          needed: ${{ steps.fonts-prepare.outputs.needed }}
+          source: ${{ steps.fonts-prepare.outputs.source }}
+          key: ${{ steps.fonts-prepare.outputs.key }}
+
+      - name: Prepare a separate pinned FFmpeg verifier outside the installer PATH
+        if: matrix.scenario == 'clean'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Reuse the installer's exact pinned archive/hash, not a floating CI-only runtime.
+          $installer = Get-Content scripts/install-new-pc.ps1 -Raw
+          $section = [regex]::Match($installer, '(?s)function Install-FFmpegFallback \{(.*?)function Install-VCRuntimeFallback').Groups[1].Value
+          $version = [regex]::Match($section, '\$version = ''([^'']+)''').Groups[1].Value
+          $sha = [regex]::Match($section, '\$expectedSha256 = ''([a-f0-9]{64})''').Groups[1].Value
+          if (-not $version -or -not $sha) { throw 'Reviewed FFmpeg pin could not be resolved' }
+          $archive = Join-Path $env:RUNNER_TEMP 'caption-ffmpeg.zip'
+          Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/$version/ffmpeg-$version-essentials_build.zip" -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) { throw 'FFmpeg checksum mismatch' }
+          $root = Join-Path $env:RUNNER_TEMP 'sthang-windows-export'
+          Expand-Archive $archive $root
+          $binary = Get-ChildItem $root -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $binary) { throw 'FFmpeg archive is missing its executable' }
 
       - name: Install pinned Windows Python 3.12.15 and exercise native release
         shell: pwsh
@@ -86,6 +147,7 @@ jobs:
           STUDIO_OTA_SHA256: ${{ inputs.ota_sha256 }}
           # runner.temp is only used after the runner is assigned, in step scope.
           STUDIO_WINDOWS_RUNNER_TEMP: ${{ runner.temp }}
+          STUDIO_WINDOWS_RUNNER_ENVIRONMENT: ${{ runner.environment }}
           # contents:write permits authenticated GETs of draft releases; this
           # token is never passed to installed Studio or any runtime child.
           GH_TOKEN: ${{ github.token }}
@@ -104,8 +166,8 @@ jobs:
           . ./scripts/windows-managed-runtime.ps1
           $python = Get-StudioManagedPython
           if (-not (Test-StudioPython $python)) { throw 'Reviewed Windows Python 3.12.15 failed its native runtime check.' }
-          $env:GH_TOKEN = $acceptanceToken
           & $python -B scripts/ci/windows-acceptance.py --self-test
           if ($LASTEXITCODE -ne 0) { throw 'Windows source/asset verifier static guards failed.' }
+          $env:GH_TOKEN = $acceptanceToken
           & $python -B scripts/ci/windows-acceptance.py
           if ($LASTEXITCODE -ne 0) { throw 'Native Windows release and installed broker acceptance failed.' }

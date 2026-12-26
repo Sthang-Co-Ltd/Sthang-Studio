@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Native CI-only acceptance using the *installed* Windows 0.85.6 updater and
+ * Native CI-only acceptance using the *installed* Windows 0.85.6/0.91.0 updaters and
  * the byte-exact candidate OTA ZIP. This test has no production signing access.
  * Ed25519 private material exists in memory only; only the disposable installed
  * baseline's public trust file is temporarily swapped and restored afterward.
@@ -21,8 +21,10 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { verifyInstalledState } from './installed-state.mjs';
 
-const BASELINE = '0.85.6';
+const HISTORICAL = '0.85.6';
+const CURRENT = '0.91.0';
 let candidateVersion;
 const PLATFORM = 'windows-x64';
 const UPDATE_BASE = 'https://updates.sthang.app/studio/windows/';
@@ -93,7 +95,7 @@ function verifyActivationPair(apiActivationId, webActivationId, legacyBroker = f
   }
 }
 
-function fixtureFetch({ pointerBytes, manifestBytes, packageBytes, manifestUrl, packageUrl, corrupt = false }) {
+function fixtureFetch({ pointerBytes, manifestBytes, packageBytes, manifestUrl, packageUrl, fault }) {
   return async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     let payload;
@@ -105,8 +107,14 @@ function fixtureFetch({ pointerBytes, manifestBytes, packageBytes, manifestUrl, 
       payload = manifestBytes;
       mime = 'application/json';
     } else if (url === packageUrl) {
-      payload = corrupt ? Buffer.from(packageBytes) : packageBytes;
-      if (corrupt) payload[0] ^= 0x1;
+      if (fault === 'interrupted') {
+        return new Response(new ReadableStream({
+          start(controller) { controller.enqueue(packageBytes.subarray(0, 512)); },
+          pull(controller) { controller.error(new Error('Synthetic interrupted transfer')); },
+        }), { headers: { 'content-length': String(packageBytes.length) } });
+      }
+      payload = fault === 'corrupt' ? Buffer.from(packageBytes) : packageBytes;
+      if (fault === 'corrupt') payload[0] ^= 0x1;
       mime = 'application/zip';
     } else {
       throw new Error('The signed fixture attempted an unreviewed network destination.');
@@ -137,11 +145,22 @@ function signedFixture(protocol, unsigned, privateKey, trust, packageBytes) {
   };
 }
 
+// Loading the real installed updater also loads its dotenv configuration.
+// Keep the synthetic fixture's values out of all subsequent launch probes.
+async function loadInstalledUpdater(load, env = process.env) {
+  const existing = new Set(Object.keys(env));
+  try { return await load(); }
+  finally {
+    for (const name of Object.keys(env)) if (!existing.has(name)) delete env[name];
+  }
+}
+
 function stripAppChildEnvironment(environment) {
   for (const name of Object.keys(environment)) {
     if (name.toUpperCase() === 'PSMODULEPATH'
       || name === 'GH_TOKEN' || name === 'GITHUB_TOKEN' || name === 'GIT_ASKPASS'
       || name === 'SSH_AUTH_SOCK' || name === 'NODE_OPTIONS'
+      || name.startsWith('GEMINI_') || name === 'STHANG_STUDIO_ENV_FILE' || name === 'LOCAL_TIMING_PYTHON'
       || name === 'ACTIONS_RUNTIME_TOKEN' || name === 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'
       || name === 'ACTIONS_ID_TOKEN_REQUEST_URL' || name === 'STHANG_STUDIO_UPDATE_PRIVATE_KEY_FILE'
       || name === 'STHANG_STUDIO_UPDATE_ACTIVATION' || name === 'STHANG_STUDIO_ACTIVATION_ID'
@@ -157,7 +176,6 @@ function childEnv(installRoot) {
   const environment = { ...process.env,
     STHANG_STUDIO_INSTALL_ROOT: installRoot,
     STHANG_STUDIO_STATE_ROOT: installRoot,
-    STHANG_STUDIO_ENV_FILE: path.join(installRoot, 'apps', 'server', '.env'),
     STHANG_STUDIO_UPDATE_TRUST_ROOT_FILE: path.join(installRoot, 'config', 'update-trust-root.json'),
     STHANG_STUDIO_BROKER_VERSION: '1.0.0',
     KCS_NONINTERACTIVE: '1', KCS_OPEN_BROWSER: 'false',
@@ -173,7 +191,9 @@ async function waitForHealth(expectedVersion, timeoutMs = 90_000) {
   let reason = 'not ready';
   while (Date.now() < until) {
     try {
-      const response = await fetch('http://127.0.0.1:8787/api/health', { signal: AbortSignal.timeout(1500) });
+      const response = await fetch('http://127.0.0.1:8787/api/health', {
+        signal: AbortSignal.timeout(1500), redirect: 'error',
+      });
       if (response.status === 200) {
         const json = await response.json();
         if (json.ok === true && json.engineVersion === expectedVersion) {
@@ -187,22 +207,29 @@ async function waitForHealth(expectedVersion, timeoutMs = 90_000) {
   throw new Error(`Windows OTA acceptance: native API health failed (${reason}).`);
 }
 
-async function waitForWebIdentity(installRoot, timeoutMs = 90_000) {
-  const expected = await readJson(path.join(installRoot, 'versions', candidateVersion,
-    'apps', 'web', 'dist', 'studio-web-identity.json'));
+async function waitForWebIdentity(sourceRoot, version, prepared, timeoutMs = 90_000) {
+  // Normal Windows manual setup runs Vite directly; only OTA preparation
+  // creates a production build. Derive the identity from the installed bytes.
+  const { webSourceIdentity } = await import(pathToFileURL(path.join(sourceRoot,
+    'scripts', 'web-runtime-identity.mjs')).href);
+  const expected = webSourceIdentity(sourceRoot);
   requireCondition(expected.schemaVersion === 1 && expected.service === 'sthang-studio-web'
-    && expected.version === candidateVersion && HEX64.test(expected.buildId),
+    && expected.version === version && HEX64.test(expected.buildId),
   'the native candidate has no valid independently built web identity.');
+  if (prepared) {
+    const built = await readJson(path.join(sourceRoot, 'apps', 'web', 'dist', 'studio-web-identity.json'));
+    assert.deepEqual(built, expected, 'the prepared web build differs from the active installed source.');
+  }
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
     try {
       const response = await fetch('http://127.0.0.1:5188/studio-web-identity.json', {
-        signal: AbortSignal.timeout(1500),
+        signal: AbortSignal.timeout(1500), redirect: 'error',
       });
       if (response.status === 200) {
         const offered = await response.json();
         if (offered.schemaVersion === 1 && offered.service === expected.service
-          && offered.version === candidateVersion && offered.buildId === expected.buildId) {
+          && offered.version === version && offered.buildId === expected.buildId) {
           return activationIdFrom(response);
         }
       }
@@ -279,7 +306,7 @@ function ownedFixtureListener(listener, installRoot, installCreatedMs) {
     && /(?:^|\s)--import\s+["']?tsx["']?\s+["']?src[\\/]index\.ts(?:["']|\s|$)/iu.test(listener.command);
 }
 
-async function stopOwnedStudio(installRoot) {
+async function studioInspector(installRoot) {
   // Windows CI has an isolated, freshly installed Studio tree. Target only
   // processes anchored in that tree or its exact known backend port-owner.
   // Unknown listeners must survive and block Desktop shortcut cleanup.
@@ -323,7 +350,7 @@ async function stopOwnedStudio(installRoot) {
     [pscustomobject]@{ anchored = @($anchored); listeners = @($listeners) } |
       ConvertTo-Json -Compress -Depth 4
   `;
-  const inspect = () => {
+  return () => {
     const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
       env: environment, cwd: installRoot, encoding: 'utf8', timeout: 20_000,
       maxBuffer: 512 * 1024, windowsHide: true,
@@ -348,8 +375,12 @@ async function stopOwnedStudio(installRoot) {
         && Date.parse(listener.createdUtc) >= createdMs;
       if (ownedParent || ownedFixtureListener(listener, installRoot, createdMs)) ids.add(listener.pid);
     }
-    return { ids, listeners: snapshot.listeners };
+    return { ids, listeners: snapshot.listeners, createdMs };
   };
+}
+
+async function stopOwnedStudio(installRoot) {
+  const inspect = await studioInspector(installRoot);
   const until = Date.now() + 15_000;
   let last = { ids: new Set(), listeners: [] };
   while (Date.now() < until) {
@@ -363,7 +394,7 @@ async function stopOwnedStudio(installRoot) {
     await new Promise((resolve) => setTimeout(resolve, 450));
   }
   const unknownPorts = [...new Set(last.listeners.filter((item) =>
-    !ownedFixtureListener(item, installRoot, createdMs)).map((item) => item.port))];
+    !ownedFixtureListener(item, installRoot, last.createdMs)).map((item) => item.port))];
   const portState = await Promise.all([8787, 5188].map(async (port) =>
     ({ port, free: await portAvailable(port) })));
   throw new Error('Windows OTA acceptance: native cleanup incomplete: '
@@ -374,12 +405,17 @@ async function stopOwnedStudio(installRoot) {
     + '. Desktop cleanup remains blocked.');
 }
 
-async function stopOnlyFromPython(rawRoot) {
+function requireHostedWindows() {
   requireCondition(process.platform === 'win32' && process.arch === 'x64'
     && process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_OS === 'Windows'
     && (process.env.GITHUB_REPOSITORY || '').toLowerCase() === 'sthang-co-ltd/sthang-studio'
-    && (!process.env.RUNNER_ENVIRONMENT || process.env.RUNNER_ENVIRONMENT === 'github-hosted'),
-  'test process cleanup is supported only on this native GitHub Windows runner.');
+    && process.env.RUNNER_ENVIRONMENT === 'github-hosted'
+    && !process.env.GH_TOKEN && !process.env.GITHUB_TOKEN && !process.env.GEMINI_API_KEY,
+  'an isolated GitHub-hosted Windows runner is required.');
+}
+
+async function ownedRoot(rawRoot) {
+  requireHostedWindows();
   requireCondition(typeof rawRoot === 'string' && path.isAbsolute(rawRoot),
     'the disposable installation path must be absolute.');
   const runnerTemp = await fs.realpath(process.env.RUNNER_TEMP);
@@ -390,9 +426,64 @@ async function stopOnlyFromPython(rawRoot) {
   'process cleanup cannot target anything except the precise disposable installation.');
   const stat = await fs.lstat(expected);
   requireCondition(stat.isDirectory() && !stat.isSymbolicLink()
-    && within(runnerTemp, await fs.realpath(expected)),
+    && path.relative(expected, await fs.realpath(expected)) === '',
   'the native process cleanup target escaped the runner temporary workspace.');
-  await stopOwnedStudio(expected);
+  return expected;
+}
+
+function requireInstalledListeners(snapshot, installRoot, sourceRoot) {
+  const node = path.win32.join(installRoot, '..', 'tools', 'node-v24.21.0-win-x64', 'node.exe');
+  const vite = path.win32.join(sourceRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+  const { listeners, ids, createdMs } = snapshot;
+  const api = listeners.find(item => item.port === 8787);
+  const web = listeners.find(item => item.port === 5188);
+  requireCondition(listeners.length === 2 && api && web && api.parentPid === web.parentPid
+    && ids.has(api.parentPid) && listeners.every(item =>
+      ids.has(item.pid) && item.name.toLowerCase() === 'node.exe' && Date.parse(item.createdUtc) >= createdMs
+      && path.win32.relative(node, String(item.executable || '')) === '')
+    && /(?:^|\s)--import\s+["']?tsx["']?\s+["']?src[\\/]index\.ts(?:["']|\s|$)/iu.test(api.command)
+    && web.command.toLowerCase().includes(vite.toLowerCase()),
+  'the installed API and Vite listeners must belong to the same active Windows launcher and reviewed private Node.');
+}
+
+function requireInstalledSettings(health) {
+  requireCondition(health.geminiMaxRetries === 4,
+    'the running app did not load the preserved Windows .env setting.');
+}
+
+async function checkInstalled(installRoot, version, mode, { ota = false, activation = false } = {}) {
+  const sourceRoot = ota ? path.join(installRoot, 'versions', version) : installRoot;
+  requireCondition(path.relative(sourceRoot, await fs.realpath(sourceRoot)) === '',
+    'the active source is outside the expected installation.');
+  const health = await waitForHealth(version);
+  requireInstalledSettings(health.body);
+  const webId = await waitForWebIdentity(sourceRoot, version, ota);
+  if (activation) verifyActivationPair(health.activationId, webId);
+  else requireCondition(health.activationId === null && webId === null,
+    'a normal restart retained stale activation headers.');
+  const inspect = await studioInspector(installRoot);
+  requireInstalledListeners(inspect(), installRoot, sourceRoot);
+  const receipt = path.join(await fs.realpath(process.env.RUNNER_TEMP), 'sthang-windows-acceptance', 'state.json');
+  await verifyInstalledState({ mode, version, receipt, stateRoot: installRoot });
+}
+
+async function installedLaunchFromPython(version, mode) {
+  const installRoot = await ownedRoot(process.env.STHANG_CI_STOP_ROOT);
+  const scenario = process.env.STUDIO_WINDOWS_SCENARIO;
+  requireCondition(['clean', 'current-manual', 'current-ota'].includes(scenario)
+    && ['seed', 'verify', 'restart'].includes(mode) && HEX40.test(process.env.STUDIO_CANDIDATE_COMMIT),
+  'an exact Windows launch scenario, mode and accepted commit are required.');
+  const initial = mode === 'seed' && scenario !== 'clean';
+  requireCondition(version === (initial ? CURRENT : versionAt(process.env.STUDIO_CANDIDATE_COMMIT)),
+    'unexpected Windows launch version.');
+  const ota = scenario === 'current-ota' && !initial;
+  const active = path.join(installRoot, 'updates', 'active.json');
+  if (ota) {
+    const pointer = await readJson(active);
+    requireCondition(pointer.version === version && pointer.relativePath === 'versions/' + version
+      && HEX64.test(pointer.manifestDigest), 'unexpected active pointer after OTA restart.');
+  } else await assertAbsent(active, 'a manual install retained an active OTA pointer.');
+  await checkInstalled(installRoot, version, mode === 'seed' ? 'seed' : 'verify', { ota });
 }
 
 async function runBroker(label, broker, pending, installRoot, logRoot, timeoutMs) {
@@ -424,7 +515,7 @@ async function runBroker(label, broker, pending, installRoot, logRoot, timeoutMs
 async function protectedState(installRoot) {
   const files = new Map();
   const records = [
-    ['data/acceptance-only-state.txt', 'synthetic studio project and history\n'],
+    ['data/acceptance-only-state.txt', 'synthetic local state sentinel\n'],
     ['uploads/acceptance-only-media.txt', 'synthetic local user media\n'],
     ['exports/acceptance-only-export.txt', 'synthetic local rendered export\n'],
   ];
@@ -433,7 +524,7 @@ async function protectedState(installRoot) {
   const environmentFile = path.join(installRoot, 'apps', 'server', '.env');
   const environmentStat = await fs.lstat(environmentFile);
   requireCondition(environmentStat.isFile() && !environmentStat.isSymbolicLink(),
-    'the installed v0.85.6 environment is not a regular local configuration file.');
+    'the installed environment is not a regular local configuration file.');
   files.set(environmentFile, hash(await fs.readFile(environmentFile)));
   for (const [relative, contents] of records) {
     const file = path.join(installRoot, ...relative.split('/'));
@@ -454,6 +545,15 @@ async function failureActivationCore(runtime, installRoot, previousActive, confi
   // Synthetic-only rollback contract: a test Node child and deliberately false
   // health callback. Never report this as a real native-health failure run.
   const fake = { version: '0.89.1', relativePath: 'versions/0.89.1', manifestDigest: 'f'.repeat(64) };
+  const updates = path.join(installRoot, 'updates');
+  await assert.rejects(runtime.activateWithRollback({
+    installRoot, target: fake,
+    launch: async () => { throw new Error('Synthetic launcher failure'); },
+  }), /Synthetic launcher failure/);
+  assert.deepEqual(await readJson(path.join(updates, 'active.json')), previousActive,
+    'failed startup did not restore the previously accepted pointer.');
+  await assertAbsent(path.join(updates, 'transaction.json'), 'failed startup left a live transaction.');
+  await confirmSentinels();
   const child = () => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
     cwd: installRoot, env: childEnv(installRoot), stdio: 'ignore', windowsHide: true,
   });
@@ -470,7 +570,6 @@ async function failureActivationCore(runtime, installRoot, previousActive, confi
     failed = /healthy|process stopped/i.test(String(error?.message));
   }
   requireCondition(failed, 'the old native runtime accepted failed activation health.');
-  const updates = path.join(installRoot, 'updates');
   requireCondition(JSON.stringify(await readJson(path.join(updates, 'active.json'))) === JSON.stringify(previousActive),
     'failed activation health did not restore the previously accepted pointer.');
   await assertAbsent(path.join(updates, 'transaction.json'), 'failed activation left a live transaction.');
@@ -500,12 +599,114 @@ async function crashWindows(runtime, installRoot, previousActive, manifestDigest
   }
 }
 
+// On the published current broker, also exercise the genuine prepared install
+// and startup paths. Faults affect only disposable runtime state. No ZIP,
+// broker source, candidate source, or application version is rewritten.
+async function currentRecovery({ runtime, installRoot, pointer, service, broker, pending, logRoot, confirmSentinels }) {
+  const updates = path.join(installRoot, 'updates');
+  const active = path.join(updates, 'active.json');
+  const transaction = path.join(updates, 'transaction.json');
+  const { version, relativePath, manifestDigest, activatedAt, transactionId } = pointer;
+  const target = { version, relativePath, manifestDigest };
+  const source = path.join(installRoot, 'versions', version);
+  const web = await readJson(path.join(source, 'apps', 'web', 'dist', 'studio-web-identity.json'));
+  await stopOwnedStudio(installRoot);
+  // Recreate an interrupted final commit of the observed activation. Require
+  // the actual current journal format and return to the 0.91.0 manual install.
+  requireCondition(ACTIVATION_UUID.test(transactionId) && Number.isFinite(Date.parse(activatedAt)),
+    'current broker did not record its exact activation transaction.');
+  await runtime.writeJsonAtomic(transaction, { schemaVersion: 1, status: 'activating',
+    previous: null, target, startedAt: activatedAt, transactionId });
+  requireCondition(await runtime.recoverInterruptedActivation(installRoot) === true,
+    'current broker did not recover the interrupted activation.');
+  await assertAbsent(active, 'interrupted activation did not restore the manual baseline.');
+  await assertAbsent(transaction, 'interrupted activation retained its journal.');
+
+  // Launch real Studio again. Supply wrong *expectations* to the actual
+  // health checker, bracketing both failures with positive live controls.
+  const activationId = crypto.randomUUID();
+  const spec = runtime.buildStudioStartSpec(installRoot, true, 'win32', activationId);
+  let mismatchVerified = false;
+  await assert.rejects(runtime.activateWithRollback({
+    installRoot, target,
+    launch: async () => spawn(spec.command, spec.args, {
+      cwd: spec.cwd, env: spec.env, stdio: 'ignore', windowsHide: true,
+    }),
+    healthCheck: async (_child, signal) => {
+      const probe = (expectedVersion, webBuildId, timeout) => runtime.urlReady(
+        webBuildId ? 'http://127.0.0.1:5188/studio-web-identity.json' : 'http://127.0.0.1:8787/api/health',
+        { version: expectedVersion, activationId, webBuildId }, timeout, { signal });
+      const correct = async () => (await Promise.all([
+        probe(version, null, 90_000), probe(version, web.buildId, 90_000),
+      ])).every(Boolean);
+      requireCondition(await correct(), 'candidate launch failed before the identity fault injection.');
+      const [wrongApi, wrongWeb] = await Promise.all([
+        probe(CURRENT, null, 2000), probe(version, hash(Buffer.from(web.buildId)), 2000),
+      ]);
+      requireCondition(!wrongApi && !wrongWeb && await correct(),
+        'wrong API version or wrong frontend build was accepted, or candidate health was lost.');
+      mismatchVerified = true;
+      return wrongApi && wrongWeb;
+    },
+    stop: async child => {
+      if (child.pid && child.exitCode === null) {
+        spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', timeout: 15_000 });
+      }
+    },
+  }), /did not become healthy/i);
+  requireCondition(mismatchVerified, 'the installed broker did not exercise both mismatched identities.');
+  await stopOwnedStudio(installRoot);
+  await assertAbsent(active, 'failed health did not roll back to the manual baseline.');
+  await assertAbsent(transaction, 'failed health left a live journal.');
+  await confirmSentinels();
+  console.log('PASS: real candidate startup and rollback after injected API version and web build mismatches.');
+
+  // Re-prepare the same signed offer, withholding only its generated timing
+  // junction. A retained marker/receipt cannot excuse missing dependencies.
+  const timing = path.join(source, '.venv');
+  const withheld = path.join(logRoot, 'withheld-venv');
+  requireCondition((await fs.lstat(timing)).isSymbolicLink()
+    && within(path.join(installRoot, '..', '.timing-envs'), await fs.realpath(timing)),
+  'cannot isolate the installed candidate timing junction.');
+  await fs.rename(timing, withheld);
+  try {
+    await service.prepareInstall(CURRENT, manifestDigest);
+    const result = await runBroker('expected-incomplete-timing', broker, pending, installRoot, logRoot, 300_000);
+    const log = await fs.readFile(result.logFile, 'utf8');
+    requireCondition(result.code !== 0 && /immutable version is incomplete:\s*\.venv\\Scripts\\python\.exe/i.test(log),
+      'the installed broker did not reject the missing candidate timing runtime.');
+    await assertAbsent(active, 'missing timing changed the active selection.');
+    await assertAbsent(pending, 'missing timing left a pending install.');
+    await checkInstalled(installRoot, CURRENT, 'verify');
+    await stopOwnedStudio(installRoot);
+    await confirmSentinels();
+  } finally {
+    await fs.rename(withheld, timing);
+  }
+  console.log('PASS: incomplete prepared timing refused and previous installed version relaunched with intact state.');
+
+  await service.prepareInstall(CURRENT, manifestDigest);
+  const retry = await runBroker('native-recovery-retry', broker, pending, installRoot, logRoot, 600_000);
+  requireCondition(retry.code === 0, 'the restored timing environment did not pass verified activation. '
+    + await nativeLogTail(retry.logFile));
+  const recovered = await readJson(active);
+  requireCondition(recovered.version === version && recovered.relativePath === relativePath
+    && recovered.manifestDigest === manifestDigest && recovered.transactionId !== transactionId,
+  'recovery did not reactivate the exact verified candidate in a new transaction.');
+  await assertAbsent(transaction, 'recovery left a live journal.');
+  await assertAbsent(pending, 'recovery retained a pending request.');
+  await checkInstalled(installRoot, version, 'verify', { ota: true, activation: true });
+  await confirmSentinels();
+  console.log('PASS: exact candidate re-verified, reactivated and served after dependency recovery.');
+}
+
 async function acceptance() {
-  requireCondition(process.platform === 'win32' && process.arch === 'x64'
-    && process.version === 'v24.21.0' && process.env.GITHUB_ACTIONS === 'true'
-    && process.env.RUNNER_OS === 'Windows'
-    && (process.env.GITHUB_REPOSITORY || '').toLowerCase() === 'sthang-co-ltd/sthang-studio',
+  requireHostedWindows();
+  const scenario = process.env.STUDIO_WINDOWS_SCENARIO;
+  requireCondition(process.version === 'v24.21.0' && ['historical-ota', 'current-ota'].includes(scenario),
   'the genuine Windows runner and reviewed Node 24.21.0 are required.');
+  const historical = scenario === 'historical-ota';
+  const baselineVersion = historical ? HISTORICAL : CURRENT;
   const runnerTemp = await fs.realpath(process.env.RUNNER_TEMP);
   const request = JSON.parse(process.env.STUDIO_WINDOWS_OTA_REQUEST || '{}');
   const keys = ['installedRoot', 'workRoot', 'candidateZip', 'unsignedManifest', 'expectedCommit'];
@@ -518,10 +719,11 @@ async function acceptance() {
   }
   candidateVersion = versionAt(request.expectedCommit);
   const { installedRoot, workRoot, candidateZip, unsignedManifest } = request;
+  await ownedRoot(installedRoot);
   requireCondition(!within(installedRoot, workRoot) && !within(workRoot, installedRoot),
     'the installed app and test inputs must be separate.');
-  requireCondition((await readJson(path.join(installedRoot, 'package.json'))).version === BASELINE,
-    'only the original installed 0.85.6 Windows bootstrap is accepted.');
+  requireCondition((await readJson(path.join(installedRoot, 'package.json'))).version === baselineVersion,
+    'only the original installed Windows bootstrap for this scenario is accepted.');
   const trustFile = path.join(installedRoot, 'config', 'update-trust-root.json');
   const baseline = await fs.readFile(trustFile);
   const originalTrust = JSON.parse(baseline.toString('utf8'));
@@ -537,12 +739,12 @@ async function acceptance() {
     && manifest.version === candidateVersion && manifest.platform === PLATFORM && !Object.hasOwn(manifest, 'signature')
     && manifest.package.url === UPDATE_BASE + 'v' + candidateVersion + '/' + packageName()
     && manifest.package.sha256 === hash(packageBytes)
+    && manifest.package.sha256 === process.env.STUDIO_OTA_SHA256
     && manifest.package.sizeBytes === packageBytes.length,
   'candidate bytes or unsigned manifest do not match the exact Windows candidate.');
 
   process.env.STHANG_STUDIO_INSTALL_ROOT = installedRoot;
   process.env.STHANG_STUDIO_STATE_ROOT = installedRoot;
-  process.env.STHANG_STUDIO_ENV_FILE = path.join(installedRoot, 'apps', 'server', '.env');
   process.env.STHANG_STUDIO_UPDATE_TRUST_ROOT_FILE = trustFile;
   process.env.STHANG_STUDIO_BROKER_VERSION = '1.0.0';
   const protocol = await import(pathToFileURL(path.join(installedRoot, 'scripts', 'update-protocol.mjs')).href);
@@ -550,7 +752,10 @@ async function acceptance() {
   // The installed server itself loads src/index.ts through tsx and its NodeNext
   // .js-specifier resolution. Import that same installed source with the same
   // loader (started by Python with node --import tsx), never checkout code.
-  const { createUpdateService } = await import(pathToFileURL(path.join(installedRoot, 'apps', 'server', 'src', 'updater.ts')).href);
+  const { createUpdateService } = await loadInstalledUpdater(async () => {
+    process.env.STHANG_STUDIO_ENV_FILE = path.join(installedRoot, 'apps', 'server', '.env');
+    return import(pathToFileURL(path.join(installedRoot, 'apps', 'server', 'src', 'updater.ts')).href);
+  });
   const runtime = await import(pathToFileURL(path.join(installedRoot, 'scripts', 'update-runtime.mjs')).href);
   requireCondition(typeof createUpdateService === 'function'
     && typeof runtime.activateWithRollback === 'function'
@@ -591,28 +796,30 @@ async function acceptance() {
       installRoot: installedRoot, updateRoot: updates,
       versionsRoot: path.join(installedRoot, 'versions'),
     };
-    const serviceFor = (fixture, corrupt = false) => createUpdateService({
-      ...baseOptions, fetchImpl: fixtureFetch({ ...fixture, corrupt }),
+    const serviceFor = (fixture, fault) => createUpdateService({
+      ...baseOptions, fetchImpl: fixtureFetch({ ...fixture, fault }),
     });
-    const corrupted = await serviceFor(good, true);
-    const offer = await corrupted.check(BASELINE);
-    requireCondition(offer.status === 'available' && offer.offer.version === candidateVersion,
-      'the genuine installed 0.85.6 updater did not offer the fixture.');
-    let rejected = false;
-    try { await corrupted.download(good.digest); }
-    catch (error) { rejected = error?.code === 'DOWNLOAD' || error?.code === 'SIGNATURE'; }
-    requireCondition(rejected, 'the genuine downloader accepted a byte-corrupted OTA ZIP.');
-    await assertAbsent(path.join(updates, 'staging', candidateVersion, 'receipt.json'),
-      'the damaged ZIP received a trusted download receipt.');
-    await assertAbsent(active, 'a damaged download changed the active version.');
-    await confirmSentinels();
-    console.log('PASS: genuine 0.85.6 signed-fixture check and corrupted download rejection.');
+    for (const fault of ['interrupted', 'corrupt']) {
+      const downloader = await serviceFor(good, fault);
+      const offer = await downloader.check(baselineVersion);
+      requireCondition(offer.status === 'available' && offer.offer.version === candidateVersion,
+        'the genuine installed updater did not offer the fixture.');
+      await assert.rejects(downloader.download(good.digest),
+        error => error?.code === 'DOWNLOAD' || error?.code === 'SIGNATURE');
+      const stage = path.join(updates, 'staging', candidateVersion);
+      await assertAbsent(path.join(stage, 'receipt.json'), 'the damaged ZIP received a trusted receipt.');
+      requireCondition(!(await fs.readdir(stage)).some(file => file.endsWith('.part')),
+        'a failed transfer left a partial download.');
+      await assertAbsent(active, 'a damaged download changed the active version.');
+      await confirmSentinels();
+    }
+    console.log('PASS: installed signed-fixture check and interrupted/corrupt download rejection.');
 
     const invalid = await serviceFor(badPreparation);
-    const invalidOffer = await invalid.check(BASELINE);
+    const invalidOffer = await invalid.check(baselineVersion);
     requireCondition(invalidOffer.status === 'available', 'signed bad-setup fixture was not offered.');
     await invalid.download(badPreparation.digest);
-    const invalidPending = await invalid.prepareInstall(BASELINE, badPreparation.digest);
+    const invalidPending = await invalid.prepareInstall(baselineVersion, badPreparation.digest);
     requireCondition(invalidPending.pendingFile === pending, 'invalid fixture prepared an unexpected pending path.');
     const failed = await runBroker('expected-package-lock-failure', broker, pending, installedRoot,
       logRoot, 5 * 60_000);
@@ -626,10 +833,11 @@ async function acceptance() {
     await assertAbsent(pending, 'failed dependency preflight retained a pending install.');
     await assertAbsent(path.join(updates, 'receipts', candidateVersion + '.json'),
       'failed preflight wrote a successful preparation receipt.');
-    await waitForHealth(BASELINE);
+    if (historical) await waitForHealth(baselineVersion);
+    else await checkInstalled(installedRoot, baselineVersion, 'verify');
     await confirmSentinels();
     await stopOwnedStudio(installedRoot);
-    console.log('PASS: old native PowerShell broker rejected signed but inconsistent package lock and relaunched 0.85.6.');
+    console.log('PASS: native PowerShell broker rejected signed but inconsistent package lock and relaunched ' + baselineVersion);
 
     // Crash windows are simulated from the exact transaction shape persisted by
     // the real installed broker; no actual runner termination is needed.
@@ -653,19 +861,40 @@ async function acceptance() {
     console.log('PASS: old installed broker restored baseline after both synthetic crash windows.');
 
     const service = await serviceFor(good);
-    const validOffer = await service.check(BASELINE);
+    const validOffer = await service.check(baselineVersion);
     requireCondition(validOffer.status === 'available' && validOffer.offer.manifestDigest === good.digest,
       'old client rejected the exact verified Windows candidate.');
     await service.download(good.digest);
-    requireCondition((await service.check(BASELINE)).offer?.downloaded === true,
+    requireCondition((await service.check(baselineVersion)).offer?.downloaded === true,
       'old client did not recognize the verified download receipt.');
-    const prepared = await service.prepareInstall(BASELINE, good.digest);
+    if (!historical) {
+      // Simulate an interrupted preparation by leaving a target directory
+      // without its completion marker. It must never be treated as usable.
+      const incomplete = path.join(installedRoot, 'versions', candidateVersion);
+      await fs.mkdir(path.dirname(incomplete), { recursive: true });
+      await fs.mkdir(incomplete);
+      await service.prepareInstall(baselineVersion, good.digest);
+      const refused = await runBroker('interrupted-preparation', broker, pending, installedRoot, logRoot, 300_000);
+      requireCondition(refused.code !== 0 && (await fs.readFile(refused.logFile, 'utf8'))
+        .includes('An unverified immutable version directory already exists.'),
+      'the installed broker did not refuse an interrupted target directory.');
+      await assertAbsent(active, 'interrupted preparation changed the active version.');
+      await assertAbsent(pending, 'interrupted preparation left a pending request.');
+      await assertAbsent(path.join(updates, 'receipts', candidateVersion + '.json'),
+        'interrupted preparation wrote a successful preparation receipt.');
+      await checkInstalled(installedRoot, baselineVersion, 'verify');
+      await stopOwnedStudio(installedRoot);
+      await confirmSentinels();
+      await fs.rename(incomplete, path.join(logRoot, 'incomplete-target'));
+      console.log('PASS (SYNTHETIC): incomplete preparation rejected, previous installed version relaunched.');
+    }
+    const prepared = await service.prepareInstall(baselineVersion, good.digest);
     requireCondition(prepared.pendingFile === pending && prepared.version === candidateVersion,
       'old client did not request the approved candidate.');
     const native = await runBroker('native-successful-upgrade', broker, pending,
       installedRoot, logRoot, APPLY_TIMEOUT_MS);
     requireCondition(native.code === 0,
-      'the genuine v0.85.6 broker did not complete actual native candidate dependency preparation and activation. Log tail: '
+      'the genuine installed broker did not complete actual native candidate dependency preparation and activation. Log tail: '
       + await nativeLogTail(native.logFile));
     const pointer = await readJson(active);
     requireCondition(pointer.version === candidateVersion && pointer.relativePath === 'versions/' + candidateVersion
@@ -673,19 +902,32 @@ async function acceptance() {
     'the native broker activated an unexpected version or manifest.');
     await assertAbsent(transaction, 'successful native activation retained its transaction marker.');
     await assertAbsent(pending, 'successful native activation retained a pending update.');
-    const identity = await waitForHealth(candidateVersion);
-    requireCondition(identity.body.ok === true && identity.body.engineVersion === candidateVersion,
-      'candidate native API health has incorrect version evidence.');
-    const webActivationId = await waitForWebIdentity(installedRoot);
-    verifyActivationPair(identity.activationId, webActivationId, true);
+    const receipt = await readJson(path.join(updates, 'receipts', candidateVersion + '.json'));
+    requireCondition(receipt.schemaVersion === 1 && receipt.version === candidateVersion
+      && receipt.manifestDigest === good.digest && receipt.packageSha256 === manifest.package.sha256,
+    'native preparation receipt does not match the signed fixture and package.');
+    if (historical) {
+      const identity = await waitForHealth(candidateVersion);
+      const webActivationId = await waitForWebIdentity(path.join(installedRoot, 'versions', candidateVersion),
+        candidateVersion, true);
+      verifyActivationPair(identity.activationId, webActivationId, true);
+    } else {
+      await checkInstalled(installedRoot, candidateVersion, 'verify', { ota: true, activation: true });
+    }
     await confirmSentinels();
     requireCondition(hash(await fs.readFile(broker)) === stableBrokerDigest,
-      'successful OTA replaced the stable v0.85.6 broker.');
+      'successful OTA replaced the stable installed broker.');
     console.log('PASS: genuine old broker applied exact candidate ZIP with native dependencies, API health and retained user state.');
 
     await failureActivationCore(runtime, installedRoot, pointer, confirmSentinels);
     await crashWindows(runtime, installedRoot, pointer, good.digest, confirmSentinels);
-    console.log('PASS (SYNTHETIC): old activation core rejected forced-false health on a test Node child and recovered simulated crash-pointer states.');
+    console.log('PASS (SYNTHETIC): installed broker recovered simulated launch failure, forced-false health on a test Node child and interrupted activation journals.');
+    if (!historical) {
+      await currentRecovery({ runtime, installRoot: installedRoot, pointer, service, broker, pending,
+        logRoot, confirmSentinels });
+      requireCondition(hash(await fs.readFile(broker)) === stableBrokerDigest,
+        'recovery replaced the stable installed broker.');
+    }
   } catch (error) {
     primaryFailure = error;
   }
@@ -706,10 +948,19 @@ async function acceptance() {
   console.log('WINDOWS NATIVE FIXTURE OTA PASS: real candidate startup/health plus synthetic rollback probes; production signature and live pointer not exercised.');
 }
 
-if (process.argv.length === 3 && process.argv[2] === '--stop-owned') {
+if (process.argv.length === 3 && process.argv[2] === '--check-ports') {
+  requireHostedWindows();
+  requireCondition(await portAvailable(8787) && await portAvailable(5188),
+    'the Windows test runner already has occupied Studio ports.');
+} else if (process.argv.length === 5 && process.argv[2] === '--check-installed') {
+  await installedLaunchFromPython(process.argv[3], process.argv[4]).catch(error => {
+    console.error('Native Windows state check failed: ' + sanitizedError(error));
+    process.exitCode = 1;
+  });
+} else if (process.argv.length === 3 && process.argv[2] === '--stop-owned') {
   // Root travels only through environment; putting it in this helper's
   // command line would make Win32_Process ownership checks match/kill itself.
-  stopOnlyFromPython(process.env.STHANG_CI_STOP_ROOT).then(() => {
+  ownedRoot(process.env.STHANG_CI_STOP_ROOT).then(stopOwnedStudio).then(() => {
     console.log('Disposable native Studio processes stopped; runner Desktop is ready for bounded shortcut cleanup.');
   }).catch((error) => {
     console.error('WINDOWS NATIVE CLEANUP FAILED: ' + (error?.message || 'unexpected error'));
@@ -728,10 +979,19 @@ if (process.argv.length === 3 && process.argv[2] === '--stop-owned') {
   assert.doesNotMatch(retainedFailure, /inline-code/);
   assert.doesNotMatch(nativeDiagnostic('RuntimeError: TOKEN=private-value https://example.test/?secret=value'),
     /private-value|example\.test|secret=value/);
+  const simulated = { RUNNER_TEMP: 'fixture' };
+  const fakeDotenv = () => { Object.assign(simulated, {
+    GEMINI_API_KEY: 'template', GEMINI_MAX_RETRIES: '4', STHANG_STUDIO_ENV_FILE: 'fixture.env',
+  }); };
+  await loadInstalledUpdater(fakeDotenv, simulated);
+  assert.deepEqual(simulated, { RUNNER_TEMP: 'fixture' });
+  await assert.rejects(loadInstalledUpdater(() => { fakeDotenv(); throw new Error('failed import'); }, simulated));
+  assert.deepEqual(simulated, { RUNNER_TEMP: 'fixture' });
   const inherited = {
     PSModulePath: 'PS7 user', PSMODULEPATH: 'PS7 system',
     psmodulepath: 'PS7 built-in', Path: 'untouched-path',
     LOCALAPPDATA: 'untouched-local', GH_TOKEN: 'test-token',
+    GEMINI_MAX_RETRIES: '4', STHANG_STUDIO_ENV_FILE: 'overridden', LOCAL_TIMING_PYTHON: 'wrong',
   };
   assert.deepEqual(stripAppChildEnvironment(inherited),
     { Path: 'untouched-path', LOCALAPPDATA: 'untouched-local' });
@@ -768,6 +1028,26 @@ if (process.argv.length === 3 && process.argv[2] === '--stop-owned') {
     ...relativeBackend, port: 5188,
     command: path.win32.join(root, 'node_modules', 'vite', 'bin', 'vite.js'),
   }, root, installedAt), true);
+  const api = { ...relativeBackend, parentPid: 321,
+    executable: path.win32.join(root, '..', 'tools', 'node-v24.21.0-win-x64', 'node.exe') };
+  const source = path.win32.join(root, 'versions', '1.2.3');
+  const web = { ...api, port: 5188, pid: 12346,
+    command: path.win32.join(source, 'node_modules', 'vite', 'bin', 'vite.js') };
+  const snapshot = { ids: new Set([api.pid, web.pid, api.parentPid]), createdMs: installedAt, listeners: [api, web] };
+  assert.doesNotThrow(() => requireInstalledListeners(snapshot, root, source));
+  assert.throws(() => requireInstalledListeners(snapshot, root, root), /same active Windows launcher/);
+  for (const listeners of [[api], [api, { ...web, parentPid: 333 }],
+    [{ ...api, executable: 'C:\\elsewhere\\node.exe' }, web], [{ ...api, command: 'node other.js' }, web]]) {
+    assert.throws(() => requireInstalledListeners({ ...snapshot, listeners }, root, source), /same active Windows launcher/);
+  }
+  assert.doesNotThrow(() => requireInstalledSettings({ geminiMaxRetries: 4 }));
+  assert.throws(() => requireInstalledSettings({ geminiMaxRetries: 2 }), /Windows .env setting/);
+  assert.throws(() => requireInstalledSettings({}), /Windows .env setting/);
+  const bytes = Buffer.alloc(2048, 42);
+  const localPackage = fault => fixtureFetch({ packageBytes: bytes, packageUrl: 'fixture.zip', fault })('fixture.zip');
+  await assert.rejects((await localPackage('interrupted')).arrayBuffer(), /interrupted transfer/);
+  assert.notEqual(hash(await (await localPackage('corrupt')).bytes()), hash(bytes));
+  assert.equal(hash(await (await localPackage()).bytes()), hash(bytes));
   assert.equal(nativeStageFailure(null, []), null);
   assert.equal(nativeStageFailure(new Error('native failing stage'), []).message, 'native failing stage');
   const bothFailures = nativeStageFailure(new Error('native failing stage'),
@@ -779,7 +1059,7 @@ if (process.argv.length === 3 && process.argv[2] === '--stop-owned') {
   console.log('Windows OTA acceptance static guards PASS (native broker not executed).');
 } else {
   acceptance().catch((error) => {
-    console.error('WINDOWS OTA ACCEPTANCE FAILED: ' + (error?.message || 'unexpected error'));
+    console.error('WINDOWS OTA ACCEPTANCE FAILED: ' + sanitizedError(error));
     process.exitCode = 1;
   });
 }

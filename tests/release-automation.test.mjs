@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { checkpointHash, verifyInstalledState, verifyUploadedMedia } from '../scripts/ci/installed-state.mjs';
 import { inputsFromLog } from '../maintainers/release/github.mjs';
 import {
   draftNames, identity, outward, platforms, recoveryNames, repository,
@@ -32,6 +33,36 @@ async function applyJson(file, value) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, json(value));
 }
+
+test('native acceptance fails closed before a missing or corrupted history snapshot can pass on its index', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'studio-checkpoint-test-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const project = { id: 'sample', media: { filename: 'synthetic.wav', size: 96044 } };
+  const upload = path.join(root, 'uploads', project.media.filename);
+  await assert.rejects(verifyUploadedMedia(root, project), { code: 'ENOENT' });
+  await fs.mkdir(path.dirname(upload), { recursive: true });
+  await fs.writeFile(upload, Buffer.alloc(project.media.size));
+  await assert.rejects(verifyUploadedMedia(root, project), /changed source media/);
+  const history = [{ id: 'original', source: 'text-edit', captionCount: 2 }];
+  const file = path.join(root, 'data', 'history', project.id, 'original.json');
+  const captions = [
+    { id: 'fixture-one', startMs: 100, endMs: 1400, text: 'សួស្តី' },
+    { id: 'fixture-two', startMs: 1600, endMs: 2800, text: 'Cambodi', approved: false, timingLocked: false, textLocked: false },
+  ];
+  const snapshot = { ...project, captions, transcriptionContext: { description: 'Synthetic studio timing check', vocabulary: ['កម្ពុជា'] } };
+  const payload = { ...history[0], projectId: project.id, snapshot };
+  await assert.rejects(checkpointHash(root, project, history), { code: 'ENOENT' });
+  await applyJson(file, payload);
+  assert.equal(await checkpointHash(root, project, history), sha256(json(payload)));
+  for (const change of [{ text: 'Cambodia' }, { approved: true }, { timingLocked: true }, { textLocked: true }]) {
+    await applyJson(file, { ...payload, snapshot: { ...snapshot, captions: [captions[0], { ...captions[1], ...change }] } });
+    await assert.rejects(checkpointHash(root, project, history), /pre-edit checkpoint/);
+  }
+  await assert.rejects(checkpointHash(root, project, [{ ...history[0], id: '../outside' }]), /caption history/);
+  // This root is never an eligible installation, including on a hosted runner.
+  await assert.rejects(verifyInstalledState({ mode: 'seed', version, stateRoot: root, receipt: path.join(root, 'receipt.json') }),
+    /isolated native runner|installation root/);
+});
 
 const provenanceStep = 'Record release dispatch inputs';
 const checkoutStep = (platform) => platform.suffix ? 'Check out read-only workflow source'

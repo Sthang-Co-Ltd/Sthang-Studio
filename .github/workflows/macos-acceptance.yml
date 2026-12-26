@@ -31,17 +31,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  native-apple-silicon:
-    name: Native macOS 15 arm64 recovery, OTA and rollback
+  # The release CLI expects exactly one provenance group before any checkout.
+  # Always retry the full run so each attempt has its own input evidence.
+  provenance:
+    name: 01 Mac release inputs
     runs-on: macos-15
-    timeout-minutes: 120
-    env:
-      CI: "true"
-      KCS_NONINTERACTIVE: "1"
-      KCS_OPEN_BROWSER: "false"
-      ORT_DISABLE_TELEMETRY: "1"
-      HF_HUB_DISABLE_TELEMETRY: "1"
-      DO_NOT_TRACK: "1"
+    permissions: {}
+    timeout-minutes: 5
     steps:
       - name: Record release dispatch inputs
         shell: bash
@@ -54,6 +50,24 @@ jobs:
           printf 'candidate_tag=%s\ncandidate_commit=%s\nrecovery_sha256=%s\nota_sha256=%s\n' \
             "$STUDIO_CANDIDATE_TAG" "$STUDIO_CANDIDATE_COMMIT" "$STUDIO_RECOVERY_SHA256" "$STUDIO_OTA_SHA256"
 
+  native-apple-silicon:
+    name: Native macOS 15 arm64 (${{ matrix.scenario }})
+    needs: provenance
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [clean, current-manual, current-ota, historical-ota]
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      CI: "true"
+      KCS_NONINTERACTIVE: "1"
+      KCS_OPEN_BROWSER: "false"
+      ORT_DISABLE_TELEMETRY: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+      STUDIO_MACOS_SCENARIO: ${{ matrix.scenario }}
+    steps:
       - name: Check out read-only workflow source
         uses: actions/checkout@v4
         with:
@@ -87,6 +101,8 @@ jobs:
         shell: bash
         run: |
           python3 -B scripts/ci/macos-acceptance.py --self-test
+          node scripts/ci/installed-export.mjs --self-test
+          node --check scripts/ci/installed-state.mjs
           node scripts/ci/macos-ota-acceptance.mjs --self-test
 
       - name: Verify exact assets and exercise native Mac installer and installed OTA broker
@@ -97,6 +113,7 @@ jobs:
           STUDIO_OTA_SHA256: ${{ inputs.ota_sha256 }}
           # The runner context is available here, after a native runner is assigned.
           STHANG_STUDIO_STATE_ROOT: ${{ runner.temp }}/sthang-studio-macos-native/state with spaces
+          STUDIO_MACOS_RUNNER_ENVIRONMENT: ${{ runner.environment }}
           # contents:write permits authenticated GETs of draft releases; this
           # token is never passed to installed Studio or any runtime child.
           # No signing keys are provided to this job.
