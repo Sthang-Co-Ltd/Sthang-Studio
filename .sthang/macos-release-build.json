@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "packageLockSha256": "8c0c2bdce9299bf2068ea74ef5a9b434c4e4f5f851c4baaeddfd3b54c5066869",
+  "packageLockSha256": "82f9992d3223fb8eab7e268e89dd1a9d87e923f2384307b1bd5c12d83a465f3a",
   "files": [
     {
       "path": "apps/server/dist/config.js",
@@ -488,19 +488,19 @@
       "sha256": "2af67e6951974fa7793bb043763f6e0619b260dc34808f7721d29635770dfe87"
     },
     {
-      "path": "apps/web/dist/assets/CaptionAppearanceWorkspace-DBOlnlIq.js",
-      "size": 60666,
-      "sha256": "f23d010bec4ebf2016c70590503a646aeeb4347cbc28c62fa417f735b7a3f021"
-    },
-    {
       "path": "apps/web/dist/assets/CaptionAppearanceWorkspace-DSXY4oyQ.css",
       "size": 34355,
       "sha256": "38a45c2a0db2916770dc4e66a022b451c9d12e740b435bf2abafdd300f4ebf38"
     },
     {
-      "path": "apps/web/dist/assets/ExportWorkspace-BfGitohW.js",
+      "path": "apps/web/dist/assets/CaptionAppearanceWorkspace-W7X-ePK1.js",
+      "size": 60666,
+      "sha256": "24e84262fe45469163d3e0e7febf95998e28e1f2251f662e0c092cee43ce16d5"
+    },
+    {
+      "path": "apps/web/dist/assets/ExportWorkspace-Bh8qvryN.js",
       "size": 64112,
-      "sha256": "ecf9e3096db47c6c7bcc99f82eea393a1bc2972df442d715bae098ffbc991962"
+      "sha256": "12d6f27923dc965437eb9a35dfe15120b5be0324ec0b0e7295d30b4e49171177"
     },
     {
       "path": "apps/web/dist/assets/ExportWorkspace-CXDjyo5h.css",
@@ -508,9 +508,9 @@
       "sha256": "8b4abe5363f66c674c9aa35d3030afd2bc09a7c409ba583b4e7f3b06594ff930"
     },
     {
-      "path": "apps/web/dist/assets/index-Ddcx6Vg_.js",
-      "size": 1309836,
-      "sha256": "4daa42eeaa32744b0087bfcb5b2a733ab337e8f78421483e4aeb039758949e43"
+      "path": "apps/web/dist/assets/index-fQ7zNWwR.js",
+      "size": 1310052,
+      "sha256": "842c252dbdb0faf8b9f21bbd5f505f56410e987504e66c76616eda066182c678"
     },
     {
       "path": "apps/web/dist/assets/index-IYUPxMd0.css",
@@ -548,9 +548,9 @@
       "sha256": "b275d1258601dda240fc6a1d4a6cad56e691d898f5cdf1b0e4fd6ca0022d8e40"
     },
     {
-      "path": "apps/web/dist/assets/RegenerationReviewDock-ByIRgRlU.js",
+      "path": "apps/web/dist/assets/RegenerationReviewDock-bIfIbx30.js",
       "size": 10649,
-      "sha256": "9b50cfc0e05db080742010b07aaab20fe033e91a1bc42e3057445127504597aa"
+      "sha256": "e8eb0e84f6d810f7f808b0d92d01273f6a1cb4aa678a97e4d42f6cf3cdac309f"
     },
     {
       "path": "apps/web/dist/assets/RegenerationReviewDock-CL4WuybU.css",
@@ -563,9 +563,9 @@
       "sha256": "222cf823201735ba88756ae3b256ce70c173336cfcce30d146a649ccd202d483"
     },
     {
-      "path": "apps/web/dist/assets/WaveformEditor-DlMIpAcb.js",
+      "path": "apps/web/dist/assets/WaveformEditor-CssMaUJL.js",
       "size": 56087,
-      "sha256": "a552347b2745d3e515c349fdbf5e05b21e0d6eae4d67f9ea9eed99030ad2fdcd"
+      "sha256": "a435cfa343cdcef433300d056042caa0deb76c4d40272cdf712fea3af2bb3ebf"
     },
     {
       "path": "apps/web/dist/brand/brand-manifest.json",
@@ -645,7 +645,7 @@
     {
       "path": "apps/web/dist/index.html",
       "size": 622,
-      "sha256": "89e5496b13aeb56efc40e8672b084150561d4049a4b789e3d1fb11f3ca2fc77a"
+      "sha256": "63a551baf0626c288cb52172088adfb64c6354ded206e1568a9a465db65406e6"
     },
     {
       "path": "apps/web/dist/providers/gemini.png",
@@ -655,12 +655,12 @@
     {
       "path": "apps/web/dist/studio-web-identity.json",
       "size": 146,
-      "sha256": "cb1203e84128bdcb8ea48d2a31826f5574d0121ce39abbdaf27ee0fe35676666"
+      "sha256": "04c784db229e474d8f871df2d9e4961984b496db12253d8959b3cd451e488a48"
     },
     {
       "path": "apps/web/dist/studio-workspaces.json",
       "size": 707,
-      "sha256": "45dd58f0d637cb2f1ff5d007988d2d156b5bf3395a42758ff82ebbdfce53277e"
+      "sha256": "397dd1d06e139cee30e21d4d1b301e90cd729a64305855a95b49f25922f9a48e"
     },
     {
       "path": "packages/shared/dist/caption-interchange.d.ts",
