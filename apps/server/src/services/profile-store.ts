@@ -15,6 +15,7 @@ import type {
   VideoExportPreset,
   VideoExportSettings,
 } from '@kcs/shared';
+import { previousCaptionsById } from './caption-changes.js';
 import { config } from '../config.js';
 import { APP_VERSION } from '../version.js';
 import { mediaFingerprint } from './cache.js';
@@ -571,7 +572,7 @@ export const profileStore = {
     const sourceMediaFingerprint = mediaFingerprint(projectClone);
 
     return queueProfileMutation((current) => {
-      const byId = new Map(beforeClone.map((caption) => [caption.id, caption]));
+      const byId = previousCaptionsById(beforeClone, afterClone);
       const created: CorrectionEvent[] = [];
 
       afterClone.forEach((caption, index) => {

@@ -1,13 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CaptionSegment } from '@kcs/shared';
-import { planCaptionTimingEdit } from '../apps/web/src/caption-timing-transaction.js';
+import { planCaptionTimingEdit, timingTransactionMatches, prepareCaptionTiming } from '../apps/web/src/caption-timing-transaction.js';
 
 const cues = (): CaptionSegment[] => [
   { id: 'a', text: 'First', startMs: 1000, endMs: 2000, approved: true },
   { id: 'b', text: 'Second', startMs: 2100, endMs: 3000, approved: true },
   { id: 'c', text: 'Third', startMs: 3500, endMs: 4500, approved: true },
 ];
+
+test('legacy duplicate IDs never authorize a timing edit, guard, shared edge or undo', () => {
+  const rows = cues();
+  const prior = planCaptionTimingEdit(rows, 'a', 'end', 1900, 5000);
+  const twin = { ...rows[2], id: 'a', timingLocked: true };
+  const draft = [rows[0], rows[1], twin];
+  const prepared = prepareCaptionTiming(draft, 5000);
+  assert.equal(timingTransactionMatches(draft, prior), false);
+  assert.equal(timingTransactionMatches([prior.after[0], rows[1], twin], { before: prior.after, after: prior.before }), false);
+  assert.equal(timingTransactionMatches(draft, { before: [rows[1]], after: [rows[1]], guards: [rows[0]] }), false);
+  assert.deepEqual(planCaptionTimingEdit(draft, 'a', 'end', 2050, 5000, { allowOverlap: true }, prepared).after, []);
+  assert.deepEqual(planCaptionTimingEdit(draft, 'b', 'start', 2050, 5000, { sharedBoundary: true }, prepared).after, []);
+  assert.equal(planCaptionTimingEdit(draft, 'b', 'end', 2950, 5000, {}, prepared).after[0].endMs, 2950);
+});
 
 test('default moves stop at a neighbor without pushing any other caption', () => {
   const captions = cues();

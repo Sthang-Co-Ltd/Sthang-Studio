@@ -1,5 +1,5 @@
 import { useI18n } from '../i18n';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   compileHighlightPlan, createUntimedCaptionWordTiming, editCaptionWord, hasWordTimingEvidence, highlightAttention,
   preserveManualCaptionWords, repairSmallWordTimingBoundaries, resolveCaptionWordTiming, validateMarkedWordTiming,
@@ -30,6 +30,7 @@ interface Props {
   selectedWordId: string | null;
   playheadMs: number;
   stepMs: number;
+  nudgeStep: ReactNode;
   disabled: boolean;
   syncDisabled: boolean;
   loop: boolean;
@@ -46,7 +47,7 @@ interface Props {
   onEditText(): void;
 }
 
-export function WordTimingPanel({ caption, captionContext, selectedWordId, playheadMs, stepMs, disabled, syncDisabled, loop,
+export function WordTimingPanel({ caption, captionContext, selectedWordId, playheadMs, stepMs, nudgeStep, disabled, syncDisabled, loop,
   onSelectWord, onChange, onApplyEdgeRepair, onSync, onNextWordTimingIssue, onCandidatePreview, onPreview, onStopPreview, onOpenAppearance, onWordControlReady, onEditText }: Props) {
   const { t, tn } = useI18n();
   const [candidate, setCandidate] = useState<WordTimingCandidate | null>(null);
@@ -124,6 +125,44 @@ export function WordTimingPanel({ caption, captionContext, selectedWordId, playh
     target.focus({ preventScroll: true });
     target.scrollIntoView({ behavior: 'instant', block: target === panel.current ? 'start' : 'nearest', inline: 'nearest' });
   });
+
+  useLayoutEffect(() => {
+    // Waveform drags and entering from a timing issue can select a word off
+    // the end of the strip. Reveal only that row, preserving focus and playback.
+    const chip = selectedWordButton.current;
+    const row = chip?.parentElement;
+    if (!chip || !row) return;
+    const inspector = row.closest('.inspector-content');
+    const controls = panel.current?.querySelector('.word-timing-selected');
+    const reveal = () => {
+      // Accommodate actual script metrics and wrapped labels. Include Move
+      // when it fits, otherwise reserve the space for Start, End and nudges.
+      if (inspector && controls && inspector.scrollHeight > inspector.clientHeight) {
+        const word = chip.getBoundingClientRect();
+        const style = getComputedStyle(inspector);
+        const padding = (parseFloat(style.scrollPaddingTop) || 0) + (parseFloat(style.scrollPaddingBottom) || 0);
+        const room = Math.max(0, inspector.clientHeight - word.height - padding);
+        const move = controls.getBoundingClientRect().bottom - word.bottom;
+        const edges = controls.querySelector('.timing-edge-grid')?.getBoundingClientRect();
+        const end = move <= room || !edges ? move : edges.bottom - word.bottom;
+        row.style.setProperty('--word-controls-height', `${Math.max(0, Math.min(room, end))}px`);
+      } else row.style.removeProperty('--word-controls-height');
+      if (document.activeElement === chip) {
+        chip.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      } else if (row.scrollWidth > row.clientWidth) {
+        const { left, right } = row.getBoundingClientRect();
+        const word = chip.getBoundingClientRect();
+        if (word.left < left + 6) row.scrollLeft += word.left - left - 6;
+        else if (word.right > right - 6) row.scrollLeft += word.right - right + 6;
+      }
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(row);
+    if (inspector) observer.observe(inspector);
+    if (controls) observer.observe(controls);
+    return () => observer.disconnect();
+  }, [selected?.id]);
 
   useEffect(() => {
     if (selected && selectedWordId !== selected.id) onSelectWord(selected.id);
@@ -247,6 +286,16 @@ export function WordTimingPanel({ caption, captionContext, selectedWordId, playh
     if (after !== caption && onChange(caption, after)) { retainActionFocus('word'); setMessage(t('timing.words.wordConfirmed')); }
     else setMessage(t('timing.words.invalidInterval'));
   };
+  const selectWord = (wordId: string) => {
+    onStopPreview();
+    onSelectWord(wordId);
+    setMessage('');
+    if (wordId !== selected?.id) retainActionFocus('word');
+    else {
+      selectedWordButton.current?.focus({ preventScroll: true });
+      selectedWordButton.current?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    }
+  };
   const hearWord = () => {
     if (selected?.startMs == null || selected.endMs == null) return;
     onPreview({ startMs: Math.max(0, selected.startMs - 120), endMs: selected.endMs + 120, loop });
@@ -260,8 +309,6 @@ export function WordTimingPanel({ caption, captionContext, selectedWordId, playh
         {syncing ? <LoaderCircle size={15} className="spin"/> : <RefreshCw size={15}/>} {syncing ? t('timing.words.syncing') : t('timing.words.sync')}
       </button>
       {syncing && <button onClick={cancelSync}>{t('timing.words.cancelSync')}</button>}
-    </div>
-    <div className="word-timing-links"><button onClick={onEditText}>{t('timing.words.editText')}</button>{onOpenAppearance && <button onClick={onOpenAppearance}>{t('timing.words.highlightSettings')}</button>}
       {onNextWordTimingIssue && <button onClick={onNextWordTimingIssue}>{t('timing.words.nextIssue')}</button>}
     </div>
     {repair ? <section className="word-timing-candidate" aria-label={t('timing.words.suggestion')}>
@@ -286,16 +333,41 @@ export function WordTimingPanel({ caption, captionContext, selectedWordId, playh
       <p>{t('timing.words.empty')}</p>
       <button disabled={locked} onClick={() => { const after = createUntimedCaptionWordTiming(caption); if (after !== caption && onChange(caption, after)) retainActionFocus('word'); }}>{t('timing.words.setManually')}</button>
     </div> : <>
-      <div className="word-timing-chips" role="group" aria-label={t('timing.words.selectWord')}>
+      <div className="word-timing-chips" role="group" aria-label={t('timing.words.selectWord')}
+        aria-description={t('timing.words.navigation')} title={t('timing.words.navigation')}>
         {words.map((word, wordIndex) => <button key={word.id} ref={word.id === selected?.id ? selectedWordButton : undefined} aria-label={t(marked && word.members ? 'timing.words.numberGroup' : 'timing.words.numberWord', { number: wordIndex + 1, text: preview.text.slice(word.startOffset, word.endOffset) })} aria-pressed={word.id === selected?.id}
+          tabIndex={word.id === selected?.id ? 0 : -1} aria-keyshortcuts="ArrowLeft ArrowRight Home End"
           aria-description={wordsNeedingReview[wordIndex] ? t('timing.words.needsReview') : undefined}
           className={`${word.id === selected?.id ? 'selected' : ''} ${wordsNeedingReview[wordIndex] ? 'word-needs-review' : ''}`}
-          onClick={() => { onStopPreview(); onSelectWord(word.id); setMessage(''); }}>
+          onKeyDown={(event) => {
+            if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
+              || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.getModifierState('AltGraph')) return;
+            const next = event.key === 'ArrowLeft' ? wordIndex - 1 : event.key === 'ArrowRight' ? wordIndex + 1
+              : event.key === 'Home' ? 0 : event.key === 'End' ? words.length - 1 : null;
+            if (next === null) return;
+            event.preventDefault();
+            if (words[next]) selectWord(words[next].id);
+          }}
+          onClick={() => selectWord(word.id)}>
           {preview.text.slice(word.startOffset, word.endOffset)}{wordsNeedingReview[wordIndex] && <span aria-hidden="true"> · ?</span>}
         </button>)}
       </div>
       {selected && <div className="word-timing-selected">
         <div className="word-timing-selected-head"><strong>{t(marked && selected.members ? 'timing.words.numberGroup' : 'timing.words.numberWord', { number: index + 1, text: wordLabel })}</strong><button disabled={!assigned} onClick={hearWord}><Play size={14}/>{marked && selected.members ? t('timing.words.hearGroup') : t('timing.words.hearWord')}</button></div>
+        <div className="timing-edge-grid">
+          {(['start', 'end'] as const).map((edge) => <div className="timing-edge" key={edge}>
+            <div className="timing-edge-value"><span>{edge === 'start' ? t('timing.start') : t('timing.end')}</span>
+              <TimestampInput key={`${selected.id}:${candidate ? 'proposed' : 'current'}`} label={t(`timing.words.edge.${edge}.field`)} roundingMs={10} valueMs={assigned ? edge === 'start' ? selected.startMs! : selected.endMs! : edge === 'start' ? draftStart : draftEnd}
+                minMs={edge === 'start' ? limits.min : minEnd}
+                maxMs={edge === 'start' ? maxStart : limits.max}
+                disabled={wordEditingDisabled} onFocus={onStopPreview} onCommit={(value) => change(edge, value)}/>
+            </div>
+            <div className="timing-edge-actions">
+              <button disabled={wordEditingDisabled || !assigned} onClick={() => nudge(edge, -stepMs)} aria-label={t(`timing.words.edge.${edge}.earlier`)} aria-description={`−${stepMs} ms`}>−{stepMs} ms</button>
+              <button disabled={wordEditingDisabled || !assigned} onClick={() => nudge(edge, stepMs)} aria-label={t(`timing.words.edge.${edge}.later`)} aria-description={`+${stepMs} ms`}>+{stepMs} ms</button>
+            </div>
+          </div>)}
+        </div>
         {!hasRoom && <p className="timing-lock-status" role="status">{t('timing.words.noSpace')}</p>}
         {!assigned && hasRoom && <p className="timing-hint">{t('timing.words.unassigned')}</p>}
         {assigned && (assignedOutsideAvailableRange || selected.needsReview || selected.source === 'estimated') && <p className="timing-hint">
@@ -308,28 +380,26 @@ export function WordTimingPanel({ caption, captionContext, selectedWordId, playh
                 : t('timing.words.reviewTiming')}
         </p>}
         {assignedOutsideAvailableRange && hasRoom && <p className="timing-hint">{t('timing.words.availableRange')}</p>}
-        <div className="timing-edge-grid">
-          {(['start', 'end'] as const).map((edge) => <div className="timing-edge" key={edge}>
-            <div className="timing-edge-value"><span>{edge === 'start' ? t('timing.start') : t('timing.end')}</span>
-              <TimestampInput key={`${selected.id}:${candidate ? 'proposed' : 'current'}`} label={t(`timing.words.edge.${edge}.field`)} roundingMs={10} valueMs={assigned ? edge === 'start' ? selected.startMs! : selected.endMs! : edge === 'start' ? draftStart : draftEnd}
-                minMs={edge === 'start' ? limits.min : minEnd}
-                maxMs={edge === 'start' ? maxStart : limits.max}
-                disabled={wordEditingDisabled} onFocus={onStopPreview} onCommit={(value) => change(edge, value)}/>
-            </div>
-            <div className="timing-edge-actions">
-              <button disabled={wordEditingDisabled || !assigned} onClick={() => nudge(edge, -stepMs)} aria-label={t(`timing.words.edge.${edge}.earlier`)}>−{stepMs} ms</button>
-              <button disabled={wordEditingDisabled || !assigned} onClick={() => nudge(edge, stepMs)} aria-label={t(`timing.words.edge.${edge}.later`)}>+{stepMs} ms</button>
-              <button disabled={wordEditingDisabled || playheadMs < (edge === 'start' ? limits.min : minEnd) || playheadMs > (edge === 'end' ? limits.max : maxStart)} onClick={() => change(edge, playheadMs)} aria-label={t(`timing.words.edge.${edge}.setPlayhead`)}>{t('timing.setPlayhead')}</button>
-            </div>
-          </div>)}
-        </div>
         <div className="timing-move-controls">
           <button disabled={wordEditingDisabled || !assigned} onClick={() => nudge('move', -stepMs)}>{t('timing.words.moveEarlier')}</button>
           <button disabled={wordEditingDisabled || !assigned} onClick={() => nudge('move', stepMs)}>{t('timing.words.moveLater')}</button>
           {(!assigned || selected.needsReview || selected.source === 'estimated') && <button className="timing-primary" disabled={wordEditingDisabled || assignedOutsideAvailableRange} onClick={confirmWord}>{assignedOutsideAvailableRange ? t('timing.words.adjustFirst') : assigned ? t('timing.words.confirm') : t('timing.words.apply')}</button>}
         </div>
-        <p className="timing-hint">{t('timing.words.precisionHelp')}</p>
       </div>}
     </>}
+    <details className="word-timing-options">
+      <summary>{selected ? t('timing.words.playheadStep', { step: stepMs }) : t('timing.waveform.wordNudgeStep')}</summary>
+      {selected && <div className="word-playhead-actions">
+        {(['start', 'end'] as const).map((edge) => <button key={edge}
+          disabled={wordEditingDisabled || playheadMs < (edge === 'start' ? limits.min : minEnd) || playheadMs > (edge === 'end' ? limits.max : maxStart)}
+          onClick={() => change(edge, playheadMs)}>{t(`timing.words.edge.${edge}.setPlayhead`)}</button>)}
+      </div>}
+      <div className="timing-move-controls">{nudgeStep}</div>
+      {selected && <p className="timing-hint">{t('timing.words.precisionHelp')}</p>}
+    </details>
+    <div className="word-timing-links">
+      <button onClick={onEditText}>{t('timing.words.editText')}</button>
+      {onOpenAppearance && <button onClick={onOpenAppearance}>{t('timing.words.highlightSettings')}</button>}
+    </div>
   </div>;
 }

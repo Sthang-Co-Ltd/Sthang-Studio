@@ -7,8 +7,8 @@
 .workspace.refined-workspace:is(.has-caption-proposal,.has-save-failure)>.toast-stack>*{flex-shrink:0}
 .toast-stack .recovery-storage-error>.toast-action{min-height:36px;height:auto}
 .editor-workbench {
-  --editor-pressed:#2a302d;
-  --editor-stroke:#849088;
+  --editor-pressed:var(--pressed);
+  --editor-stroke:var(--stroke);
   --editor-gutter:clamp(12px,1.4vw,24px);
   --editor-warning:#f0c38b;
   flex:1;
@@ -16,9 +16,9 @@
   display:flex;
   flex-direction:column;
   overflow:hidden;
-  color:#edf1ec;
+  color:var(--text-strong);
 }
-.editor-toolbar{flex:none;min-height:54px;display:flex;align-items:center;gap:16px;padding:8px var(--editor-gutter);border-bottom:1px solid var(--line);background:var(--bg,#121413)}
+.editor-toolbar{flex:none;min-height:54px;display:flex;align-items:center;gap:16px;padding:8px var(--editor-gutter);border-bottom:1px solid var(--line);background:var(--bg)}
 .editor-toolbar .workspace-tool-strip nav button{color:var(--muted)}
 .editor-toolbar .workspace-tool-strip nav button:hover{background:var(--panel);color:inherit;border-color:var(--line)}
 .editor-toolbar .workspace-tool-strip nav button.active{background:var(--editor-pressed);color:inherit;border-color:var(--editor-stroke)}
@@ -51,14 +51,14 @@
 .panel-heading{margin:0;min-width:0;font:inherit}
 .panel-heading:has(>.editor-pane-grip){margin-left:-6px}
 .editor-preview-label strong{font-weight:600}
-.refined-editor .stage-column .media-stage{flex:1;min-height:0;max-height:none;height:auto;border:0;border-radius:0;background:#0b0d0c}
+.refined-editor .stage-column .media-stage{flex:1;min-height:0;max-height:none;height:auto;border:0;border-radius:0;background:#0b0c0e}
 .editor-divider{position:relative;z-index:2;grid-row:1/-1;cursor:col-resize;touch-action:none;outline-offset:-2px;min-width:8px}
 /* Increase the grab band to 16px while the grid track stays 8px wide. */
 .editor-divider::before{content:'';position:absolute;inset:0 -4px;cursor:col-resize}
 .editor-divider span{position:absolute;top:50%;left:3px;transform:translateY(-50%);width:2px;height:32px;border-radius:2px;background:var(--editor-stroke)}
 .editor-divider:hover span,.editor-divider:focus-visible span{background:var(--accent)}
 .refined-editor>.caption-panel{grid-column:var(--editor-captions-column);order:var(--editor-captions-order);reading-order:var(--editor-captions-order);grid-row:1;min-width:0;min-height:0;border:0;border-radius:0;overflow:hidden;container:cue-pane / inline-size;background:transparent}
-.refined-editor .panel-head{display:flex;flex-wrap:wrap;gap:8px;height:auto;min-height:68px;flex:none;padding:8px 12px;background:var(--bg,#121413)}
+.refined-editor .panel-head{display:flex;flex-wrap:wrap;gap:8px;height:auto;min-height:68px;flex:none;padding:8px 12px;background:var(--bg)}
 .refined-editor .panel-head-copy{flex:1 1 7rem;min-width:0}
 .refined-editor .panel-tools{margin-left:auto;max-width:100%;flex-wrap:wrap}
 @media(min-width:1200px){.refined-editor .panel-head>.panel-head-copy{flex-basis:max-content}}
@@ -71,12 +71,12 @@
   border-color:transparent;
   padding-inline:6px;
 }
-.refined-editor .panel-head .panel-tools .panel-tool:is(.following,:hover:not(:disabled)){
+.refined-editor .panel-head .panel-tools .panel-tool:is(.following,:where(:hover:not(:disabled))){
   background:var(--editor-pressed);
   color:inherit;
   border-color:var(--line);
 }
-.refined-editor .panel-tools .panel-tool.following svg{color:var(--accent)}
+.refined-editor .panel-head .panel-tools .panel-tool.following{border-color:var(--editor-stroke)}
 .refined-editor .caption-list{padding:5px 6px;overscroll-behavior:contain}
 .refined-editor .caption-row{
   --cue-action:36px;
@@ -119,6 +119,25 @@
 .refined-editor .caption-action-menu>button{height:auto}
 .refined-editor .caption-row textarea{width:100%;box-sizing:border-box;field-sizing:content;min-height:calc(2lh + 4px);max-height:max(2lh,min(12lh,25dvh));font-size:16px;line-height:1.7}
 .refined-editor .caption-state-line:empty{display:none}
+.refined-editor .caption-state-line>button{
+  min-height:var(--cue-action);
+  padding:5px 9px;
+  border:1px solid var(--editor-stroke);
+  border-radius:8px;
+  background:transparent;
+  color:var(--text-strong);
+  font-size:13px;
+  line-height:1.4;
+  cursor:pointer;
+}
+.refined-editor .caption-state-line>button:hover{background:var(--panel);border-color:var(--control)}
+.refined-editor .caption-state-line>button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+@media(pointer:coarse){.refined-editor .caption-state-line>button{min-height:44px}}
+@media(forced-colors:active){
+  .refined-editor .caption-list .caption-row.selected-range{border:1px solid Highlight}
+  .refined-editor .caption-list .caption-row.selected-range:focus-visible{outline-offset:-4px}
+  .refined-editor .panel-tool.following{text-decoration:underline 2px Highlight;text-underline-offset:.2em}
+}
 .refined-editor .caption-state-line>span,.refined-editor .risk-reasons>span{
   color:var(--muted);
   background:transparent;
@@ -156,20 +175,24 @@
 .inspector-heading{min-height:52px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--panel)}
 .inspector-heading .panel-heading>strong{font-size:14px;font-weight:650}
 .inspector-heading { position: relative; }
+/* A brief change of the divider acknowledges navigation. The stage rail
+   owns the persistent mark, clear of the first line of scrolling content. */
 .inspector-stage-rule {
   position: absolute;
-  inset-inline-start: 14px;
+  inset-inline: 0;
   bottom: -1px;
-  width: 22px;
-  height: 2px;
-  background: var(--accent);
+  height: 1px;
+  background: var(--stroke);
+  opacity: 0;
+  transform-origin: left;
   pointer-events: none;
 }
 @media (prefers-reduced-motion: no-preference) {
   .inspector-stage-rule { animation: inspector-stage-in var(--studio-motion-in) var(--studio-motion-ease); }
-  @keyframes inspector-stage-in { from { opacity: .2; transform: scaleX(.5); } }
+  @keyframes inspector-stage-in { from { opacity: .85; transform: scaleX(.25); } }
 }
-.inspector-content{flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:14px;scrollbar-width:thin;scrollbar-color:#56605a transparent;scroll-padding-block:12px}
+.inspector-content{flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:14px;scrollbar-width:thin;scroll-padding-block:12px}
+.refined-editor :is(.inspector-content,.caption-list){scrollbar-color:var(--editor-stroke) transparent}
 .inspector-content> :is(.caption-appearance-workspace,.fine-timing,.review-card,.accuracy-card,.timing-card,.controls-card,.export-workspace,.regeneration-dock){margin:0;min-width:0;max-height:none;border:0;border-radius:0;box-shadow:none;padding:0;background:transparent}
 .refined-editor .inspector-content>.review-active{background:transparent}
 .inspector-content .review-card{grid-template-columns:minmax(0,1fr);gap:14px;padding:5px}
@@ -197,7 +220,7 @@
 .review-evidence:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 @media(min-width:1200px){
   .inspector-content:has(>.review-active .review-evidence){scrollbar-gutter:stable}
-  .review-evidence{block-size:clamp(10rem,41dvh,28rem)}
+  .review-evidence{block-size:clamp(10rem,41dvh,20rem)}
 }
 .inspector-content .review-selection{grid-column:1/-1;text-align:start;font-size:13px;line-height:1.5;color:var(--muted);font-variant-numeric:tabular-nums}
 .inspector-content .review-selection b{font-weight:500}
@@ -216,6 +239,8 @@
 .inspector-content .review-caption-empty{color:var(--muted)}
 .inspector-content .review-caption-edit{justify-self:end;display:flex;align-items:center;gap:6px;min-height:36px;padding:0 10px;border:1px solid var(--line);border-radius:8px;font-size:13px;cursor:pointer}
 .inspector-content .review-caption-edit:disabled{opacity:.4;cursor:not-allowed}
+/* The first line sits flush with the scrollable evidence region. */
+.review-evidence .review-caption-edit:focus-visible{outline-offset:-3px}
 .inspector-content .review-reasons{gap:10px;padding-block-end:6px;color:var(--muted)}
 .inspector-content .review-reasons strong{color:var(--editor-warning);font-weight:650}
 .inspector-content .qa-profile-control{margin:6px 0 12px;padding:0;border:0}
@@ -258,7 +283,9 @@
 .editor-timing-dock .timing-hint{margin-bottom:0}
 /* Inspector layout adapts to its container rather than the browser width. */
 .inspector-content .caption-appearance-workspace{gap:12px;container-type:inline-size}
-.inspector-content .caption-appearance-head{flex-wrap:wrap;gap:8px}
+/* Contain the visually hidden heading so its static position can't extend
+   the document beyond the mobile workbench. */
+.inspector-content .caption-appearance-head{position:relative;flex-wrap:wrap;gap:8px}
 .inspector-content .caption-appearance-head>div:first-child>span{font-size:12px;line-height:1.5}
 .inspector-content .appearance-effect-toolbar{justify-content:flex-start}
 .inspector-content .appearance-essential-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
@@ -327,7 +354,7 @@
 }
 @media(max-width:720px){
   .workspace.refined-workspace.has-persistent-recovery .stage-column .media-stage{height:clamp(120px,24dvh,240px)}
-  .workspace.refined-workspace.has-persistent-recovery :is(.inspector-content :is(button,input,textarea,select,summary,canvas),[data-workspace-close]){scroll-margin-top:calc(clamp(120px,24dvh,240px) + 112px)}
+  .workspace.refined-workspace.has-persistent-recovery :is(.inspector-content :is(button,input,textarea,select,summary,canvas,.look-comparison-overlay),[data-workspace-close]){scroll-margin-top:calc(clamp(120px,24dvh,240px) + 112px)}
   /* Native keyboard focus must account for evidence that covers the outer
      scrollport, without adding that padding inside the nested caption list. */
   .editor-workbench{--mobile-preview-height:clamp(240px,45dvh,336px)}
@@ -347,12 +374,19 @@
   .inspector-content .timing-header{position:static}
   .inspector-content .timing-waveform-surface{margin-block:12px}
   /* Include the sticky preview label, toolbar and a small gap above controls. */
-  .editor-workbench .inspector-heading,.editor-workbench .inspector-content :is(button,input,textarea,select,summary,canvas,.word-timing-panel,.appearance-save-state),.editor-workbench .inspector-content .export-checks h3,.editor-workbench .inspector-content .caption-restore-review h3,.editor-workbench [data-workspace-close]{scroll-margin-top:calc(var(--mobile-preview-height) + 110px)}
+  .editor-workbench .inspector-heading,.editor-workbench .inspector-content :is(button,input,textarea,select,summary,canvas,.look-comparison-overlay,.word-timing-panel,.appearance-save-state),.editor-workbench .inspector-content .export-checks h3,.editor-workbench .inspector-content .caption-restore-review h3,.editor-workbench [data-workspace-close]{scroll-margin-top:calc(var(--mobile-preview-height) + 110px)}
+  /* Outside Captions there is no toolbar to reserve above the preview. */
+  .editor-workbench:not(:has(>.editor-toolbar)) .inspector-heading{scroll-margin-top:calc(var(--mobile-preview-height) + 52px)}
+  /* On first entry the lazy tool can still be shorter than the area below
+     the player. Leave enough scroll range to align its heading immediately. */
+  .refined-editor .workspace-inspector:has(.workspace-loading-appearance,.workspace-loading-export){
+    min-height:calc(100dvh - var(--mobile-preview-height) - 52px);
+  }
   .refined-workspace.has-caption-proposal.has-toasts .stage-column .media-stage{height:clamp(120px,24dvh,240px)}
-  .refined-workspace.has-caption-proposal.has-toasts :is(.inspector-content :is(button,input,textarea,select,summary,canvas),[data-workspace-close]){scroll-margin-top:calc(clamp(120px,24dvh,240px) + 112px)}
+  .refined-workspace.has-caption-proposal.has-toasts :is(.inspector-content :is(button,input,textarea,select,summary,canvas,.look-comparison-overlay),[data-workspace-close]){scroll-margin-top:calc(clamp(120px,24dvh,240px) + 112px)}
   /* A pointer action can reveal an inspector target before focus leaves Captions.
      Its margin must not add the same sticky exclusion to the outer padding. */
-  .workspace.refined-workspace .editor-workbench.caption-list-focused :is(.inspector-content :is(button,input,textarea,select,summary,canvas,.word-timing-panel,.appearance-save-state),.inspector-content .export-checks h3,.inspector-content .caption-restore-review h3,[data-workspace-close]){scroll-margin-top:0}
+  .workspace.refined-workspace .editor-workbench.caption-list-focused :is(.inspector-content :is(button,input,textarea,select,summary,canvas,.look-comparison-overlay,.word-timing-panel,.appearance-save-state),.inspector-content .export-checks h3,.inspector-content .caption-restore-review h3,[data-workspace-close]){scroll-margin-top:0}
   .editor-toolbar{align-items:flex-start;min-height:60px;position:sticky;top:0;z-index:8}
   .editor-workbench:not(:has(>.editor-toolbar))>.refined-editor>.stage-column,.editor-toolbar:has(.workspace-tool-strip:empty)+.refined-editor>.stage-column{top:0}
 }
@@ -366,6 +400,8 @@
      heading and playback controls on entry to a pending Review decision. */
   .editor-workbench:has(.review-active .review-approve-next){--mobile-preview-height:clamp(120px,16dvh,240px)}
   .inspector-content .review-card{padding:0;gap:8px}
+  /* Leave room for both rows of navigation above the sticky decisions. */
+  .review-evidence{block-size:clamp(9rem,18dvh,18rem)}
   .refined-editor .inspector-content{padding:12px}
   .refined-editor .inspector-heading{padding:6px 9px;gap:4px}
   .refined-editor .inspector-heading button{padding-inline:6px}
@@ -504,7 +540,7 @@
 .editor-position-presets{display:flex;gap:8px}
 .editor-position-presets>button{flex:1;min-width:0;min-height:72px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;border:1px solid #3a4653;border-radius:8px;background:#172029;color:#d3dde7;font-size:12px;cursor:pointer;padding:10px 4px}
 .editor-position-presets>button:hover{background:#202e3a;border-color:#6a7a89}
-.editor-position-presets>button[aria-pressed=true]{border-color:var(--accent);background:#202917;color:#e6f4c1}
+.editor-position-presets>button[aria-pressed=true]{border-color:var(--control);background:var(--selected);color:var(--text-strong)}
 .editor-position-diagram{display:flex;gap:3px;width:58px;height:24px}
 .editor-position-diagram i{flex:1;border:1px solid #899aaa;border-radius:2px;background:#26333e}
 .editor-position-diagram .is-preview{background:var(--accent);border-color:var(--accent)}

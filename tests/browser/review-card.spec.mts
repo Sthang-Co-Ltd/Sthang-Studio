@@ -175,6 +175,63 @@ test('Edit text shares keyboard focus and list reveal with E without transcript 
   expect(button.scroll).toBeLessThanOrEqual(keyboard.scroll);
 });
 
+for (const approved of [false, true]) test(`Review defers duplicate IDs to per-row approval when the other approval is ${approved}`, async ({ page }) => {
+  const state = await installFixture(page);
+  state.profile.preferences.autosaveDelayMs = 100;
+  const [first, second] = state.projects[0].captions;
+  Object.assign(second, { id: first.id, approved, timingLocked: true });
+  await openProject(page);
+  await enterReview(page);
+  await expect(review(page).locator('.review-approve-next')).toBeDisabled();
+  await expect(review(page)).toContainText('Several captions share this ID');
+  await page.keyboard.press('a');
+  await expect(page.locator('.review-undo-toast')).toHaveCount(0);
+  await page.getByRole('group', { name: 'Caption 1', exact: true }).locator('.row-approve').click();
+  await expect.poll(() => captionWrites(state).length).toBe(1);
+  expect(state.projects[0].captions[0].approved).toBe(true);
+  expect(state.projects[0].captions[1]).toMatchObject({ text: second.text, approved, timingLocked: true });
+});
+
+test('Review never redirects an edit from an approved twin to a pending one', async ({ page }) => {
+  const state = await installFixture(page);
+  const [first, second] = state.projects[0].captions;
+  Object.assign(first, { approved: true, text: 'Reviewed first' });
+  Object.assign(second, { id: first.id, approved: false, text: 'Pending second', timingQuality: 'low' });
+  await openProject(page);
+  await enterReview(page);
+  const pending = page.getByRole('textbox', { name: 'Caption 2 text', exact: true });
+  await expect(pending).toHaveValue('Pending second');
+  await expect(editText(page)).toBeDisabled();
+  await expect(decision(page, 'Improve…')).toBeDisabled();
+  await review(page).locator('.inspector-heading').evaluate((node: HTMLElement) => node.focus({ preventScroll: true }));
+  await page.keyboard.press('e');
+  await expect(pending).not.toBeFocused();
+  await pending.fill('Direct row edit');
+  await pending.press('Tab');
+  await expect.poll(() => captionWrites(state).length).toBe(1);
+  expect(state.projects[0].captions[0]).toMatchObject({ approved: true, text: 'Reviewed first' });
+  expect(state.projects[0].captions[1].text).toBe('Direct row edit');
+});
+
+test('Skip and Previous can cross a pair of pending legacy twins without changing the count', async ({ page }) => {
+  const state = await installFixture(page);
+  const [first, second, third] = state.projects[0].captions;
+  second.id = first.id;
+  third.timingQuality = 'low';
+  await openProject(page);
+  await enterReview(page);
+  await expect(review(page).locator('#review-remaining')).toContainText('3');
+  await decision(page, 'Skip').click();
+  await expect(cardText(page)).toHaveText(third.text);
+  await expect(decision(page, 'Skip')).toBeDisabled();
+  await decision(page, 'Previous').click();
+  await expect(cardText(page)).toHaveText(first.text);
+  await decision(page, 'Skip').press('s');
+  await expect(cardText(page)).toHaveText(third.text);
+  await expect(review(page).locator('#review-remaining')).toContainText('3');
+  expect(captionWrites(state)).toHaveLength(0);
+});
+
 test('row selection, approval, Skip, Previous and Undo show their current target', async ({ page }) => {
   const state = await installFixture(page);
   const captions = state.projects[0].captions;
@@ -406,6 +463,49 @@ test('Review navigation and decisions keep their keyboard order', async ({ page 
   }
 });
 
+test('Khmer Review keeps phone keyboard targets clear of the sticky preview and decisions', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const state = await installFixture(page);
+  state.profile.preferences.interfaceLanguage = 'km';
+  state.projects[0].captions[0].text = 'ឆ្លងកាត់ផ្លូវនៅពេលព្រឹក ពួកយើងជួបគ្នាម្ដងទៀត';
+  await openProject(page);
+  await page.locator('[data-stage=review]').click();
+  await waitForReviewLayout(page);
+  await expect(page.locator('.inspector-heading')).toBeFocused();
+
+  const nav = page.locator('.review-nav-actions');
+  const replay = nav.locator('[aria-keyshortcuts="R"]');
+  const skip = nav.locator('[aria-keyshortcuts="S"]');
+  const autoplay = nav.getByRole('checkbox');
+  expect((await nav.locator('label').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  const hitTest = (el: Element) => {
+    const rect = el.getBoundingClientRect();
+    return [rect.top + 2, rect.bottom - 2].every(y => el.contains(document.elementFromPoint(rect.x + rect.width / 2, y)));
+  };
+  for (const control of [replay, skip, autoplay]) await expect.poll(() => control.evaluate(hitTest)).toBe(true);
+  await page.locator('.review-caption-edit').focus();
+  for (const control of [replay, skip, autoplay]) {
+    if (control === autoplay) {
+      // Simulate browsing back up while Skip owns focus. The next Tab must
+      // reveal the entire label even when its input is inside the viewport.
+      await control.evaluate(input => {
+        const bar = document.querySelector('.review-decision-actions')!.getBoundingClientRect();
+        const box = input.getBoundingClientRect();
+        input.closest('.editor-workbench')!.scrollBy({ top: box.y + box.height / 2 - (bar.y + bar.height / 2), behavior: 'instant' });
+      });
+      expect(await autoplay.evaluate(hitTest)).toBe(false);
+    }
+    await page.keyboard.press('Tab');
+    await expect(control).toBeFocused();
+    await expect.poll(() => control.evaluate(hitTest)).toBe(true);
+  }
+  await expect.poll(() => nav.locator('label').evaluate(hitTest)).toBe(true);
+  const checked = await autoplay.isChecked();
+  await page.keyboard.press('Space');
+  await expect(autoplay).toBeChecked({ checked: !checked });
+});
+
 test('long content leaves the desktop decision bar fully visible at scroll zero', async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   const state = await installFixture(page);
@@ -524,9 +624,10 @@ test('phone long-caption entry pins decisions only while the card is on screen',
 
   await card.evaluate((node) => {
     const port = node.closest('.editor-workbench')!;
-    const bounds = port.getBoundingClientRect();
-    const target = bounds.top + port.clientHeight * 0.45;
-    port.scrollTo({ top: port.scrollTop + node.getBoundingClientRect().top - target, behavior: 'instant' });
+    // Place half the card below the scrollport, independent of the evidence height.
+    const card = node.getBoundingClientRect();
+    const target = port.getBoundingClientRect().bottom - card.height / 2;
+    port.scrollTo({ top: port.scrollTop + card.top - target, behavior: 'instant' });
   });
   const cardBox = (await card.boundingBox())!;
   expect(cardBox.y).toBeLessThan(844);

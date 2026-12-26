@@ -53,7 +53,8 @@ export function WordHighlightPreparation({ view, enabled, actionFocusTarget }: {
   return <section className="word-highlight-preparation" aria-label={t('appearance.highlight.results')}>
     <div role="status">
       {copy && <p className="word-highlight-preparation-note">{copy}</p>}
-      {enabled && !view.running && <p className="word-highlight-preparation-note">{coverage || t('appearance.highlight.noSpokenCaptions')}</p>}
+      {enabled && !view.running && <p className="word-highlight-preparation-note">{coverage
+        ? <strong>{coverage}</strong> : t('appearance.highlight.noSpokenCaptions')}</p>}
     </div>
     {view.status === 'checking' && <div className="word-highlight-preparation-progress">
       <progress aria-label={t('appearance.highlight.progress')} max={Math.max(1, view.total)} value={view.completed}/>

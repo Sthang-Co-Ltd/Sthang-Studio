@@ -122,11 +122,20 @@ controls. This layout does not change caption data, source media or export
 semantics. These controls are included in v0.89.0. See the
 [editor layout contract and release handoff](docs/EDITOR-LAYOUT.md).
 
-In the development checkout, **Compare looks** freezes the displayed frame.
-Switch between **Current** and **Candidate** to compare decoration on the same
-caption sample. **Apply candidate** applies the Look to the project. The main
-video preview shows the final caption layout. Beside each appearance color,
-open its hex value to reuse another color from the project.
+In the development checkout, **Compare looks** pauses on one video frame. The
+main player shows **Preview only** with the selected caption at its actual
+layout size. Choose **Current** or **Candidate**, or hold **Hold to switch**
+with the pointer, Space or Enter for a quick comparison. The smaller sample
+illustrates the decoration. Motion and spoken-word highlighting stay off for
+both stills. **Apply candidate** changes the project’s decoration. **Close
+comparison** or Escape discards the candidate. Either way, ordinary playback
+resumes if it was playing when you opened the comparison. Beside each
+appearance color, open its hex value to reuse another project color.
+
+The development checkout also groups **Word timing** controls around the
+selected word. Use Left and Right on a word to move between words, then Tab to
+reach the controls. Expand **Playhead and nudge step** to set a boundary at
+the playhead or change the step. See [Fine timing](docs/FINE-TIMING.md).
 
 In this development checkout, arrow through font-search results to preview a
 caption and press Enter or select a font to apply it. Accurate preview
@@ -154,6 +163,12 @@ generation or resume playback automatically. Listing and searching use local
 project summaries.
 
 ## Repair export issues by caption
+
+In the development checkout, **Review** counts flagged captions awaiting
+approval. **Export** checks the selected output across the whole draft.
+For example, two caption checks and three word timing checks give a highlighted
+MP4 five suggestions. Plain SRT uses caption timing and shows just the two
+caption checks. Required fixes appear separately as blockers.
 
 Version 0.88 adds **Check before export** with each affected caption's
 text, time, reason and suggested correction. **Go to caption** opens the relevant

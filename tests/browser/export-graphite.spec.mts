@@ -15,6 +15,28 @@ async function widePanel(page: Page) {
   await page.addInitScript(() => localStorage.setItem('sthang:editor-layout:v2', JSON.stringify({ preview: .26, inspector: .44, order: ['preview', 'captions', 'inspector'] })));
 }
 
+test('video export keeps the appearance swatch with its text and keyboard focus clear of Render', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await openExport(page);
+  await page.evaluate(() => document.fonts.ready);
+  const summary = page.locator('.export-appearance-copy span');
+  expect(await summary.evaluate(node => {
+    const swatch = node.querySelector('i')!.getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents(node.lastChild!);
+    const firstLine = text.getClientRects()[0];
+    const footer = document.querySelector('.export-finalize')!.getBoundingClientRect();
+    return swatch.bottom >= firstLine.top && swatch.top <= firstLine.bottom && node.getBoundingClientRect().bottom <= footer.top;
+  })).toBe(true);
+  await page.locator('.export-advanced > summary').focus();
+  await page.keyboard.press('Tab');
+  const edit = page.locator('.export-appearance-summary > button');
+  await expect(edit).toBeFocused();
+  await expect.poll(() => edit.evaluate(button =>
+    button.getBoundingClientRect().bottom + 4 <= document.querySelector('.export-finalize')!.getBoundingClientRect().top
+  )).toBe(true);
+});
+
 test('graphite Export responds to panel width and retains choices and media through resizing and output switches', async ({ page }, info) => {
   await widePanel(page); await openExport(page);
   const workspace = page.locator('.export-workspace'); const grid = workspace.locator('.export-setting-grid');

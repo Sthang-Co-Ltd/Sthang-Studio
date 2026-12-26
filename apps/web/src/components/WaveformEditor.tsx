@@ -226,6 +226,7 @@ export function WaveformEditor({
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const playheadCanvas = useRef<HTMLCanvasElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
+  const pairedAction = useRef<HTMLButtonElement | null>(null);
   const captionEdgesButton = useRef<HTMLButtonElement>(null);
   const canvasHost = useRef<HTMLDivElement | null>(null);
   const samplesRef = useRef<Float32Array | null>(null);
@@ -271,8 +272,11 @@ export function WaveformEditor({
   const maxViewStartMs = Math.max(0, durationMs - viewDurationMs);
   const editLimitMs = mediaDurationMs && Number.isFinite(mediaDurationMs)
     ? (durationMs ? Math.min(durationMs, mediaDurationMs) : mediaDurationMs) : durationMs;
-  const editingDisabled = !selectedCaption || Boolean(selectedCaption.timingLocked) || !editLimitMs;
-  const editReason = selectedCaption?.timingLocked ? t('timing.locked')
+  const preparedTiming = useMemo(() => prepareCaptionTiming(captions, editLimitMs), [captions, editLimitMs]);
+  const { repeatedIds } = preparedTiming;
+  const ambiguous = Boolean(selectedCaption && repeatedIds.has(selectedCaption.id));
+  const editingDisabled = !selectedCaption || ambiguous || Boolean(selectedCaption.timingLocked) || !editLimitMs;
+  const editReason = ambiguous ? t('export.checks.duplicateId') : selectedCaption?.timingLocked ? t('timing.locked')
     : !editLimitMs ? t('timing.waveform.waitForAudio') : '';
   const editableWords = useMemo(() => {
     if (!currentCaption) return [];
@@ -286,15 +290,20 @@ export function WaveformEditor({
   const wordAttention = useMemo(() => currentCaption ? highlightAttention(currentCaption) : 'needs-attention', [currentCaption]);
   const markedWordTiming = hasWordTimingEvidence(currentCaption?.wordTiming);
   const selectedWord = editableWords.find((word) => word.id === selectedWordId) || editableWords[0];
-  const captionEdges = useMemo<WaveformEdgeTarget[]>(() => captions.flatMap((caption) => caption.timingLocked ? [] : [
-    { ownerId: caption.id, edge: 'start' as const, timeMs: caption.startMs, selected: selected.has(caption.id) },
-    { ownerId: caption.id, edge: 'end' as const, timeMs: caption.endMs, selected: selected.has(caption.id) },
-  ]), [captions, selected]);
+  const canShare = (other?: CaptionSegment) => Boolean(other && !other.timingLocked && !repeatedIds.has(other.id));
+  const captionEdges = useMemo<WaveformEdgeTarget[]>(() => captions.flatMap((caption) => {
+    if (caption.timingLocked || repeatedIds.has(caption.id)) return [];
+    const limits = preparedTiming.limits.get(caption.id);
+    const owner = { ownerId: caption.id, selected: selected.has(caption.id) };
+    return [
+      ...(!sharedBoundary || canShare(limits?.previous) ? [{ ...owner, edge: 'start' as const, timeMs: caption.startMs }] : []),
+      ...(!sharedBoundary || canShare(limits?.next) ? [{ ...owner, edge: 'end' as const, timeMs: caption.endMs }] : []),
+    ];
+  }), [captions, selected, sharedBoundary, preparedTiming]);
   const wordEdges = useMemo<WaveformEdgeTarget[]>(() => selectedCaption?.timingLocked ? [] : editableWords.flatMap((word) => word.startMs === null || word.endMs === null ? [] : [
     { ownerId: word.id, edge: 'start' as const, timeMs: word.startMs, selected: word.id === selectedWord?.id },
     { ownerId: word.id, edge: 'end' as const, timeMs: word.endMs, selected: word.id === selectedWord?.id },
   ]), [editableWords, selectedCaption?.timingLocked, selectedWord?.id]);
-  const preparedTiming = useMemo(() => prepareCaptionTiming(captions, editLimitMs), [captions, editLimitMs]);
   const neighbourLimits = preparedTiming.limits.get(selectedCaption?.id || '')
     || { lower: 0, upper: editLimitMs, previous: undefined, next: undefined };
   useLayoutEffect(() => {
@@ -316,7 +325,7 @@ export function WaveformEditor({
       return {
         min: edge === 'start' ? (other?.startMs ?? 0) + 40 : currentCaption.startMs + 40,
         max: edge === 'start' ? currentCaption.endMs - 40 : (other?.endMs ?? editLimitMs) - 40,
-        blocked: !other || Boolean(other.timingLocked),
+        blocked: !canShare(other),
       };
     }
     return {
@@ -328,6 +337,7 @@ export function WaveformEditor({
   const edgeReason = (edge: 'start' | 'end') => {
     if (editingDisabled || drag || !edgeBounds(edge).blocked) return '';
     const other = edge === 'start' ? neighbourLimits.previous : neighbourLimits.next;
+    if (other && repeatedIds.has(other.id)) return t('export.checks.duplicateId');
     return other ? t('timing.waveform.adjoiningLocked')
       : edge === 'start' ? t('timing.waveform.noPreviousCaption') : t('timing.waveform.noNextCaption');
   };
@@ -361,6 +371,13 @@ export function WaveformEditor({
   useEffect(() => {
     if (wordTimingFocus?.captionId === selectedCaption?.id) setSelectedWordId(wordTimingFocus?.wordId ?? null);
   }, [wordTimingFocus, selectedCaption?.id]);
+  // Only the docked waveform has an independent inspector. Do not move the
+  // inline waveform out from under a pointer or a focused mode button.
+  useLayoutEffect(() => {
+    if (!timingDock?.contains(document.activeElement)) return;
+    const target = editMode === 'words' ? '.word-timing-chips .selected, .word-timing-empty' : '.timing-header';
+    host.current?.querySelector(target)?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+  }, [editMode, timingDock, selectedWord?.id, drag?.wordId]);
   useLayoutEffect(() => {
     if (editMode === 'caption' && captionEdgesButton.current) onTimingControlReady?.(captionEdgesButton.current);
   }, [editMode, timingDock, onTimingControlReady]);
@@ -614,7 +631,7 @@ export function WaveformEditor({
           if (energy < 0.055) continue;
           const y = 22 + (bands - 1 - band) / bands * 105;
           const alpha = Math.min(0.82, energy * 1.05);
-          ctx.fillStyle = `rgba(215,255,79,${alpha})`;
+          ctx.fillStyle = `rgba(139,158,174,${alpha})`;
           ctx.fillRect(x, y, 2, Math.ceil(106 / bands) + 1);
         }
       }
@@ -623,7 +640,8 @@ export function WaveformEditor({
       const endIndex = Math.ceil(viewEndMs / durationMs * samples.length);
       const samplesPerPixel = Math.max(1, (endIndex - startIndex) / width);
       const middle = 80;
-      ctx.strokeStyle = '#aacf3b';
+      // Separate the audio envelope from the lime cursor at full amplitude.
+      ctx.strokeStyle = '#71808b';
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let x = 0; x < width; x += 1) {
@@ -634,7 +652,7 @@ export function WaveformEditor({
         ctx.lineTo(x + 0.5, middle + max * 54);
       }
       ctx.stroke();
-      ctx.strokeStyle = '#2b331b';
+      ctx.strokeStyle = '#39434d';
       ctx.beginPath(); ctx.moveTo(0, middle + 0.5); ctx.lineTo(width, middle + 0.5); ctx.stroke();
     }
 
@@ -643,14 +661,17 @@ export function WaveformEditor({
       const x1 = timeToX(caption.startMs);
       const x2 = timeToX(caption.endMs);
       const isSelected = selected.has(caption.id);
-      ctx.fillStyle = isSelected ? 'rgba(215,255,79,.15)' : caption.approved ? 'rgba(87,190,132,.08)' : 'rgba(126,138,154,.055)';
+      const editable = isSelected && editMode === 'caption' && !caption.timingLocked && !repeatedIds.has(caption.id);
+      ctx.fillStyle = isSelected ? 'rgba(137,167,202,.25)' : caption.approved ? 'rgba(87,190,132,.08)' : 'rgba(126,138,154,.055)';
       ctx.fillRect(x1, 142, Math.max(2, x2 - x1), 32);
-      ctx.strokeStyle = caption.timingLocked ? '#e7b95d' : isSelected ? '#d7ff4f' : '#48505b';
+      ctx.strokeStyle = caption.timingLocked ? '#e7b95d' : editable ? '#d7ff4f' : isSelected ? '#aeb6c0' : '#48505b';
       ctx.lineWidth = isSelected ? 2 : 1;
       ctx.strokeRect(x1 + 0.5, 142.5, Math.max(1, x2 - x1 - 1), 31);
-      if (isSelected) {
+      if (editable) {
+        const limits = preparedTiming.limits.get(caption.id);
         for (const x of [x1, x2]) {
-          ctx.fillStyle = caption.timingLocked ? '#e7b95d' : '#d7ff4f';
+          if (sharedBoundary && !canShare(x === x1 ? limits?.previous : limits?.next)) continue;
+          ctx.fillStyle = '#d7ff4f';
           ctx.fillRect(x - 4, 139, 8, 38);
           ctx.strokeStyle = 'rgba(215,255,79,.55)';
           ctx.beginPath(); ctx.moveTo(x, 22); ctx.lineTo(x, 138); ctx.stroke();
@@ -659,7 +680,7 @@ export function WaveformEditor({
       if (x2 - x1 > 35) {
         ctx.save();
         ctx.beginPath(); ctx.rect(Math.max(0, x1 + 8), 144, Math.max(0, Math.min(width, x2 - 8) - Math.max(0, x1 + 8)), 28); ctx.clip();
-        ctx.fillStyle = isSelected ? '#ecf6ce' : '#adb5c0';
+        ctx.fillStyle = isSelected ? '#f0f2f5' : '#adb5c0';
         ctx.font = '12px "Noto Sans Khmer", sans-serif';
         ctx.fillText(caption.text, Math.max(0, x1 + 8), 163);
         ctx.restore();
@@ -691,12 +712,12 @@ export function WaveformEditor({
         const x2 = timeToX(word.endMs);
         const activeWord = word.id === selectedWord?.id;
         const tentative = word.needsReview || word.source === 'estimated';
-        ctx.fillStyle = tentative ? 'rgba(112,76,25,.92)' : activeWord ? '#314619' : '#151e29';
+        ctx.fillStyle = tentative ? 'rgba(112,76,25,.92)' : activeWord ? '#363f4a' : '#151e29';
         ctx.fillRect(x1, 100, Math.max(2, x2 - x1), 33);
         ctx.strokeStyle = tentative ? '#f0c179' : activeWord ? '#d7ff4f' : '#8d9aa9';
         ctx.lineWidth = activeWord ? 2 : 1;
         ctx.strokeRect(x1 + .5, 100.5, Math.max(1, x2 - x1 - 1), 32);
-        if (activeWord) for (const x of [x1, x2]) {
+        if (activeWord && !currentCaption.timingLocked && !ambiguous && !validCandidate) for (const x of [x1, x2]) {
           ctx.fillStyle = '#d7ff4f'; ctx.fillRect(x - 4, 98, 8, 36);
         }
         ctx.save();
@@ -708,7 +729,7 @@ export function WaveformEditor({
       }
     }
 
-  }, [timingDock, width, durationMs, loading, memoryKey, mode, spectrum, peaks, viewStartMs, viewDurationMs, viewEndMs, drawnCaptions, tokens, selected, currentCaption, editMode, showReferenceWords, selectedWord?.id]);
+  }, [timingDock, width, durationMs, loading, memoryKey, mode, spectrum, peaks, viewStartMs, viewDurationMs, viewEndMs, drawnCaptions, tokens, selected, currentCaption, editMode, showReferenceWords, selectedWord?.id, validCandidate, sharedBoundary, preparedTiming, ambiguous]);
 
   // The moving cursor has its own transparent layer; it never invalidates the
   // expensive waveform/spectrum, word anchors, or caption background drawing.
@@ -765,7 +786,7 @@ export function WaveformEditor({
     let next: WaveformHover | null = null;
     if (editMode === 'words' && y >= 96 && y < 136 && selectedCaption) {
       const hit = hitWordEdges(time, event.pointerType);
-      if (!selectedCaption.timingLocked && !validCandidate) {
+      if (!selectedCaption.timingLocked && !ambiguous && !validCandidate) {
         if (hit.target) next = { kind: 'edge', lane: 'word', ownerId: hit.target.ownerId, edge: hit.target.edge, timeMs: hit.target.timeMs };
         else if (!hit.ambiguous) {
           const body = editableWords.find((word) => word.startMs !== null && word.endMs !== null && time >= word.startMs && time < word.endMs);
@@ -776,8 +797,8 @@ export function WaveformEditor({
       const hit = hitCaptionEdges(time, event.pointerType);
       if (hit.target) next = { kind: 'edge', lane: 'caption', ownerId: hit.target.ownerId, edge: hit.target.edge, timeMs: hit.target.timeMs };
       else if (!hit.ambiguous) {
-        const body = captions.find((caption) => selected.has(caption.id) && !caption.timingLocked && time >= caption.startMs && time < caption.endMs)
-          || captions.find((caption) => !caption.timingLocked && time >= caption.startMs && time < caption.endMs);
+        const body = captions.find((caption) => selected.has(caption.id) && !caption.timingLocked && !repeatedIds.has(caption.id) && time >= caption.startMs && time < caption.endMs)
+          || captions.find((caption) => !caption.timingLocked && !repeatedIds.has(caption.id) && time >= caption.startMs && time < caption.endMs);
         if (body) next = { kind: 'move', lane: 'caption', ownerId: body.id };
       }
     }
@@ -808,6 +829,8 @@ export function WaveformEditor({
     const stack = history.current[direction];
     const entry = stack.at(-1);
     if (!entry) return;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLButtonElement && focused.closest('.timing-history')) pairedAction.current = focused;
     const before = direction === 'undo' ? entry.after : entry.before;
     const after = direction === 'undo' ? entry.before : entry.after;
     if (commit({ before, after, guards: entry.guards }, false)) {
@@ -843,9 +866,19 @@ export function WaveformEditor({
     lastDragX.current = event.clientX;
     setDragPreview(previewForPointer(gesture, event.clientX, event.shiftKey).after);
   };
-  const navigateCaption = (delta: number) => {
+  // Reaching the end of the caption list or undo history can disable the
+  // focused button. Keep focus in its pair if it would drop to the page.
+  useLayoutEffect(() => {
+    const button = pairedAction.current;
+    pairedAction.current = null;
+    if (button?.disabled && button.isConnected && (document.activeElement === button || document.activeElement === document.body)) {
+      button.parentElement?.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
+    }
+  });
+  const navigateCaption = (delta: number, button: HTMLButtonElement) => {
     const next = captions[clamp(captionIndex + delta, 0, captions.length - 1)];
     if (!next) return;
+    pairedAction.current = document.activeElement === button ? button : null;
     onStopPreview(); onSelect(next.id); onSeek(next.startMs); focusCaption(next);
   };
   const audition = (part: 'caption' | 'start' | 'end') => {
@@ -912,7 +945,7 @@ export function WaveformEditor({
 
   const showOverview = !loading && !loadError && durationMs > 0;
   let trimReadout = null;
-  if (import.meta.env.DEV && drag && !drag.wordId && drag.edge !== 'move') {
+  if (drag && !drag.wordId && drag.edge !== 'move') {
     const field = drag.edge === 'start' ? 'startMs' : 'endMs';
     const preview = dragPreview?.find((caption) => caption.id === drag.captionId) ?? drag.before;
     const time = preview[field];
@@ -927,6 +960,12 @@ export function WaveformEditor({
       })}
     </div>;
   }
+  const nudgeStep = <label>{t('timing.waveform.step')}
+    <select aria-label={t(editMode === 'words' ? 'timing.waveform.wordNudgeStep' : 'timing.waveform.captionNudgeStep')}
+      value={stepMs} onChange={(event) => setStepMs(Number(event.target.value))}>
+      {[10, 50, 100].map((value) => <option key={value} value={value}>{value} ms</option>)}
+    </select>
+  </label>;
   const waveform = <div className="timing-waveform-surface">
     <div className="timing-waveform-toolbar">
       <div className="timing-mode-switch" role="group" aria-label={t('timing.waveform.mode')}>
@@ -993,7 +1032,7 @@ export function WaveformEditor({
             setFollow(false); onStopPreview();
             if (word) {
               setSelectedWordId(word.id);
-              if (!selectedCaption.timingLocked && !validCandidate) {
+              if (!selectedCaption.timingLocked && !ambiguous && !validCandidate) {
                 event.currentTarget.setPointerCapture(event.pointerId);
                 const gesture: DragState = { captionId: selectedCaption.id, edge: wordEdge?.edge || 'move', wordId: word.id, before: selectedCaption, basis: captions, prepared: preparedTiming, options: {}, originMs: value, originX: event.clientX, pointerId: event.pointerId };
                 dragRef.current = gesture; setDrag(gesture); setDragPreview([selectedCaption]);
@@ -1009,7 +1048,7 @@ export function WaveformEditor({
           const target = boundary?.caption || bodyCaption;
           setFollow(false);
           onStopPreview();
-          if (target && !target.timingLocked && editMode === 'caption') {
+          if (target && !target.timingLocked && !repeatedIds.has(target.id) && editMode === 'caption') {
             event.currentTarget.setPointerCapture(event.pointerId);
             lastDragX.current = event.clientX;
             focusIdentity.current = `${memoryKey}:${target.id}`;
@@ -1072,21 +1111,23 @@ export function WaveformEditor({
 
   return <section className="waveform-card fine-timing" ref={host} aria-label={t('timing.waveform.title')}>
     <div className="timing-header">
-      <div className="timing-caption-nav">
-        <strong>{selectedCaption ? t('timing.waveform.captionNumber', { number: captionIndex + 1, total: captions.length }) : t('timing.waveform.selectCaption')}</strong>
-        <div className="timing-caption-actions" role="group" aria-label={t('timing.waveform.navigation')}>
-          <button aria-label={t('timing.waveform.previousCaption')} disabled={captionIndex <= 0} onClick={() => navigateCaption(-1)}><ChevronLeft size={16}/><span>{t('timing.waveform.previous')}</span></button>
-          <button aria-label={t('timing.waveform.nextCaption')} disabled={captionIndex < 0 || captionIndex >= captions.length - 1} onClick={() => navigateCaption(1)}><span>{t('timing.waveform.next')}</span><ChevronRight size={16}/></button>
+      <div className="timing-navigation">
+        <div className="timing-caption-nav">
+          <strong>{selectedCaption ? t('timing.waveform.captionNumber', { number: captionIndex + 1, total: captions.length }) : t('timing.waveform.selectCaption')}</strong>
+          <div className="timing-caption-actions" role="group" aria-label={t('timing.waveform.navigation')}>
+            <button aria-label={t('timing.waveform.previousCaption')} disabled={captionIndex <= 0} onClick={event => navigateCaption(-1, event.currentTarget)}><ChevronLeft size={16}/><span>{t('timing.waveform.previous')}</span></button>
+            <button aria-label={t('timing.waveform.nextCaption')} disabled={captionIndex < 0 || captionIndex >= captions.length - 1} onClick={event => navigateCaption(1, event.currentTarget)}><span>{t('timing.waveform.next')}</span><ChevronRight size={16}/></button>
+          </div>
+        </div>
+        <div className="timing-transport">
+          <button className="timing-primary" disabled={!currentCaption || !editLimitMs || Boolean(drag)} onClick={() => audition('caption')} data-tooltip={t('timing.waveform.replayTooltip')} data-tooltip-shortcut="R"><Play size={15}/>{t('timing.waveform.replay')}</button>
+          <button onClick={onStopPreview} data-tooltip={t('timing.waveform.stopTooltip')}><Square size={14}/>{t('timing.waveform.stop')}</button>
+          <label className="timing-loop"><input type="checkbox" checked={loop} onChange={(event) => { setLoop(event.target.checked); onStopPreview(); }}/>{t('timing.waveform.loop')}</label>
         </div>
       </div>
-      <div className="timing-transport">
-        <button className="timing-primary" disabled={!currentCaption || !editLimitMs || Boolean(drag)} onClick={() => audition('caption')} data-tooltip={t('timing.waveform.replayTooltip')} data-tooltip-shortcut="R"><Play size={15}/>{t('timing.waveform.replay')}</button>
-        <button onClick={onStopPreview} data-tooltip={t('timing.waveform.stopTooltip')}><Square size={14}/>{t('timing.waveform.stop')}</button>
-        <label className="timing-loop"><input type="checkbox" checked={loop} onChange={(event) => { setLoop(event.target.checked); onStopPreview(); }}/>{t('timing.waveform.loop')}</label>
-        <div className="timing-history">
-          <button disabled={!canUndo || Boolean(drag)} onClick={() => restore('undo')} data-tooltip={t('timing.waveform.undoTooltip')} data-tooltip-shortcut="Ctrl Z"><Undo2 size={15}/>{t('timing.waveform.undo')}</button>
-          <button disabled={!canRedo || Boolean(drag)} onClick={() => restore('redo')} data-tooltip={t('timing.waveform.redoTooltip')} data-tooltip-shortcut="Ctrl Shift Z"><Redo2 size={15}/>{t('timing.waveform.redo')}</button>
-        </div>
+      <div className="timing-history">
+        <button disabled={!canUndo || Boolean(drag)} onClick={() => restore('undo')} data-tooltip={t('timing.waveform.undoTooltip')} data-tooltip-shortcut="Ctrl Z"><Undo2 size={15}/>{t('timing.waveform.undo')}</button>
+        <button disabled={!canRedo || Boolean(drag)} onClick={() => restore('redo')} data-tooltip={t('timing.waveform.redoTooltip')} data-tooltip-shortcut="Ctrl Shift Z"><Redo2 size={15}/>{t('timing.waveform.redo')}</button>
       </div>
     </div>
     <div className="timing-selection">
@@ -1114,7 +1155,7 @@ export function WaveformEditor({
       </div>
       <p className="timing-hint">{sharedBoundary ? t('timing.waveform.sharedBoundaryHelp') : allowOverlap ? t('timing.waveform.overlapHelp') : t('timing.waveform.neighborHelp')}</p>
       <div className="timing-move-controls">
-        <label>{t('timing.waveform.step')}<select aria-label={t('timing.waveform.captionNudgeStep')} value={stepMs} onChange={(event) => setStepMs(Number(event.target.value))}>{[10, 50, 100].map((value) => <option key={value} value={value}>{value} ms</option>)}</select></label>
+        {nudgeStep}
         <button disabled={editingDisabled || Boolean(drag) || currentCaption.startMs <= (allowOverlap ? 0 : neighbourLimits.lower)} onClick={() => edit('move', -stepMs)} aria-describedby={editReason ? unavailableId : undefined} data-tooltip={editReason || t('timing.waveform.moveEarlierTooltip')} data-tooltip-shortcut={editingDisabled ? undefined : 'Alt ←'}>{t('timing.waveform.moveEarlier')}</button>
         <button disabled={editingDisabled || Boolean(drag) || currentCaption.endMs >= (allowOverlap ? editLimitMs : neighbourLimits.upper)} onClick={() => edit('move', stepMs)} aria-describedby={editReason ? unavailableId : undefined} data-tooltip={editReason || t('timing.waveform.moveLaterTooltip')} data-tooltip-shortcut={editingDisabled ? undefined : 'Alt →'}>{t('timing.waveform.moveLater')}</button>
         <span className="timing-duration">{t('timing.waveform.duration', { seconds: ((currentCaption.endMs - currentCaption.startMs) / 1000).toFixed(3) })}</span>
@@ -1122,8 +1163,9 @@ export function WaveformEditor({
       {captions.some((caption) => caption.id !== currentCaption.id && caption.startMs < currentCaption.endMs && caption.endMs > currentCaption.startMs)
         && <p className="timing-lock-status">{t('timing.waveform.overlapping')}</p>}
     </>}
-    {selectedCaption && editMode === 'words' && <WordTimingPanel key={selectedCaption.id} caption={selectedCaption} selectedWordId={selectedWordId}
-      playheadMs={playheadMs} stepMs={stepMs} disabled={Boolean(drag)} syncDisabled={syncDisabled} loop={loop}
+    {ambiguous && editMode === 'words' && <p className="timing-lock-status">{t('editor.captions.ambiguousWordTiming')}</p>}
+    {selectedCaption && !ambiguous && editMode === 'words' && <WordTimingPanel key={selectedCaption.id} caption={selectedCaption} selectedWordId={selectedWordId}
+      playheadMs={playheadMs} stepMs={stepMs} nudgeStep={nudgeStep} disabled={Boolean(drag)} syncDisabled={syncDisabled} loop={loop}
       onSelectWord={setSelectedWordId} onChange={(before, after) => commit({ before: [before], after: [after] })} onSync={onSyncWords} onNextWordTimingIssue={onNextWordTimingIssue}
       captionContext={captions} onApplyEdgeRepair={commit}
       onCandidatePreview={(basis, preview, repair) => {
@@ -1132,7 +1174,7 @@ export function WaveformEditor({
         onWordPreview(basis.id, change);
       }}
       onPreview={onPreview} onStopPreview={onStopPreview} onOpenAppearance={onOpenAppearance} onEditText={onEditCaptionText} onWordControlReady={onTimingControlReady}/>}
-    {editMode === 'words' && <div className="timing-move-controls"><label>{t('timing.waveform.step')}<select aria-label={t('timing.waveform.wordNudgeStep')} value={stepMs} onChange={(event) => setStepMs(Number(event.target.value))}>{[10, 50, 100].map((value) => <option key={value} value={value}>{value} ms</option>)}</select></label></div>}
+    {editMode === 'words' && !selectedCaption && <div className="timing-move-controls">{nudgeStep}</div>}
     <details className="timing-options" onToggle={(event) => {
       const section = event.currentTarget;
       const inspector = section.closest('.inspector-content');

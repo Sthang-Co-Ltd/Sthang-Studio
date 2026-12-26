@@ -26,6 +26,44 @@ async function waveformPoint(page: Page, timeMs: number, durationMs: number, y: 
   return { canvas, box, x: box.x + timeMs / durationMs * box.width, y: box.y + y };
 }
 
+test('a legacy twin cannot be retimed through Fine timing, even with a locked second row', async ({ page }) => {
+  const project = state.projects[0];
+  const [first, second] = project.captions;
+  Object.assign(second, { id: first.id, timingLocked: true, approved: true });
+  const original = structuredClone(project.captions);
+  await openTiming(page);
+  await expect(page.getByLabel('Fine timing end', { exact: true })).toBeDisabled();
+  await expect(page.locator('.timing-lock-status').first()).toContainText('Several captions share this ID');
+  const { canvas, x, y } = await waveformPoint(page, 1000, 2500, 158);
+  await page.mouse.move(x, y);
+  await expect(canvas).not.toHaveClass(/hover-edge/);
+  await page.mouse.down();
+  await page.mouse.move(x - 42, y, { steps: 4 });
+  await page.mouse.up();
+  await page.getByRole('button', { name: 'Word timing', exact: true }).click();
+  await expect(page.locator('.timing-lock-status').first()).toContainText('Word timing is unavailable');
+  expect(project.captions).toEqual(original);
+  expect(state.requests.filter(r => r.method === 'PUT' && r.path.endsWith('/captions'))).toHaveLength(0);
+});
+
+test('shared mode removes the grip and hover target beside a locked neighbour', async ({ page }) => {
+  Object.assign(state.projects[0].captions[1], { timingLocked: true });
+  await openTiming(page);
+  const { canvas, x, y } = await waveformPoint(page, 1000, 2500, 158);
+  const grip = () => canvas.evaluate((node: HTMLCanvasElement) => {
+    const [r, g, b] = node.getContext('2d')!.getImageData(Math.round(node.width * 1000 / 2500) + 2,
+      Math.round(158 * node.height / 184), 1, 1).data;
+    return g > 220 && r > 180 && b < 110;
+  });
+  await expect.poll(grip).toBe(true);
+  await page.locator('details.timing-options > summary').click();
+  await page.getByLabel('Move adjoining edge too', { exact: true }).check();
+  await expect(page.getByLabel('Fine timing end', { exact: true })).toBeDisabled();
+  await expect.poll(grip).toBe(false);
+  await page.mouse.move(x, y);
+  await expect(canvas).not.toHaveClass(/hover-edge/);
+});
+
 test('a nearby caption edge has a clear hover affordance, keeps drag delta, and Escape cancels', async ({ page }) => {
   await openTiming(page);
   const { canvas, box, x, y } = await waveformPoint(page, 200, 2500, 158);
@@ -95,6 +133,17 @@ test('word boundaries gain the same forgiving targets without shifting neighbori
   await openTiming(page, true);
   await page.getByRole('button', { name: 'Full clip', exact: true }).click();
   const { canvas, box, x, y } = await waveformPoint(page, 200, 4000, 116);
+  // The first word and caption share a start. Only the editable lane
+  // should draw a lime grip across that boundary, independent of playback.
+  await expect.poll(() => canvas.evaluate((node: HTMLCanvasElement) => {
+    const context = node.getContext('2d')!;
+    const start = Math.round(node.width * 200 / 4000);
+    const grip = (y: number) => {
+      const [r, g, b] = context.getImageData(start, Math.round(y * node.height / 184), 1, 1).data;
+      return g > 220 && r > 180 && b < 110;
+    };
+    return { word: grip(116), caption: grip(158) };
+  })).toEqual({ word: true, caption: false });
   await page.mouse.move(x + 11, y);
   await expect(canvas).toHaveClass(/hover-edge/);
   await page.mouse.down();

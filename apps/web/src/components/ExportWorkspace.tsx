@@ -19,13 +19,13 @@ import { FileText, Film, HardDrive, LoaderCircle, Palette, RefreshCw, Save, Shie
 import { api } from '../api';
 import { ExportHistory, useExportHistory } from './ExportHistory';
 import type { AppearanceReconciliation } from '../caption-appearance-reconciliation';
-import { CaptionHandoffPanel } from './CaptionHandoffPanel';
+import { CaptionHandoffPanel, captionFormatBadge } from './CaptionHandoffPanel';
 import { CaptionLayerCard } from './CaptionLayerCard';
 import { CaptionRestoreReview, type CaptionRestoreReviewState } from './CaptionRestoreReview';
 import type { CaptionFileFormat } from '../caption-handoff-client';
 import type { ReviewIssue } from '../review';
 import type { ExportWorkspaceSession } from '../export-session';
-import { buildExportCaptionIssues, exportLayoutKey, layoutIssueKey, type ExportCheckIssue, type ExportRepairTarget } from '../export-checks';
+import { buildExportCaptionIssues, exportLayoutKey, layoutIssueKey, videoTimingCollapses, type ExportCheckIssue, type ExportRepairTarget } from '../export-checks';
 import { ExportChecksPanel, type ExportLayoutState } from './ExportChecksPanel';
 import type { StudioConfirmOptions } from './ConfirmationDialog';
 import './video-export.css';
@@ -360,13 +360,12 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
         : currentLayout?.result?.status === 'passed' ? 'passed'
           : layoutCheck ? 'stale' : 'unchecked';
   const unavailableIssues = currentLayout?.result?.status === 'unavailable' ? currentLayout.result.issues : undefined;
-  const layoutMessage = currentLayout?.error || (layoutState === 'stale' && layoutCheck?.result?.status === 'blocked'
-      ? t('export.workspace.staleLayoutHelp') : undefined);
 
   const history = useExportHistory(project, activeExportJob?.id);
   const fileDurationMs = history.fileDurationMs;
   const captionIssues = useMemo(() => buildExportCaptionIssues({ captions: project.captions, reviewIssues, format: selectedFormat,
     appearance, durationMs: fileDurationMs }), [project.captions, reviewIssues, selectedFormat, appearance, fileDurationMs]);
+  const selectedFormatBlocked = captionIssues.some((issue) => issue.severity === 'blocker');
   const invalidCaptionFiles = useMemo(() => buildExportCaptionIssues({ captions: project.captions, reviewIssues: [], format: 'srt',
     appearance, durationMs: fileDurationMs }).some((issue) => issue.severity === 'blocker'), [project.captions, appearance, fileDurationMs]);
   const checkIssues = useMemo(() => {
@@ -374,6 +373,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
     const existingIds = new Set(project.captions.map((caption) => caption.id));
     const native: ExportCheckIssue[] = checksAppearance && layoutCheck?.result?.status === 'blocked'
       ? layoutCheck.result.issues.flatMap((issue, index) => {
+        if (issue.code === 'no-visible-captions' && captionIssues.some(row => row.id === 'caption-required')) return [];
         const captionIds = issue.captionIds.filter((id) => existingIds.has(id));
         if (issue.captionIds.length && !captionIds.length) return [];
         const key = layoutIssueKey(issue);
@@ -390,14 +390,19 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
       remedy: t('export.workspace.fontRemedy'), captionIds: [], repair: 'appearance' });
     return [...native, ...captionIssues];
   }, [checksAppearance, layoutCheck, layoutKey, project.captions, appearanceFontUnavailable, appearance, captionIssues, t]);
+  const layoutMessage = currentLayout?.error || (layoutState === 'stale' && checkIssues.some(row => row.id.startsWith('layout:previous:'))
+    ? t('export.workspace.staleLayoutHelp') : undefined);
   const nativeLayoutBlocked = checksAppearance && currentLayout?.result?.status === 'blocked';
   const waitingForVideoSettings = loadingProfile && !session.settingsHydrated;
   const hasCaptionText = project.captions.some((caption) => caption.text.trim());
+  const layerTimingIndex = useMemo(() => videoProject && outputMode === 'captions' ? project.captions.findIndex(videoTimingCollapses) : -1,
+    [videoProject, outputMode, project.captions]);
   const exportBlocked = Boolean(!videoProject || !capabilities?.supported || !codecAvailable || loadingCapabilities || loadingAppearance
     || waitingForVideoSettings || appearanceSaveBlocked || appearanceFontUnavailable || nativeLayoutBlocked || saveBlocked
-    || activeExportJob || busy || startingExport || checkingLayoutKey || !hasCaptionText);
+    || activeExportJob || busy || startingExport || checkingLayoutKey || selectedFormatBlocked);
   const layerBlockedReason = activeExportJob ? t('export.workspace.alreadyRunning')
     : !hasCaptionText ? t('export.handoff.layerNoCaptions')
+    : layerTimingIndex !== -1 ? t('export.handoff.layerTiming', { position: layerTimingIndex + 1 })
     : saveBlocked ? t('export.checks.savedConflict')
     : appearanceError === 'save' ? t('export.workspace.appearanceSaveError')
     : appearanceError ? t('export.handoff.layerAppearanceUnavailable')
@@ -644,6 +649,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
     {!videoProject && <p className="export-mode-help">{t('export.workspace.audioOnly')}</p>}
 
     {!showingCaptionImport && <ExportChecksPanel key={selectedFormat} captions={project.captions} issues={checkIssues} onRepair={onRepair} headingRef={checksHeading}
+      output={selectedFormat === 'video' ? 'MP4' : captionFormatBadge(selectedFormat)}
       supportAction={videoProject && outputMode === 'video' ? <button className="export-support-recheck" onClick={() => { if (!loadingCapabilities) void loadCapabilities(true); }} aria-disabled={loadingCapabilities || undefined} aria-busy={loadingCapabilities || undefined} aria-label={t('export.workspace.recheckSupportLabel')} title={t('export.workspace.recheckSupportLabel')}><RefreshCw className={loadingCapabilities ? 'spin' : ''} size={14}/>{t('export.workspace.recheckSupport')}</button> : undefined}
       unsaved={unsaved} saveBlocked={saveBlocked}
       appearancePending={checksAppearance && loadingAppearance}
@@ -674,7 +680,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
       : <CaptionHandoffPanel project={project} busy={busy} onExport={onExportCaptions} downloadFocusTarget={captionOutput} onImport={importCaptionData}
           session={session.handoff} onSessionChange={(handoff) => onSessionChange((current) => ({ ...current, handoff }))}
           saveBlocked={saveBlocked} invalidCaptions={invalidCaptionFiles}
-          selectedFormatBlocked={captionIssues.some((issue) => issue.severity === 'blocker')}
+          selectedFormatBlocked={selectedFormatBlocked}
           styledLayoutBlocked={Boolean(loadingAppearance || appearanceFontUnavailable || nativeLayoutBlocked || appearanceSaveBlocked)}
           captionLayer={videoProject ? <CaptionLayerCard project={project} appearance={appearanceState}
             activeJob={activeExportJob?.type === 'export-caption-layer' ? activeExportJob : undefined}

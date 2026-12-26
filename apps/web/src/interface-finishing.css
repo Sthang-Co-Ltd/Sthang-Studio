@@ -17,9 +17,9 @@
 .studio-tooltip kbd{flex:none;border:1px solid #637184;border-radius:4px;padding:1px 5px;color:#e4eaf0;font-family:inherit;font-size:11px;line-height:1.4;white-space:nowrap}
 @keyframes studio-tooltip-in{from{opacity:0}to{opacity:1}}
 
-/* Local background covers move with the content; the faint shadows stay at
-   the scrollport edges. No observer, overlay, masks, or layout space needed. */
-:is(.inspector-content,.history-list,.job-list,.correction-list,.ai-settings-body,.profile-body,.doctor-body,.find-preview,.update-content){
+/* These covers must match their sheet. The transparent editor inspector
+   uses its own header divider and native scrollbar, including at rest. */
+:is(.history-list,.job-list,.correction-list,.ai-settings-body,.profile-body,.doctor-body,.find-preview,.update-content){
   --scroll-cue-surface:#0d1014;
   background-image:linear-gradient(var(--scroll-cue-surface) 55%,transparent),linear-gradient(to top,var(--scroll-cue-surface) 55%,transparent),radial-gradient(farthest-side at 50% 0,#0007,transparent),radial-gradient(farthest-side at 50% 100%,#0007,transparent);
   background-position:center top,center bottom,center top,center bottom;

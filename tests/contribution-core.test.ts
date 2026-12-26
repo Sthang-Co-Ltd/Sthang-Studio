@@ -71,6 +71,8 @@ test('approval creates one stable candidate only for post-consent generated-capt
   assert.equal(first[0].correctedText, 'ត្រូវណាស់');
   assert.deepEqual(first[0].correctionEventIds, ['e1', 'e2']);
   assert.equal(first[0].id, second[0].id);
+  assert.deepEqual(approvedContributionCandidates({ ...input, before: [...before, ...before] }), []);
+  assert.deepEqual(approvedContributionCandidates({ ...input, after: [...after, ...after] }), []);
 });
 
 test('pre-consent, formatting-only, and manually-authored corrections are excluded', () => {

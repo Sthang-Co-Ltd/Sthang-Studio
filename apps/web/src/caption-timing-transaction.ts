@@ -1,4 +1,5 @@
 import type { CaptionSegment } from '@kcs/shared';
+import { repeatedCaptionIds } from './caption-selection';
 import type { MessageKey, MessageParams } from './i18n/types';
 import { editCaptionTiming, MIN_CAPTION_MS, sameTimingRevision, type TimingEditKind } from './timing-edit';
 
@@ -32,6 +33,7 @@ export interface CaptionTimingGestureBasis {
 /** Explicitly owned by an immutable render/gesture basis; never cache mutable callers globally. */
 export interface PreparedCaptionTiming extends CaptionTimingGestureBasis {
   readonly limits: ReadonlyMap<string, CaptionNeighborLimit>;
+  readonly repeatedIds: ReadonlySet<string>;
 }
 
 const timingLimits = {
@@ -75,7 +77,8 @@ export function captionNeighborLimitMap(captions: readonly CaptionSegment[], dur
 }
 
 export function prepareCaptionTiming(captions: readonly CaptionSegment[], durationMs: number): PreparedCaptionTiming {
-  return { captions, durationMs, limits: captionNeighborLimitMap(captions, durationMs) };
+  const limits = captionNeighborLimitMap(captions, durationMs);
+  return { captions, durationMs, limits, repeatedIds: repeatedCaptionIds(captions, limits) };
 }
 
 /** A pointer preview owns its collision geometry, not later saved timing.
@@ -132,7 +135,13 @@ function overlap(a: CaptionSegment, b: CaptionSegment) {
 }
 
 export function timingTransactionMatches(captions: readonly CaptionSegment[], { before, after, guards }: CaptionTimingTransaction) {
-  if (![...before, ...(guards ?? [])].every((cue) => sameTimingRevision(captions.find((item) => item.id === cue.id), cue))) return false;
+  // A transaction replaces rows by ID. A first-match check would also update
+  // a locked twin in a legacy draft, including during replay of Undo or Redo.
+  for (const cue of [...before, ...(guards ?? [])]) {
+    const index = captions.findIndex(item => item.id === cue.id);
+    if (index < 0 || !sameTimingRevision(captions[index], cue)) return false;
+    for (let i = index + 1; i < captions.length; i++) if (captions[i].id === cue.id) return false;
+  }
   if (!guards) return true;
   const replacements = new Map(after.map((cue) => [cue.id, cue]));
   return after.every((cue) => captions.every((item) => item.id === cue.id || overlap(cue, replacements.get(item.id) ?? item) === 0));
@@ -153,12 +162,14 @@ export function planCaptionTimingEdit(
   const empty = (limit: Pick<CaptionTimingTransaction, 'limited' | 'limitedMessage'> = { limited: undefined }): CaptionTimingTransaction => ({ before: [], after: [], ...limit });
   if (!caption || !Number.isFinite(value) || !Number.isFinite(durationMs) || durationMs < MIN_CAPTION_MS) return empty();
   if (caption.timingLocked) return empty(timingLimits.locked);
-  const limits = prepared?.captions === captions && prepared.durationMs === durationMs
-    ? prepared.limits.get(id) || { lower: 0, upper: durationMs, previous: undefined, next: undefined }
-    : captionNeighborLimits(captions, id, durationMs);
+  const context = prepared?.captions === captions && prepared.durationMs === durationMs
+    ? prepared : prepareCaptionTiming(captions, durationMs);
+  if (context.repeatedIds.has(id)) return empty();
+  const limits = context.limits.get(id)!;
   if (options.sharedBoundary && kind !== 'move') {
     const neighbour = kind === 'start' ? limits.previous : limits.next;
     if (!neighbour) return empty(kind === 'start' ? timingLimits.noPrevious : timingLimits.noNext);
+    if (context.repeatedIds.has(neighbour.id)) return empty();
     if (neighbour.timingLocked) return empty(timingLimits.neighborLocked);
     const left = kind === 'start' ? neighbour : caption;
     const right = kind === 'start' ? caption : neighbour;

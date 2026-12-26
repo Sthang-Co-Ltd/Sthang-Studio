@@ -2,13 +2,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, 
 import { useI18n } from '../i18n';
 import type { CaptionLayoutCheckResult, CaptionSegment } from '@kcs/shared';
 import { Check, ChevronLeft, ChevronRight, Info, ListChecks, LoaderCircle, TriangleAlert } from 'lucide-react';
-import { layoutIssueKey, type ExportCheckIssue, type ExportRepairTarget } from '../export-checks';
+import { groupExportChecks, layoutIssueKey, type ExportCheckIssue, type ExportRepairTarget } from '../export-checks';
 import { formatTimestamp } from '../timestamp';
 import './export-checks.css';
 
 export type ExportLayoutState = 'unchecked' | 'checking' | 'passed' | 'blocked' | 'stale' | 'error';
 
 interface Props {
+  output: string;
   captions: CaptionSegment[];
   issues: ExportCheckIssue[];
   onRepair(target: ExportRepairTarget): void;
@@ -36,7 +37,7 @@ function LayoutReason({ raw, localized }: { raw: string; localized?: string }) {
   </details>}</>;
 }
 
-export function ExportChecksPanel({ captions, issues, onRepair, unsaved, saveBlocked,
+export function ExportChecksPanel({ output, captions, issues: findings, onRepair, unsaved, saveBlocked,
   headingRef, appearancePending, appearancePrerequisite,
   layoutState, layoutMessage, unavailableIssues, layoutDisabled, onCheckLayout, onCancelLayout, supportAction }: Props) {
   const { t, tn } = useI18n();
@@ -44,17 +45,35 @@ export function ExportChecksPanel({ captions, issues, onRepair, unsaved, saveBlo
   const [issuesExpanded, setIssuesExpanded] = useState(false);
   const checkTrigger = useRef<HTMLButtonElement | null>(null);
   const details = useRef<HTMLDetailsElement>(null);
+  const { issues, counts } = useMemo(() => groupExportChecks(findings), [findings]);
   const identity = issues.map((issue) => issue.id).join('\0');
   useEffect(() => { setPage(0); }, [identity]);
-  const captionsById = useMemo(() => new Map(captions.map((caption, index) => [caption.id, { caption, index }])), [captions]);
+  const captionsById = useMemo(() => {
+    const rows = new Map<string, { caption: typeof captions[number]; index: number; repeated: boolean }>();
+    captions.forEach((caption, index) => rows.set(caption.id, { caption, index, repeated: rows.has(caption.id) }));
+    return rows;
+  }, [captions]);
   const pages = Math.max(1, Math.ceil(issues.length / PAGE_SIZE));
   const currentPage = Math.min(page, pages - 1);
   const visible = issues.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
     .map((issue) => ({ ...issue, visibleReasons: issue.reasons.map((text, index) => ({ text, message: issue.reasonMessages?.[index], index }))
       .filter(({ text, index }) => issue.titleIsFirstReason ? index > 0 : text !== issue.title) }));
-  const blockers = issues.filter((issue) => issue.severity === 'blocker').length;
+  const { blockers } = counts;
   const suggestions = issues.length - blockers;
   const blockerSummary = blockers > 0 ? tn('export.checks.blockerCount', blockers) : t('export.checks.noBlockers');
+  const breakdown = [
+    counts.captions && tn('export.checks.captionChecks', counts.captions),
+    counts.words && tn('export.checks.wordChecks', counts.words),
+    counts.previousLayout && tn('export.checks.previousLayout', counts.previousLayout),
+  ].filter(Boolean).join(' · ');
+  // A previous layout describes an older draft. Only current checks can
+  // attribute a finding to a caption with its present approval status.
+  const includesApproved = useMemo(() => issues.some((issue) => (issue.repair !== 'appearance' || issue.severity === 'blocker')
+    && (issue.captionIndex !== undefined ? captions[issue.captionIndex].approved
+      : issue.captionIds.some((id) => {
+          const row = captionsById.get(id);
+          return row && !row.repeated && row.caption.approved;
+        }))), [issues, captions, captionsById]);
   useEffect(() => { if (blockers > 0) setIssuesExpanded(true); }, [blockers]);
 
   useLayoutEffect(() => {
@@ -88,10 +107,16 @@ export function ExportChecksPanel({ captions, issues, onRepair, unsaved, saveBlo
 
   return <section className="export-checks" aria-labelledby="export-checks-heading">
     <div className="export-checks-head">
-      <div><h3 id="export-checks-heading" ref={headingRef} tabIndex={-1}><ListChecks size={17}/>{t('export.checks.title')}</h3>
+      <h3 id="export-checks-heading" ref={headingRef} tabIndex={-1} aria-describedby="export-check-summary">
+        <ListChecks size={17}/>{t('export.checks.title')}
+      </h3>
+      <div id="export-check-summary" className="export-check-summary" role="status" aria-atomic="true">
         <p>{suggestions > 0
-          ? t('export.checks.countsWithSuggestions', { blockers: blockerSummary, suggestions: tn('export.checks.suggestionCount', suggestions) })
-          : t('export.checks.counts', { blockers: blockerSummary })}</p></div>
+          ? t('export.checks.countsWithSuggestions', { output, blockers: blockerSummary, suggestions: tn('export.checks.suggestionCount', suggestions) })
+          : t('export.checks.counts', { output, blockers: blockerSummary })}</p>
+        {breakdown && <p>{breakdown}</p>}
+        {includesApproved && <p>{t('export.checks.includesApproved')}</p>}
+      </div>
       {supportAction}
     </div>
 
@@ -144,9 +169,20 @@ export function ExportChecksPanel({ captions, issues, onRepair, unsaved, saveBlo
             : message ? t(message.key, message.params) : text}</li>)}</ul>}
           <p className="export-check-remedy">{issue.remedyMessage ? t(issue.remedyMessage.key, issue.remedyMessage.params) : issue.remedy}</p>
           {issue.captionIds.length > 1 && <p className="export-check-group">{t('export.checks.group')}</p>}
-          {issue.captionIds.map((id) => {
-            const match = captionsById.get(id);
-            return match && <div className="export-check-caption" key={id}>
+          {Array.from(new Set(issue.captionIds)).map((id) => {
+            const row = captionsById.get(id);
+            const match = issue.captionIndex === undefined ? row
+              : { caption: captions[issue.captionIndex], index: issue.captionIndex };
+            if (!match) return null;
+            // Repair navigation is ID-based. A legacy duplicate must never
+            // send the user to another row while naming an exact position.
+            if (row?.repeated) return <div className="export-check-caption" key={id}>
+              <div>{issue.captionIndex !== undefined && <strong>{t('export.checks.caption', { position: issue.captionIndex + 1 })}
+                <small>{formatTimestamp(match.caption.startMs)} – {formatTimestamp(match.caption.endMs)}</small></strong>}
+                <p>{t('export.checks.duplicateId')}</p></div>
+              <button type="button" onClick={() => onRepair({ kind: 'caption' })}>{t('export.checks.reviewCaptions')}</button>
+            </div>;
+            return <div className="export-check-caption" key={id}>
               <div><strong>{t('export.checks.caption', { position: match.index + 1 })}<small>{formatTimestamp(match.caption.startMs)} – {formatTimestamp(match.caption.endMs)}</small></strong>
                 <p lang={/\p{Script=Khmer}/u.test(match.caption.text) ? 'km' : undefined}>{match.caption.text || t('export.checks.emptyCaption')}</p></div>
               <button type="button" onClick={() => onRepair({ kind: issue.repair, captionId: id })}>{t('export.checks.goToCaption', { position: match.index + 1 })}</button>

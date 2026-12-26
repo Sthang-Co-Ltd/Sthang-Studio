@@ -7,10 +7,13 @@
 ## Visual world
 
 - Dark, precise, restrained.
-- Studio lime `#D7FF4F` is the active/product accent.
-- Appearance groups use neutral graphite surfaces with subtle gradients and
-  white/gray text. Reserve lime for active controls, primary actions and focus;
-  do not tint whole groups green.
+- Frame the footage in ink (`#111316`) with graphite tool panels (`#1B1E22`).
+  Use shared surface tokens for Home, the library and the editor.
+- Studio lime `#D7FF4F` marks the primary decision, keyboard focus, the current
+  stage and precise playback targets. Give secondary controls, routine save
+  feedback and range tracks neutral colors. Distinguish a selected option with
+  a steel fill and a light edge or check, independent of the focus outline.
+  User-selected colors, Look samples and native captions keep their own colors.
 - Sthang orange is reserved for parent-brand references.
 - Approved Studio logos and in-house STHANG wordmarks are immutable and governed by `BRAND.md`, `AGENTS.md`, and `brand-manifest.json`.
 - The approved ribbon-S mark and STHANG wordmark source assets have transparent backgrounds; use the correct dark/light surface variant rather than adding a baked background or CSS filter.
@@ -200,7 +203,9 @@ when adjacent; with Preview in the middle it uses the caption column only and
 the inspector retains full height. Timing controls stay in the inspector. Layout
 geometry changes cancel any pending timing drag before moving its canvas.
 In Fine timing, the pan slider shows the whole clip with its current viewport
-outlined in lime once audio loads.
+outlined in lime once audio loads. Use a steel waveform and spectrum so the
+lime playhead remains visible at peaks. Only editable boundaries show grips.
+Keep inactive lanes visible as context and preserve amber lock indicators.
 Moving the window pauses follow and pans the detail. Seeking and caption edits
 remain on the detailed waveform. Full clip and Focus caption keep their usual roles.
 At intermediate widths, use the lateral space for real media and the current
@@ -332,13 +337,19 @@ Replay remains available outside Motion, including when Motion is closed.
 
 Keep three distinct choices: **Look**, **Motion**, and **Word emphasis**. Present
 six static labeled Look samples, a selected/Custom state, and **Reset look**.
+In **Compare looks**, mark the main player **Preview only** and name the
+displayed Look. Compare both decorations on one paused frame with the same
+native caption and geometry. Label the small illustrative sample and keep
+long captions readable there. Keep both sides selectable alongside the
+temporary hold gesture. Reserve the filled accent for **Apply candidate**.
+Keep the Compare button visible when focus returns after Apply or Escape.
 Applying a Look changes decoration only. Retain full user presets separately and
 label the scope as all project captions. Samples are illustrative; the native
 video remains the final layout reference. Never animate the entire gallery.
 
 Motion offers **None / Fade / Rise / Soft Pop**, a bounded duration and explicit
-**Replay effect**. Keep all four choices labeled in a two-column layout on narrow
-screens. Explain the selected effect and that opening frames are prepared first; do not
+**Replay effect**. Use two columns on narrow screens and in a narrow Khmer
+inspector, including on a wide desktop. Explain the selected effect and that opening frames are prepared first; do not
 promise full pre-rendering of all word/overlap states. Keep **Turn motion off**
 separate from Look reset. New changes cancel pending replay. Effects expose one
 appearance Undo/Redo step, with continuous slider input grouped into one gesture.
@@ -469,6 +480,12 @@ editable elsewhere        not separately editable inside the MP4
 
 ### Export issue repair
 
+In the development checkout, the summary names the active output and
+separates blockers from suggestions. Show the suggestion breakdown by
+caption, word timing and previous layout. Put current blockers first, even
+when the list is paged. A single repair with several reasons counts once.
+Offer **Review captions** when a repeated ID prevents a precise jump.
+
 Keep **Check before export** inline in the Export workspace. Each issue states
 whether it blocks this output or is a review suggestion, shows caption text and
 timestamps, and offers a labeled **Go to caption** action. Overlap findings list
@@ -497,7 +514,7 @@ the actual download remains disabled. Plain SRT remains independently available.
 
 ### Review decisions
 
-The Review decision card shows the remaining count, the selected caption's
+The Review decision card counts unapproved flagged captions. It shows the selected caption's
 position and time range, its exact text, the reasons it was flagged, and the
 decision bar. **Edit text** uses the same focus and reveal behavior as **E** to
 open the selected caption's existing field in the list. The card reflects the
@@ -542,8 +559,11 @@ Start with neighbor protection and no ripple. **Allow overlaps** is explicit.
 **Move adjoining edge too** changes the shared transition of two captions, honors
 both timing locks, and undoes atomically. A prevented move explains the boundary.
 
-For word edits, keep the selected word name, Hear word, Start/End, and simple
-movement controls together. Untimed fields are only a local draft until **Apply
+When space permits, put Undo and Redo beside navigation and audition. Let the
+pair wrap together for longer labels. For word edits, give the selected word
+the only tab stop in its row. Keep its name, Hear word, Start/End and the
+edge nudges together. Put the playhead actions and step selector in
+**Playhead and nudge step**. Untimed fields are only a local draft until **Apply
 word timing**; tentative times require adjustment or **Confirm this word**.
 Corrected text is reconciled against a stable editing/composition basis so
 unfinished Khmer input cannot progressively destroy surrounding timing evidence.
@@ -939,9 +959,11 @@ shortcut badges. Keep labels and existing accessible descriptions. Hints remain
 hoverable, dismiss on Escape without moving focus, and disappear when their
 control is hidden or unavailable. Touch interaction must not require a tooltip.
 
-Long inspectors and utility sheets use faint scroll-boundary shadows, hidden at
-the corresponding content boundary. Cues must not cover text, intercept input,
-reserve layout space, or change the video/caption viewport. Reduced Motion removes
+The editor inspector keeps a continuous panel surface from the header divider
+through the last control. Use a visible native scrollbar when it overflows.
+Utility sheets can use faint scroll shadows with covers matched to their own
+surface. Cues must never cover text or focus, intercept input, reserve space,
+or change the video/caption viewport. Reduced Motion removes
 notification movement and hint fades. These local changes do not imply a public
 release or alter the upload → generate → review → export workflow.
 

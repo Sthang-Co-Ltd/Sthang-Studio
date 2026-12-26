@@ -288,27 +288,29 @@ button.first-run-step-header:hover,button.first-run-step-header[aria-expanded=tr
 
 /* v0.7.5 — Impeccable audit pass: calmer hierarchy, progressive disclosure, and deliberate states. */
 :root{
-  --bg:#121413;
-  --panel:#1b1f1d;
-  --pressed:#2a302d;
-  --line:#333a35;
-  --stroke:#849088;
-  --muted:#aab3ad;
+  --bg:#111316;
+  --panel:#1b1e22;
+  --pressed:#2c3037;
+  --selected:#363f4a;
+  --line:#383d44;
+  --stroke:#89939f;
+  --control:#b7c1cc;
+  --muted:#aeb6c0;
   --surface-0:var(--bg);
-  --surface-1:#171a18;
+  --surface-1:#16191d;
   --surface-2:var(--panel);
   --surface-3:var(--pressed);
-  --text-strong:#edf1ec;
-  --text:#dde3dd;
+  --text-strong:#f0f2f5;
+  --text:#dfe3e8;
   --text-muted:var(--muted);
-  --text-subtle:#9da7a0;
+  --text-subtle:#9fa9b5;
   --focus:var(--accent);
   background:var(--bg);
-  scrollbar-color:#737e77 transparent;
+  scrollbar-color:var(--stroke) transparent;
   --danger:#ff8f8f;
   color-scheme:dark;
 }
-::selection{background:#d7ff4f33;color:#fff}
+::selection{background:#455b72;color:#fff}
 *:focus{outline:none}
 :where(button,a,input,textarea,select,summary):focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 button:disabled{cursor:not-allowed;opacity:.46}

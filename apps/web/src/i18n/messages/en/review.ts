@@ -2,15 +2,15 @@ export const review = {
   completion: {
     reviewed: "All flagged captions reviewed",
     noRisks: "No automatic risks detected",
-    reviewedHelp: "The Review queue is clear. You can check all captions or continue to Export.",
+    reviewedHelp: "Export checks all captions for the selected format, including approved captions.",
     noRisksHelp: "There are no flagged captions in this review profile. You can still check the wording against your video.",
     showAll: "Show all captions",
     export: "Continue to Export",
   },
   card: {
     remaining: {
-      one: "{count} caption left to review",
-      other: "{count} captions left to review",
+      one: "{count} flagged caption left",
+      other: "{count} flagged captions left",
     },
     selection: "Caption {number} · {range}",
     moreSelected: "+{count} more selected",

@@ -8,6 +8,19 @@ export function captionIndices(captions: CaptionSegment[]) {
   return indices;
 }
 
+/** Actions keyed by ID must defer to row controls when the ID is ambiguous. */
+export function repeatedCaptionIds(captions: readonly CaptionSegment[], index: ReadonlyMap<string, unknown>) {
+  const duplicate = new Set<string>();
+  if (index.size < captions.length) {
+    const seen = new Set<string>();
+    for (const { id } of captions) {
+      if (seen.has(id)) duplicate.add(id);
+      seen.add(id);
+    }
+  }
+  return duplicate;
+}
+
 /** Legacy IDs can name several cues. Row edits keep their original index until
  * timing is sorted. Structure edits already prepare their resulting word tracks. */
 export function reconcileDraftCaptionRows(previous: CaptionSegment[], next: CaptionSegment[], structureChanged: boolean) {

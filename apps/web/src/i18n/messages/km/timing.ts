@@ -180,6 +180,7 @@ export const timingMessages: KhmerMessages<EnglishMessages['timing']> = {
     empty: "មិនទាន់មានពេលវេលាតាមពាក្យដែលអាចកែបាននៅឡើយទេ។",
     setManually: "កំណត់ពាក្យដោយដៃ",
     selectWord: "ជ្រើសរើសពាក្យដើម្បីកំណត់ពេល",
+    navigation: "ប្រើគ្រាប់ចុចព្រួញឆ្វេង និងស្ដាំ ដើម្បីជ្រើសពាក្យ ឬ Home និង End ដើម្បីទៅពាក្យដំបូង និងចុងក្រោយ។",
     needsReview: "ត្រូវពិនិត្យ",
     hearGroup: "ស្ដាប់ក្រុមពាក្យ",
     hearWord: "ស្ដាប់ពាក្យ",
@@ -192,6 +193,7 @@ export const timingMessages: KhmerMessages<EnglishMessages['timing']> = {
     adjustFirst: "កែពេលវេលាសិន",
     confirm: "បញ្ជាក់ពាក្យនេះ",
     apply: "អនុវត្តពេលវេលាតាមពាក្យ",
+    playheadStep: "ទីតាំងចាក់ និងជំហានរំកិល · {step} ms",
     precisionHelp: "ការកែពាក្យប្រើភាពលម្អិត 10 ms។ ពេលវេលាពាក្យផ្សេងទៀត និងគែមខាងក្រៅនៃអក្សររត់នៅទីតាំងដដែល។",
   },
 };

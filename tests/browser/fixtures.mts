@@ -186,6 +186,12 @@ export async function prepareFixtures() {
     } catch (error) { report('failure'); throw error; }
   }
 }
+/** Deterministically release a pending preview, including on early test exit. */
+export function deferredPreview() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
 export function fixtureMedia() { return Buffer.from(media); }
 export function fixtureExportUrl(): string {
   if (!mockServer) throw new Error('The owned native export fixture is not ready.');

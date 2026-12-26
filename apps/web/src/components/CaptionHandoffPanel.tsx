@@ -172,6 +172,10 @@ const ADVANCED_FORMATS: FormatGuide[] = [
   },
 ];
 
+export function captionFormatBadge(format: CaptionFileFormat) {
+  return ADVANCED_FORMATS.find((item) => item.id === format)?.badge ?? 'SRT';
+}
+
 function transferSummary(format: CaptionFileFormat, t: ReturnType<typeof useI18n>['t']) {
   if (format === 'word-srt') return { keeps: t('export.handoff.wordSrtKeeps'), reset: t('export.handoff.wordSrtReset') };
   if (format === 'word-vtt') return { keeps: t('export.handoff.wordVttKeeps'), reset: t('export.handoff.wordVttReset') };

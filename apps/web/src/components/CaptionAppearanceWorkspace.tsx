@@ -10,6 +10,7 @@ import {
   type CaptionProject,
   type CaptionSegment,
   type VideoExportFontCapability,
+  type VideoResolutionPreset,
 } from '@kcs/shared';
 import { CheckCircle2, LoaderCircle, Play, Plus, Redo2, RotateCcw, Save, Trash2, TriangleAlert, Undo2 } from 'lucide-react';
 import { api } from '../api';
@@ -49,6 +50,10 @@ interface Props {
   replayDisabled?: boolean;
   mediaElement: HTMLMediaElement | null;
   sampleCaptionText?: string;
+  sampleCaptionId?: string;
+  onFreezeLook(video: HTMLVideoElement): (() => void) | undefined;
+  previewResolution: VideoResolutionPreset;
+  fontRevision: number;
   wordPreparation?: WordHighlightPreparationView;
   flushSave?: RefObject<(() => Promise<boolean>) | null>;
   profileImportRevision?: number;
@@ -79,6 +84,10 @@ export function CaptionAppearanceWorkspace({
   replayDisabled = false,
   mediaElement,
   sampleCaptionText,
+  sampleCaptionId,
+  onFreezeLook,
+  previewResolution,
+  fontRevision,
   wordPreparation,
   flushSave,
   profileImportRevision = 0,
@@ -825,8 +834,19 @@ export function CaptionAppearanceWorkspace({
 
     <CaptionLooksGallery
       appearance={appearance}
+      projectId={project.id}
+      resolution={previewResolution}
+      fontRevision={fontRevision}
       mediaElement={mediaElement}
       sampleCaptionText={sampleCaptionText}
+      sampleCaptionId={sampleCaptionId}
+      replayActive={replayIsPreparing || replayPlaying}
+      onFreeze={(video) => {
+        // Also retire a replay queued between the click and its first paint.
+        replayRequestRef.current += 1;
+        setReplayPending(false);
+        return onFreezeLook(video);
+      }}
       onSelect={applyLook}
       onReset={resetLook}
     />
