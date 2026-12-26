@@ -226,6 +226,7 @@ export function WaveformEditor({
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const playheadCanvas = useRef<HTMLCanvasElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
+  const pairedAction = useRef<HTMLButtonElement | null>(null);
   const captionEdgesButton = useRef<HTMLButtonElement>(null);
   const canvasHost = useRef<HTMLDivElement | null>(null);
   const samplesRef = useRef<Float32Array | null>(null);
@@ -361,6 +362,13 @@ export function WaveformEditor({
   useEffect(() => {
     if (wordTimingFocus?.captionId === selectedCaption?.id) setSelectedWordId(wordTimingFocus?.wordId ?? null);
   }, [wordTimingFocus, selectedCaption?.id]);
+  // Only the docked waveform has an independent inspector. Do not move the
+  // inline waveform out from under a pointer or a focused mode button.
+  useLayoutEffect(() => {
+    if (!timingDock?.contains(document.activeElement)) return;
+    const target = editMode === 'words' ? '.word-timing-chips .selected, .word-timing-empty' : '.timing-header';
+    host.current?.querySelector(target)?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+  }, [editMode, timingDock, selectedWord?.id, drag?.wordId]);
   useLayoutEffect(() => {
     if (editMode === 'caption' && captionEdgesButton.current) onTimingControlReady?.(captionEdgesButton.current);
   }, [editMode, timingDock, onTimingControlReady]);
@@ -810,6 +818,8 @@ export function WaveformEditor({
     const stack = history.current[direction];
     const entry = stack.at(-1);
     if (!entry) return;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLButtonElement && focused.closest('.timing-history')) pairedAction.current = focused;
     const before = direction === 'undo' ? entry.after : entry.before;
     const after = direction === 'undo' ? entry.before : entry.after;
     if (commit({ before, after, guards: entry.guards }, false)) {
@@ -845,9 +855,19 @@ export function WaveformEditor({
     lastDragX.current = event.clientX;
     setDragPreview(previewForPointer(gesture, event.clientX, event.shiftKey).after);
   };
-  const navigateCaption = (delta: number) => {
+  // Reaching the end of the caption list or undo history can disable the
+  // focused button. Keep focus in its pair if it would drop to the page.
+  useLayoutEffect(() => {
+    const button = pairedAction.current;
+    pairedAction.current = null;
+    if (button?.disabled && button.isConnected && (document.activeElement === button || document.activeElement === document.body)) {
+      button.parentElement?.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
+    }
+  });
+  const navigateCaption = (delta: number, button: HTMLButtonElement) => {
     const next = captions[clamp(captionIndex + delta, 0, captions.length - 1)];
     if (!next) return;
+    pairedAction.current = document.activeElement === button ? button : null;
     onStopPreview(); onSelect(next.id); onSeek(next.startMs); focusCaption(next);
   };
   const audition = (part: 'caption' | 'start' | 'end') => {
@@ -929,6 +949,12 @@ export function WaveformEditor({
       })}
     </div>;
   }
+  const nudgeStep = <label>{t('timing.waveform.step')}
+    <select aria-label={t(editMode === 'words' ? 'timing.waveform.wordNudgeStep' : 'timing.waveform.captionNudgeStep')}
+      value={stepMs} onChange={(event) => setStepMs(Number(event.target.value))}>
+      {[10, 50, 100].map((value) => <option key={value} value={value}>{value} ms</option>)}
+    </select>
+  </label>;
   const waveform = <div className="timing-waveform-surface">
     <div className="timing-waveform-toolbar">
       <div className="timing-mode-switch" role="group" aria-label={t('timing.waveform.mode')}>
@@ -1074,21 +1100,23 @@ export function WaveformEditor({
 
   return <section className="waveform-card fine-timing" ref={host} aria-label={t('timing.waveform.title')}>
     <div className="timing-header">
-      <div className="timing-caption-nav">
-        <strong>{selectedCaption ? t('timing.waveform.captionNumber', { number: captionIndex + 1, total: captions.length }) : t('timing.waveform.selectCaption')}</strong>
-        <div className="timing-caption-actions" role="group" aria-label={t('timing.waveform.navigation')}>
-          <button aria-label={t('timing.waveform.previousCaption')} disabled={captionIndex <= 0} onClick={() => navigateCaption(-1)}><ChevronLeft size={16}/><span>{t('timing.waveform.previous')}</span></button>
-          <button aria-label={t('timing.waveform.nextCaption')} disabled={captionIndex < 0 || captionIndex >= captions.length - 1} onClick={() => navigateCaption(1)}><span>{t('timing.waveform.next')}</span><ChevronRight size={16}/></button>
+      <div className="timing-navigation">
+        <div className="timing-caption-nav">
+          <strong>{selectedCaption ? t('timing.waveform.captionNumber', { number: captionIndex + 1, total: captions.length }) : t('timing.waveform.selectCaption')}</strong>
+          <div className="timing-caption-actions" role="group" aria-label={t('timing.waveform.navigation')}>
+            <button aria-label={t('timing.waveform.previousCaption')} disabled={captionIndex <= 0} onClick={event => navigateCaption(-1, event.currentTarget)}><ChevronLeft size={16}/><span>{t('timing.waveform.previous')}</span></button>
+            <button aria-label={t('timing.waveform.nextCaption')} disabled={captionIndex < 0 || captionIndex >= captions.length - 1} onClick={event => navigateCaption(1, event.currentTarget)}><span>{t('timing.waveform.next')}</span><ChevronRight size={16}/></button>
+          </div>
+        </div>
+        <div className="timing-transport">
+          <button className="timing-primary" disabled={!currentCaption || !editLimitMs || Boolean(drag)} onClick={() => audition('caption')} data-tooltip={t('timing.waveform.replayTooltip')} data-tooltip-shortcut="R"><Play size={15}/>{t('timing.waveform.replay')}</button>
+          <button onClick={onStopPreview} data-tooltip={t('timing.waveform.stopTooltip')}><Square size={14}/>{t('timing.waveform.stop')}</button>
+          <label className="timing-loop"><input type="checkbox" checked={loop} onChange={(event) => { setLoop(event.target.checked); onStopPreview(); }}/>{t('timing.waveform.loop')}</label>
         </div>
       </div>
-      <div className="timing-transport">
-        <button className="timing-primary" disabled={!currentCaption || !editLimitMs || Boolean(drag)} onClick={() => audition('caption')} data-tooltip={t('timing.waveform.replayTooltip')} data-tooltip-shortcut="R"><Play size={15}/>{t('timing.waveform.replay')}</button>
-        <button onClick={onStopPreview} data-tooltip={t('timing.waveform.stopTooltip')}><Square size={14}/>{t('timing.waveform.stop')}</button>
-        <label className="timing-loop"><input type="checkbox" checked={loop} onChange={(event) => { setLoop(event.target.checked); onStopPreview(); }}/>{t('timing.waveform.loop')}</label>
-        <div className="timing-history">
-          <button disabled={!canUndo || Boolean(drag)} onClick={() => restore('undo')} data-tooltip={t('timing.waveform.undoTooltip')} data-tooltip-shortcut="Ctrl Z"><Undo2 size={15}/>{t('timing.waveform.undo')}</button>
-          <button disabled={!canRedo || Boolean(drag)} onClick={() => restore('redo')} data-tooltip={t('timing.waveform.redoTooltip')} data-tooltip-shortcut="Ctrl Shift Z"><Redo2 size={15}/>{t('timing.waveform.redo')}</button>
-        </div>
+      <div className="timing-history">
+        <button disabled={!canUndo || Boolean(drag)} onClick={() => restore('undo')} data-tooltip={t('timing.waveform.undoTooltip')} data-tooltip-shortcut="Ctrl Z"><Undo2 size={15}/>{t('timing.waveform.undo')}</button>
+        <button disabled={!canRedo || Boolean(drag)} onClick={() => restore('redo')} data-tooltip={t('timing.waveform.redoTooltip')} data-tooltip-shortcut="Ctrl Shift Z"><Redo2 size={15}/>{t('timing.waveform.redo')}</button>
       </div>
     </div>
     <div className="timing-selection">
@@ -1116,7 +1144,7 @@ export function WaveformEditor({
       </div>
       <p className="timing-hint">{sharedBoundary ? t('timing.waveform.sharedBoundaryHelp') : allowOverlap ? t('timing.waveform.overlapHelp') : t('timing.waveform.neighborHelp')}</p>
       <div className="timing-move-controls">
-        <label>{t('timing.waveform.step')}<select aria-label={t('timing.waveform.captionNudgeStep')} value={stepMs} onChange={(event) => setStepMs(Number(event.target.value))}>{[10, 50, 100].map((value) => <option key={value} value={value}>{value} ms</option>)}</select></label>
+        {nudgeStep}
         <button disabled={editingDisabled || Boolean(drag) || currentCaption.startMs <= (allowOverlap ? 0 : neighbourLimits.lower)} onClick={() => edit('move', -stepMs)} aria-describedby={editReason ? unavailableId : undefined} data-tooltip={editReason || t('timing.waveform.moveEarlierTooltip')} data-tooltip-shortcut={editingDisabled ? undefined : 'Alt ←'}>{t('timing.waveform.moveEarlier')}</button>
         <button disabled={editingDisabled || Boolean(drag) || currentCaption.endMs >= (allowOverlap ? editLimitMs : neighbourLimits.upper)} onClick={() => edit('move', stepMs)} aria-describedby={editReason ? unavailableId : undefined} data-tooltip={editReason || t('timing.waveform.moveLaterTooltip')} data-tooltip-shortcut={editingDisabled ? undefined : 'Alt →'}>{t('timing.waveform.moveLater')}</button>
         <span className="timing-duration">{t('timing.waveform.duration', { seconds: ((currentCaption.endMs - currentCaption.startMs) / 1000).toFixed(3) })}</span>
@@ -1125,7 +1153,7 @@ export function WaveformEditor({
         && <p className="timing-lock-status">{t('timing.waveform.overlapping')}</p>}
     </>}
     {selectedCaption && editMode === 'words' && <WordTimingPanel key={selectedCaption.id} caption={selectedCaption} selectedWordId={selectedWordId}
-      playheadMs={playheadMs} stepMs={stepMs} disabled={Boolean(drag)} syncDisabled={syncDisabled} loop={loop}
+      playheadMs={playheadMs} stepMs={stepMs} nudgeStep={nudgeStep} disabled={Boolean(drag)} syncDisabled={syncDisabled} loop={loop}
       onSelectWord={setSelectedWordId} onChange={(before, after) => commit({ before: [before], after: [after] })} onSync={onSyncWords} onNextWordTimingIssue={onNextWordTimingIssue}
       captionContext={captions} onApplyEdgeRepair={commit}
       onCandidatePreview={(basis, preview, repair) => {
@@ -1134,7 +1162,7 @@ export function WaveformEditor({
         onWordPreview(basis.id, change);
       }}
       onPreview={onPreview} onStopPreview={onStopPreview} onOpenAppearance={onOpenAppearance} onEditText={onEditCaptionText} onWordControlReady={onTimingControlReady}/>}
-    {editMode === 'words' && <div className="timing-move-controls"><label>{t('timing.waveform.step')}<select aria-label={t('timing.waveform.wordNudgeStep')} value={stepMs} onChange={(event) => setStepMs(Number(event.target.value))}>{[10, 50, 100].map((value) => <option key={value} value={value}>{value} ms</option>)}</select></label></div>}
+    {editMode === 'words' && !selectedCaption && <div className="timing-move-controls">{nudgeStep}</div>}
     <details className="timing-options" onToggle={(event) => {
       const section = event.currentTarget;
       const inspector = section.closest('.inspector-content');

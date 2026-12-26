@@ -10,19 +10,23 @@
 @media (forced-colors: active) {
   :is(.fine-timing, .timing-waveform-surface) .selected { text-decoration: underline 2px Highlight; text-underline-offset: .2em; }
 }
-/* Keep navigation and audition together, including when extra controls need scrolling. */
-.timing-header { position: sticky; top: -14px; z-index: 3; margin: -14px -14px 0; padding: 6px 14px; border-bottom: 1px solid #2d343d; background: #0f1216; }
+/* Fit a history column beside both rows without changing the keyboard order.
+   Localized labels or a narrow panel can push the pair onto its own line. */
+.inspector-content .fine-timing .timing-header { display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--line); }
+.timing-navigation { flex: 10 1 max-content; min-width: 0; }
+.timing-header button { padding-inline: 6px; gap: 4px; }
 .timing-caption-nav { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .timing-caption-actions { display: flex; gap: 6px; margin-left: auto; }
 .timing-caption-nav strong { font-size: 13px; font-weight: 600; }
 .timing-caption-text { font-family: 'Noto Sans Khmer', sans-serif; font-size: 15px; line-height: 1.7; margin: 6px 0; overflow-wrap: anywhere; max-height: 5.1em; overflow-y: auto; }
 .timing-transport, .timing-view-controls, .timing-move-controls, .timing-options-controls { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.timing-transport { margin-top: 8px; }
+.timing-navigation .timing-transport { gap: 6px; margin-top: 8px; }
 :is(.fine-timing, .timing-waveform-surface) .timing-primary { color: #182108; border-color: #d7ff4f; background: #d7ff4f; font-weight: 650; }
 :is(.fine-timing, .timing-waveform-surface) .timing-primary:hover:not(:disabled) { color: #111; background: #e3ff8c; }
-.timing-history { display: flex; gap: 6px; margin-left: auto; }
+.timing-history { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 0 min-content; }
+.timing-history button { flex: 1 0 auto; }
 .timing-loop { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; font-size: 13px; cursor: pointer; }
-.timing-loop input { width: 16px; height: 16px; accent-color: #d7ff4f; }
+.timing-loop input { margin: 0; width: 16px; height: 16px; accent-color: #d7ff4f; }
 .timing-waveform-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 8px 0; }
 .timing-view-controls { margin-left: auto; flex-wrap: nowrap; }
 .timing-view-actions { display: flex; gap: 4px; }
@@ -83,24 +87,44 @@
 .timing-move-controls label, .timing-options-controls label { display: flex; gap: 6px; align-items: center; color: #bec7d3; font-size: 12px; }
 .timing-duration { margin-left: auto; color: #cbd4df; font: 11px ui-monospace, monospace; }
 .timing-lock-status { padding: 9px 10px; border-left: 3px solid var(--warning-rule); background: #282216; color: #ebd4aa; font-size: 12px; line-height: 1.5; }
-.timing-options { margin-top: 6px; border-top: 1px solid #2e3742; padding-top: 4px; }
-.timing-options summary { cursor: pointer; min-height: 36px; box-sizing: border-box; padding: 6px 0; color: #c6cfda; font-size: 12px; }
+:is(.timing-options, .word-timing-options) { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 4px; }
+:is(.timing-options, .word-timing-options) summary { cursor: pointer; min-height: 36px; box-sizing: border-box; padding: 6px 0; color: #c6cfda; font-size: 12px; }
 .timing-options-controls { margin: 6px 0 10px; }
 :is(.fine-timing, .timing-waveform-surface) .waveform-recovery { padding: 12px; }
 :is(.fine-timing, .timing-waveform-surface) .waveform-recovery strong { font-size: 13px; }
 .timing-mode-switch { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
 .timing-mode-switch .timing-hint { margin: 0; }
-.word-timing-head { display: flex; align-items: start; gap: 8px; flex-wrap: wrap; }
-.word-timing-head > div { flex: 1; min-width: 180px; }
+.word-timing-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.word-timing-head > div { flex: 1; min-width: min(165px, 100%); }
 .word-timing-head strong, .word-timing-selected-head strong { font-size: 14px; }
 .word-timing-head .timing-hint { margin-bottom: 0; }
 .word-timing-links { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 10px; }
 .word-timing-panel:focus-visible { outline: 2px solid #d7ff4f; outline-offset: 3px; }
-.word-timing-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
-.word-timing-chips button { font-family: 'Noto Sans Khmer', sans-serif; font-size: 14px; white-space: normal; overflow-wrap: anywhere; }
+/* One scrollable word row keeps long sentences from pushing the editor away.
+   Include the outer focus ring inside its scrollport. */
+.inspector-content:has(.word-timing-chips) { scroll-padding-block: 5px; }
+.word-timing-chips { display: flex; gap: 6px; margin: 1px -6px; padding: 6px; overflow: auto; scrollbar-width: thin; scroll-padding-inline: 6px; }
+.word-timing-chips button { flex: none; min-width: 36px; max-width: 100%; font-family: 'Noto Sans Khmer', sans-serif; font-size: 14px; }
+.word-timing-panel button { white-space: normal; overflow-wrap: anywhere; }
+/* Leave room for Hear, both timestamps and their nudges on a nearest-edge
+   reveal, without adding a sticky layer over later controls. */
+.word-timing-chips button { scroll-margin-block-end: var(--word-controls-height, 180px); }
+.word-timing-selected-head strong { min-width: 0; overflow-wrap: anywhere; line-height: 1.55; }
+.word-timing-selected-head button { flex: none; max-width: 52%; }
+.fine-timing .word-timing-selected .timing-edge-grid, .word-playhead-actions {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); gap: 10px;
+}
+.fine-timing .word-timing-selected .timing-edge { padding: 0; border: 0; background: transparent; }
+.fine-timing .word-timing-selected .timing-edge-value { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.fine-timing .word-timing-selected .timing-edge-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fine-timing .word-timing-selected .timing-edge-actions button { padding-inline: 3px; font-variant-numeric: tabular-nums; }
+.word-timing-selected .timing-move-controls { margin-block: 8px; }
+.word-timing-selected .timing-move-controls button { flex: 1 0 auto; max-width: 100%; }
+.word-timing-panel .timing-hint { font-size: 12px; }
+.word-timing-selected .timing-edge-value > :first-child:lang(km) { font-size: 14px; line-height: 1.55; }
 .word-timing-chips .word-needs-review { border-style: dashed; border-color: #bd9658; }
-.word-timing-selected { border-top: 1px solid #354151; padding-top: 10px; }
-.word-timing-selected-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.word-timing-selected { border-top: 1px solid var(--line); padding-top: 6px; }
+.word-timing-selected-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .word-timing-candidate { border: 1px solid var(--stroke); background: var(--surface-1); border-radius: 8px; padding: 10px; margin: 10px 0; font-size: 13px; line-height: 1.5; }
 .word-timing-candidate > div { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .timing-repair-diagram { margin: 10px 0; padding: 10px 12px; color: #e4e9ed; background: #111519; border-radius: 6px; }
@@ -124,9 +148,10 @@
 :is(.fine-timing, .timing-waveform-surface) .timing-options-controls input[type='checkbox'] { width: 16px; height: 16px; accent-color: #d7ff4f; }
 /* Use the panel's available width, rather than assuming a wide browser means a wide tool. */
 @container (min-width: 760px) {
-  .timing-header { display: flex; align-items: center; gap: 16px; }
+  .timing-navigation { display: flex; align-items: center; gap: 16px; }
   .timing-caption-nav { flex: 1; }
-  .timing-transport { margin-top: 0; flex-wrap: nowrap; }
+  .timing-navigation .timing-transport { margin-top: 0; flex-wrap: nowrap; }
+  .timing-header .timing-history { flex: none; }
 }
 @container (min-width: 650px) {
   .timing-edge-grid { grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -140,20 +165,20 @@
   .timing-edge-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .timing-edge { grid-template-columns: minmax(150px, 1fr) auto; }
 }
-@media (max-width: 900px) {
+@media (max-width: 720px) {
   :is(.fine-timing, .timing-waveform-surface) :is(button, input, select, canvas) { scroll-margin-top: calc(max(170px, min(25vh, 220px)) + 100px); }
 }
 @media (max-width: 620px) {
   .waveform-card:is(.fine-timing, .timing-waveform-surface) { padding: 10px; }
   :is(.fine-timing, .timing-waveform-surface) button, :is(.fine-timing, .timing-waveform-surface) select, :is(.fine-timing, .timing-waveform-surface) .timing-edge-value input { min-height: 44px; font-size: 13px; }
   :is(.fine-timing, .timing-waveform-surface) .waveform-navigation input { height: 44px; }
-  .timing-header { margin: -10px -10px 0; padding: 8px 10px; }
+  .word-timing-chips button { min-width: 44px; scroll-margin-block-end: var(--word-controls-height, 202px); }
   .timing-caption-nav { gap: 5px; }
   .timing-caption-nav button { padding: 6px; }
   .timing-view-actions button { width: 44px; height: 44px; }
   .timing-history { margin-left: 0; }
   .timing-edge-grid { grid-template-columns: 1fr; }
-  .timing-loop, .timing-options summary { min-height: 44px; box-sizing: border-box; }
+  .timing-loop, :is(.timing-options, .word-timing-options) summary { min-height: 44px; box-sizing: border-box; }
   .timing-view-span, .timing-duration { margin-left: 0; }
   .timing-edge-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

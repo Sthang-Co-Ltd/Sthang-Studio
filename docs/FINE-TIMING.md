@@ -21,6 +21,18 @@ time range while keeping playback and caption edges in place.
 changing one word does not move the entire sentence, and trimming a sentence does
 not stretch its internal word timings.
 
+In the development checkout, the word buttons form a single scrolling row.
+With a word focused, use Left or Right to select its neighbor and Home or End
+to select the first or last word. Tab moves from that row to **Hear word**
+when available, then to the Start and End controls. On the waveform itself,
+the arrow keys still seek.
+
+Use the minus and plus buttons to adjust an edge by the displayed step.
+Expand **Playhead and nudge step** for the 10, 50 and 100 ms choices and the
+actions that set a boundary at the playhead. On a short screen, scroll down
+for additional actions. Selecting a word in the docked waveform brings its
+timing controls back into view.
+
 ## Caption edges and neighboring captions
 
 In the development preview, dragging a caption bar’s **Start** or **End** handle

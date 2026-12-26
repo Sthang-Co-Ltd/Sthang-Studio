@@ -179,6 +179,7 @@ export const timingMessages = {
     empty: "No editable word timings yet.",
     setManually: "Set words manually",
     selectWord: "Select a word to time",
+    navigation: "Use Left and Right to select a word, or Home and End to jump to the first or last word.",
     needsReview: "Needs review",
     hearGroup: "Hear group",
     hearWord: "Hear word",
@@ -191,6 +192,7 @@ export const timingMessages = {
     adjustFirst: "Adjust timing first",
     confirm: "Confirm this word",
     apply: "Apply word timing",
+    playheadStep: "Playhead and nudge step · {step} ms",
     precisionHelp: "Word edits use 10 ms precision. Other word times and the caption’s outer edges stay in place.",
   },
 } as const;
