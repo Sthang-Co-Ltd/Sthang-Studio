@@ -945,7 +945,7 @@ export function WaveformEditor({
 
   const showOverview = !loading && !loadError && durationMs > 0;
   let trimReadout = null;
-  if (import.meta.env.DEV && drag && !drag.wordId && drag.edge !== 'move') {
+  if (drag && !drag.wordId && drag.edge !== 'move') {
     const field = drag.edge === 'start' ? 'startMs' : 'endMs';
     const preview = dragPreview?.find((caption) => caption.id === drag.captionId) ?? drag.before;
     const time = preview[field];

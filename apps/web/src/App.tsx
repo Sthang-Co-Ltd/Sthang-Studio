@@ -2719,6 +2719,7 @@ export default function App() {
     media.current.play().catch(() => {});
   };
   const editSelectionText = () => {
+    if (ambiguousSelection) { setNotice(t('export.checks.duplicateId')); return; }
     if (!selection.ids[0]) return;
     editorLayout.current?.showWorkbench();
     editor.current?.focusCaption(selection.ids[0]);
@@ -3873,6 +3874,7 @@ export default function App() {
   };
 
   const regenerateSelection = async () => {
+    if (ambiguousSelection) { setNotice(t('export.checks.duplicateId')); return; }
     if (!project || !selection.captions.length) return;
     if (!llmSettings?.configured) {
       setError(t('notices.compare.connectAi'));
@@ -5516,7 +5518,7 @@ export default function App() {
                 <p className={`review-caption-text${selection.captions[0]?.text ? '' : ' review-caption-empty'}`}>
                   {selection.captions[0]?.text || (selection.captions.length ? t('review.card.emptyCaption') : t('review.card.selectCaption'))}
                 </p>
-                <button type="button" className="review-caption-edit" aria-keyshortcuts="E" onClick={editSelectionText} disabled={!selection.ids.length}>
+                <button type="button" className="review-caption-edit" aria-keyshortcuts="E" onClick={editSelectionText} disabled={!selection.ids.length || ambiguousSelection}>
                   <PencilLine size={15} aria-hidden="true"/>
                   {t('review.card.editText')}
                 </button>
@@ -5549,7 +5551,7 @@ export default function App() {
               <label className="review-autoplay-toggle"><input type="checkbox" checked={profile?.preferences.autoPlayNextReview ?? true} onChange={(event) => void setAutoPlayNext(event.target.checked)}/>{t('review.card.autoPlayNext')}</label>
             </div>
             <div className="review-actions review-decision-actions">
-              {!!project.transcript?.tokens?.length && project.transcript.timing && <button className="regenerate-range review-improve" onClick={regenerateSelection} disabled={!selection.captions.length || !!currentProjectActiveJob}><RotateCcw size={15}/>{t('review.card.improve')}</button>}
+              {!!project.transcript?.tokens?.length && project.transcript.timing && <button className="regenerate-range review-improve" onClick={regenerateSelection} disabled={!selection.captions.length || ambiguousSelection || !!currentProjectActiveJob}><RotateCcw size={15}/>{t('review.card.improve')}</button>}
               <button className="review-approve-next primary" onKeyDown={(event) => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); }} onClick={approveAndNext} disabled={!selection.ids.length || ambiguousSelection} aria-keyshortcuts="A"><CheckCheck size={15}/>{t('review.card.approveNext')}<kbd className="review-keycap" aria-hidden="true">A</kbd></button>
             </div>
             <details className="advanced-review-tools">

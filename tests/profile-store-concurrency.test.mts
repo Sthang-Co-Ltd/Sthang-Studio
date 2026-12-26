@@ -791,3 +791,25 @@ test('accepted video export response persists last-used settings before acknowle
     write.mock.restore();
   }
 });
+
+test('correction history skips ambiguous legacy cues on either side of a save', async () => {
+  const project = dummyProject('shared-id');
+  const first = { id: 'shared', startMs: 0, endMs: 1000, text: 'First' };
+  const second = { ...first, startMs: 1200, endMs: 2000, text: 'Second' };
+  const third = { id: 'unique', startMs: 2200, endMs: 3000, text: 'Third' };
+  const edited = { ...first, text: 'Edited' };
+  const before = [first, second, third];
+
+  const unrelated = await profileStore.recordCaptionChanges(project, before, [first, second, { ...third, text: 'Three' }]);
+  assert.deepEqual(unrelated.created.map(event => [event.captionId, event.originalText, event.correctedText]),
+    [['unique', 'Third', 'Three']]);
+  for (const [oldRows, newRows] of [
+    [before, [edited, second, third]],
+    [before, [edited, third]],
+    [[first, third], [edited, second, third]],
+  ]) {
+    assert.deepEqual((await profileStore.recordCaptionChanges(project, oldRows, newRows)).created, []);
+  }
+  const saved = await profileStore.get();
+  assert.deepEqual(saved.correctionEvents.filter(event => event.projectId === project.id).map(event => event.captionId), ['unique']);
+});

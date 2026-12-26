@@ -10,6 +10,7 @@ import { store } from '../services/store.js';
 import { isLoadableCaption } from '../services/project-storage.js';
 import { profileStore } from '../services/profile-store.js';
 import { createProjectFromUpload, ProjectCreationError } from '../services/project-creation.js';
+import { previousCaptionsById } from '../services/caption-changes.js';
 import { contributionStore } from '../services/contribution-store.js';
 import { analyticsBuckets, captureAnalytics } from '../services/analytics.js';
 import { ensureNormalizedAudio } from '../services/cache.js';
@@ -709,8 +710,11 @@ router.put('/:id/captions', async (req, res) => {
         await contributionStore.captureApprovedCorrections(saved, before, captions).catch(() => {
           console.warn('[contribution] Captions saved. Local candidate capture failed.');
         });
-        const beforeById = new Map(before.map((caption) => [caption.id, caption]));
-        const approvedNow = captions.filter((caption) => caption.approved === true && beforeById.get(caption.id)?.approved !== true).length;
+        const beforeById = previousCaptionsById(before, captions);
+        const approvedNow = captions.filter((caption) => {
+          const previous = beforeById.get(caption.id);
+          return caption.approved === true && previous !== null && previous?.approved !== true;
+        }).length;
         if (approvedNow > 0) void captureAnalytics('caption_approved', { approval_count_bucket: analyticsBuckets.approvals(approvedNow) });
       }
       return { status: 'saved' as const, project: saved, correctionsCreated: corrections.created.length };

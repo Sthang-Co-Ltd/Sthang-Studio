@@ -192,6 +192,27 @@ for (const approved of [false, true]) test(`Review defers duplicate IDs to per-r
   expect(state.projects[0].captions[1]).toMatchObject({ text: second.text, approved, timingLocked: true });
 });
 
+test('Review never redirects an edit from an approved twin to a pending one', async ({ page }) => {
+  const state = await installFixture(page);
+  const [first, second] = state.projects[0].captions;
+  Object.assign(first, { approved: true, text: 'Reviewed first' });
+  Object.assign(second, { id: first.id, approved: false, text: 'Pending second', timingQuality: 'low' });
+  await openProject(page);
+  await enterReview(page);
+  const pending = page.getByRole('textbox', { name: 'Caption 2 text', exact: true });
+  await expect(pending).toHaveValue('Pending second');
+  await expect(editText(page)).toBeDisabled();
+  await expect(decision(page, 'Improve…')).toBeDisabled();
+  await review(page).locator('.inspector-heading').evaluate((node: HTMLElement) => node.focus({ preventScroll: true }));
+  await page.keyboard.press('e');
+  await expect(pending).not.toBeFocused();
+  await pending.fill('Direct row edit');
+  await pending.press('Tab');
+  await expect.poll(() => captionWrites(state).length).toBe(1);
+  expect(state.projects[0].captions[0]).toMatchObject({ approved: true, text: 'Reviewed first' });
+  expect(state.projects[0].captions[1].text).toBe('Direct row edit');
+});
+
 test('Skip and Previous can cross a pair of pending legacy twins without changing the count', async ({ page }) => {
   const state = await installFixture(page);
   const [first, second, third] = state.projects[0].captions;

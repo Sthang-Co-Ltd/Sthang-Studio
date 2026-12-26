@@ -1,3 +1,4 @@
+import { previousCaptionsById } from './caption-changes.js';
 import crypto from 'node:crypto';
 import type {
   CaptionProject,
@@ -83,7 +84,7 @@ export function approvedContributionCandidates(input: {
   const { project, before, after, correctionEvents, consentGrantedAt, mediaFingerprint } = input;
   const consentTime = Date.parse(consentGrantedAt);
   if (!Number.isFinite(consentTime)) return [];
-  const beforeById = new Map(before.map((caption) => [caption.id, caption]));
+  const beforeById = previousCaptionsById(before, after);
   const out: ContributionCandidate[] = [];
 
   for (const caption of after) {
