@@ -3,6 +3,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config, stateRootDir } from './config.js';
+import { tryInstallLock } from '../../../scripts/update-runtime.mjs';
 import {
   HEX_64,
   MAX_PACKAGE_BYTES,
@@ -563,7 +564,7 @@ export async function createUpdateService(options: ServiceOptions = {}) {
     const relativePath = path.relative(installRoot, targetDirectory).replaceAll('\\', '/');
     if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) throw new UpdateError('INVALID_RELEASE', 'The update target path is invalid.');
     const pendingFile = path.join(updateRoot, 'pending-install.json');
-    await writeAtomic(pendingFile, {
+    const savePending = () => writeAtomic(pendingFile, {
       schemaVersion: 1,
       platform: trust.platform,
       createdAt: new Date().toISOString(),
@@ -577,6 +578,18 @@ export async function createUpdateService(options: ServiceOptions = {}) {
       manifestPath: paths.manifestFile,
       packagePath: paths.packageFile,
     });
+    // A session already open when setup started must not replace a control
+    // file the manual installer has moved aside. Hold the broker lock only
+    // for the final local write, after download and signature checks.
+    if (runtimeUpdatePlatform === 'windows-x64' && process.platform === 'win32') {
+      const lock = await tryInstallLock(installRoot).catch(() => null);
+      if (!lock) {
+        throw new UpdateError('UNSAFE', 'Wait for setup to finish. If it stopped, run Install Sthang Studio.bat again from the extracted Windows package.', 409);
+      }
+      try { await savePending(); } finally { await lock.close(); }
+    } else {
+      await savePending();
+    }
     return { version: release.manifest.version, pendingFile };
   };
 

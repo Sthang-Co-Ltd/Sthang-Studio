@@ -150,6 +150,7 @@ async function appendFailure(updateRoot, message) {
 }
 
 const ACTIVATION_IN_PROGRESS = 'activation-in-progress';
+class ManualInstallPending extends Error {}
 const UV_FS_O_EXLOCK_WINDOWS = 0x10000000;
 // Keep a strong module-level root for active lock FileHandles so V8 GC can
 // never close an OS lock while an activation/recovery awaits an unsettled promise.
@@ -171,17 +172,29 @@ function retainInstallLock(handle) {
 
 // The handle is the ownership proof. Never unlink a POSIX lock file: a second
 // opener could otherwise lock a different inode while the first is still held.
-async function tryInstallLock(installRoot) {
+export async function tryInstallLock(installRoot) {
   if (process.platform === 'win32') {
     // libuv's UV_FS_O_EXLOCK (not exported in fs.constants) uses share mode 0,
-    // the same kernel lock as the Windows manual installer's FileShare.None.
+    // the same exclusive kernel lock as the Windows manual installer.
     const lockFile = path.join(path.dirname(installRoot), '.manual-install.lock');
+    let handle;
     try {
-      return retainInstallLock(await fs.open(lockFile, fsSync.constants.O_CREAT | fsSync.constants.O_RDWR | UV_FS_O_EXLOCK_WINDOWS, 0o600));
+      handle = await fs.open(lockFile, fsSync.constants.O_CREAT | fsSync.constants.O_RDWR | UV_FS_O_EXLOCK_WINDOWS, 0o600);
     } catch (error) {
       if (error.code === 'EBUSY') return null;
       throw error;
     }
+    // A crash can leave the manual installer between moving the last OTA
+    // pointer and committing setup. Only that installer may recover its files.
+    // Check under the shared lock before reading or writing any OTA controls.
+    try {
+      await fs.lstat(path.join(path.dirname(installRoot), '.manual-install-pending'));
+    } catch (error) {
+      if (error.code === 'ENOENT') return retainInstallLock(handle);
+      // An unreadable recovery marker must also block activation.
+    }
+    await handle.close();
+    throw new ManualInstallPending('Setup did not finish. Run Install Sthang Studio.bat again from the extracted Windows package.');
   }
   const handle = await fs.open(path.join(installRoot, '.studio-install.lock'), 'a+', 0o600);
   try {
@@ -857,6 +870,11 @@ async function cli() {
 
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invoked) cli().catch((error) => {
+  if (error instanceof ManualInstallPending && process.argv[2] === 'recover') {
+    console.log(error.message);
+    process.exitCode = 44;
+    return;
+  }
   console.error('Sthang Studio update could not finish:', safeFailureMessage(error instanceof Error ? error.message : error));
   process.exitCode = 1;
 });

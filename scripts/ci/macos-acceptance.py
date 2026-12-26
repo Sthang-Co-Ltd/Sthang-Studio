@@ -18,25 +18,31 @@ import platform
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import time
 import unicodedata
-import urllib.error
-import urllib.request
 import zipfile
 
 
 REPOSITORY = "Sthang-Co-Ltd/Sthang-Studio"
 BASELINE_VERSION = "0.85.6"
 BASELINE_SHA256 = "0b06658ec93da45c652be07da0300e860df8f1bc26ea3807a4a4bf1bb3c0f0bd"
+# Advance these together from the verified publication record.
+CURRENT_VERSION = "0.91.0"
+CURRENT_COMMIT = "b226bf914dd840f53d97e91932cf279095877535"
+CURRENT_SHA256 = "6fc381404332064b9f9481c01b14fb41eec0b4816acd4ccbd08aa1f2267a323c"
+SCENARIOS = ("clean", "current-manual", "current-ota", "historical-ota")
+MAC_SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 REF = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\Z")
 MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
 MAX_EXPANDED_BYTES = 100 * 1024 * 1024
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
+NATIVE_HELPER = PROJECT_ROOT / "scripts/ci/macos-ota-acceptance.mjs"
 PAYLOAD_PATHS = (
     "apps", "packages", "local-timing", "scripts", "config",
     "docs/MACOS-COMPATIBILITY.md", "docs/OTA-UPDATES.md", ".sthang",
@@ -258,7 +264,7 @@ def payload_entries(recovery: dict[str, tuple[bytes, int]], version: str) -> dic
     require(roots == {"Install Sthang Studio.command", "Read Me.txt", "Sthang Studio Files"},
             "Recovery ZIP does not have the reviewed three-item handoff.")
     installer = recovery.get(prefix + "Install Sthang Studio.command")
-    require(installer is not None and installer[1] & 0o111,
+    require(installer is not None and installer[1] & 0o111 == 0o111,
             "Recovery ZIP installer is absent or not executable.")
     readme = recovery.get(prefix + "Read Me.txt")
     require(readme is not None and f"Version {version}" in readme[0].decode("utf-8-sig"),
@@ -369,12 +375,15 @@ def sanitized_failure_tail(log: pathlib.Path, work: pathlib.Path,
 
 def run_logged(label: str, command: list[str], work: pathlib.Path, *,
                env: dict[str, str], cwd: pathlib.Path | None = None,
-               timeout: int = 900, must_fail: bool = False) -> None:
+               timeout: int = 900, must_fail: bool = False,
+               press_return: bool = False) -> None:
     log = work / f"command-{label}.log"
     with log.open("wb") as stream:
         try:
             result = subprocess.run(
-                command, cwd=cwd or PROJECT_ROOT, env=env, stdin=subprocess.DEVNULL,
+                command, cwd=cwd or PROJECT_ROOT, env=env,
+                stdin=None if press_return else subprocess.DEVNULL,
+                input=b"\n" if press_return else None,
                 stdout=stream, stderr=subprocess.STDOUT, check=False, timeout=timeout,
             )
         except subprocess.TimeoutExpired as error:
@@ -390,6 +399,32 @@ def run_logged(label: str, command: list[str], work: pathlib.Path, *,
                   "raw process output remains in isolated runner storage only.")
 
 
+def application_environment(harness: dict[str, str]) -> dict[str, str]:
+    """Keep harness binaries out of the clean installer and every clean launch."""
+    child = dict(harness)
+    if child["STUDIO_MACOS_SCENARIO"] == "clean":
+        child["PATH"] = MAC_SYSTEM_PATH
+    return child
+
+
+def install_recovery(extraction: pathlib.Path, version: str, work: pathlib.Path,
+                     env: dict[str, str]) -> None:
+    installer = extraction / f"Sthang Studio {version}" / "Install Sthang Studio.command"
+    require(installer.is_file() and os.access(installer, os.X_OK),
+            "The downloaded Mac installer is not executable.")
+    run_logged("installer-" + version, [str(installer)], work, env=application_environment(env), cwd=installer.parent,
+               timeout=1200, press_return=True)
+    # The extraction is disposable. Make it unavailable before any startup.
+    require(extraction.resolve(strict=True).parent == work and not extraction.is_symlink(),
+            "Unexpected extraction path.")
+    extraction.rename(work / ("discarded-" + version))
+    require(not extraction.exists(), "The original Mac download path is still present.")
+    for relative in ("Sthang Studio.command", "Sthang Studio.app/Contents/MacOS/Sthang Studio"):
+        launcher = pathlib.Path.home() / "Applications" / relative
+        require(launcher.is_file() and not launcher.is_symlink() and os.access(launcher, os.X_OK),
+                "A generated Mac launcher is missing or not executable.")
+
+
 def state_sentinels(state: pathlib.Path) -> dict[pathlib.Path, bytes]:
     records = {
         state / "data/ci-mac-project.json": b'{"project":"ci-placeholder"}\n',
@@ -397,7 +432,9 @@ def state_sentinels(state: pathlib.Path) -> dict[pathlib.Path, bytes]:
         state / "exports/ci-export-placeholder.txt": b"ci synthetic export placeholder\n",
         state / "history/ci-history-placeholder.txt": b"ci synthetic history placeholder\n",
         state / "apps-data/ci-settings-placeholder.txt": b"ci synthetic settings placeholder\n",
-        state / "app/apps/server/.env": b"STHANG_CI_PLACEHOLDER=preserve-this-ci-only-value\n",
+        # The current API exposes this harmless non-default setting in health.
+        # Verify both the byte preservation and that the installed app reads it.
+        state / "app/apps/server/.env": b"STHANG_CI_PLACEHOLDER=preserve-this-ci-only-value\nGEMINI_MAX_RETRIES=4\n",
     }
     for file, contents in records.items():
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -417,17 +454,32 @@ def installed_version(app: pathlib.Path) -> str:
         raise AcceptanceFailure("Installed Mac application version is missing.") from error
 
 
+def require_python_root(env: dict[str, str], actual: pathlib.Path, existing: pathlib.Path) -> None:
+    # The product also checks absolute framework and MacPorts locations.
+    # A runner with compatible Python there cannot prove private provisioning.
+    if env["STUDIO_MACOS_SCENARIO"] == "clean":
+        private = pathlib.Path(env["STHANG_STUDIO_STATE_ROOT"]) / "tools/macos-arm64/python-3.12.15-20261003"
+        require(env["PATH"] == MAC_SYSTEM_PATH and actual == private and actual != existing,
+                "Clean setup did not provision its own Python. Check for an existing native framework or MacPorts Python.")
+    else:
+        require(actual == existing, "Upgrade setup did not reuse the reviewed Python already on PATH.")
+
+
 def installed_python_version(app: pathlib.Path, version: str, env: dict[str, str]) -> str:
     process = subprocess.run(
-        [str(app / ".venv/bin/python"), "-c",
-         'import platform,sys; print(".".join(map(str,sys.version_info[:3]))+" "+platform.machine())'],
+        [str(app / ".venv/bin/python"), "-I", "-B", "-c",
+         'import os,platform,sys; print(".".join(map(str,sys.version_info[:3]))+" "+platform.machine()); '
+         'print(os.path.realpath(sys.base_prefix))'],
         cwd=app, env=env, capture_output=True, check=False, timeout=15,
     )
     require(process.returncode == 0, "Installed native timing Python did not execute.")
-    result = process.stdout.decode("ascii", errors="replace").strip()
+    lines = process.stdout.decode("utf-8").splitlines()
+    require(len(lines) == 2, "Native timing Python did not identify its base installation.")
+    result, prefix = lines
+    require_python_root(env, pathlib.Path(prefix), pathlib.Path(sys.base_prefix).resolve(strict=True))
     match = re.fullmatch(r"3\.12\.(\d+) arm64", result)
     # The genuine v0.85.6 release pins 3.12.14, while the candidate
-    # candidate raises the supported floor to 3.12.15. The runner's
+    # raises the supported floor to 3.12.15. The runner's
     # modern bootstrap can also supply 3.12.15 to the old installer.
     minimum_patch = 14 if version == BASELINE_VERSION else 15
     require(match is not None and int(match.group(1)) >= minimum_patch,
@@ -468,7 +520,8 @@ printf '%s\n' "$version_output" | /usr/bin/sed -n '1p'
 
 
 def native_checks(app: pathlib.Path, version: str, work: pathlib.Path,
-                  env: dict[str, str]) -> str:
+                  harness: dict[str, str], mode: str) -> str:
+    env = application_environment(harness)
     require(installed_version(app) == version, "Native installed package version is incorrect.")
     require((app / ".venv/bin/python").is_file(), "Native timing environment was not installed.")
     for excluded in ("esbuild", "vite", "tsx", "typescript", "react", "lucide-react"):
@@ -506,80 +559,85 @@ cd "$WORK"
 '''
     run_logged("ffmpeg-" + version, ["/bin/bash", "-c", ffmpeg_probe, "macos-acceptance",
                                      str(app), str(work)], work, env=env, cwd=app, timeout=120)
+    curated_probe = r'''
+set -euo pipefail
+ROOT="$1"
+source "$ROOT/scripts/macos-common.sh"
+studio_macos_host
+studio_macos_select_node
+if [[ "$STUDIO_MACOS_SCENARIO" == "clean" ]]; then
+  [[ "$(node -p 'process.versions.node + " " + process.arch')" == "22.23.3 arm64" ]]
+else
+  [[ "$(node -p 'process.versions.node + " " + process.arch')" == "24.21.0 arm64" ]]
+fi
+exec node "$ROOT/scripts/smoke-macos-curated-runtime.mjs" "$ROOT"
+'''
     run_logged("curated-" + version,
-               ["node", str(app / "scripts/smoke-macos-curated-runtime.mjs"), str(app)],
+               ["/bin/bash", "-c", curated_probe, "macos-acceptance", str(app)],
                work, env=env, cwd=app, timeout=90)
-    run_broker_probe(app, version, work, env)
-    return f"Python {installed_python_version(app, version, env)}, FFmpeg {installed_ffmpeg_version(app, env)}"
+    python_version = run_broker_probe(app, version, work, harness, mode)
+    return f"Python {python_version}, FFmpeg {installed_ffmpeg_version(app, env)}"
+
+
+def wait_for_free_port(seconds: int = 10) -> None:
+    deadline = time.monotonic() + seconds
+    while True:
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("127.0.0.1", 8787))
+                probe.listen()
+                return
+            except OSError:
+                require(time.monotonic() < deadline, "Studio port is already occupied.")
+        time.sleep(0.2)
 
 
 def run_broker_probe(app: pathlib.Path, version: str, work: pathlib.Path,
-                     env: dict[str, str]) -> None:
-    log = work / f"broker-{version}.log"
+                     harness: dict[str, str], mode: str) -> str:
+    log = work / f"broker-{version}-{mode}.log"
     require((app / "scripts/launch-studio-macos.sh").is_file(),
             "Installed stable Mac broker is missing.")
-    local = dict(env)
-    local["KCS_OPEN_BROWSER"] = "false"
-    local["KCS_NONINTERACTIVE"] = "1"
-    # Loopback health must never be delegated to a runner-configured HTTP proxy.
-    local_http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    child = None
+    # Use the same command as the generated Finder wrapper. It must locate
+    # state, settings and Python without development worktree overrides.
+    launcher = pathlib.Path.home() / "Applications/Sthang Studio.command"
+    local = application_environment(harness)
+    python_version = installed_python_version(app, version, local)
+    local.pop("STHANG_STUDIO_STATE_ROOT")
+    wait_for_free_port()
     with log.open("wb") as output:
+        child = subprocess.Popen(
+            [str(launcher)], cwd=launcher.parent, env=local, stdin=subprocess.DEVNULL,
+            stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+        )
         try:
-            child = subprocess.Popen(
-                ["/bin/bash", str(app / "run-macos.sh")],
-                cwd=app, env=local, stdin=subprocess.DEVNULL,
-                stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
-            )
-            deadline = time.monotonic() + 90
-            while time.monotonic() < deadline:
-                require(child.poll() is None, "Installed Mac broker exited before health.")
-                try:
-                    with local_http.open("http://127.0.0.1:8787/api/health", timeout=2) as reply:
-                        health = json.load(reply)
-                    with local_http.open("http://127.0.0.1:8787/", timeout=2) as reply:
-                        page = reply.read(512 * 1024)
-                    if (health.get("ok") is True and health.get("engineVersion") == version
-                            and b'<div id="root"></div>' in page):
-                        if version == BASELINE_VERSION:
-                            # The actual v0.85.6 broker predates the independent
-                            # studio-web-identity.json contract. Only check its
-                            # historical API version and rendered UI here.
-                            return
-                        # The candidate requires exact, independently built web identity,
-                        # as well as the API version and visible SPA shell.
-                        local_web = json.loads(
-                            (app / "apps/web/dist/studio-web-identity.json").read_text("utf-8"))
-                        with local_http.open("http://127.0.0.1:8787/studio-web-identity.json", timeout=2) as reply:
-                            web = json.load(reply)
-                        if (web.get("schemaVersion") == 1
-                                and web.get("service") == "sthang-studio-web"
-                                and web.get("version") == version
-                                and web.get("buildId") == local_web.get("buildId")):
-                            return
-                except (OSError, ValueError, urllib.error.URLError):
-                    pass
-                time.sleep(0.35)
-            raise AcceptanceFailure("Installed stable broker did not serve exact-version API/UI health.")
+            # Share the exact installed API/web, listener ownership and state
+            # checks with the detached processes launched by the OTA broker.
+            run_logged(f"health-{version}-{mode}",
+                       ["node", str(NATIVE_HELPER), "--installed", version, mode, str(child.pid)],
+                       work, env=harness, timeout=600)
+            require(child.poll() is None, "Installed Mac broker exited before health.")
         finally:
-            if child is not None:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                child.wait(timeout=8)
+            except subprocess.TimeoutExpired:
                 try:
-                    os.killpg(child.pid, signal.SIGTERM)
+                    os.killpg(child.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                try:
-                    child.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(child.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    child.wait(timeout=8)
+                child.wait(timeout=8)
+            wait_for_free_port()
+    return python_version
 
 
 def summary(results: list[str], commit: str, recovery_sha: str, ota_sha: str) -> None:
     report = [
         "## Native Apple Silicon prepublication evidence",
+        f"- Scenario: {os.environ['STUDIO_MACOS_SCENARIO']}",
         f"- Source candidate: `{commit}`",
         f"- Recovery ZIP SHA-256: `{recovery_sha}`",
         f"- OTA ZIP SHA-256: `{ota_sha}`",
@@ -587,7 +645,7 @@ def summary(results: list[str], commit: str, recovery_sha: str, ota_sha: str) ->
         "other supported macOS versions untested.",
         *[f"- {item}" for item in results],
         "- **Production signature and public pointer verification: separate release gate.** "
-        "Installed-broker checks above use an ephemeral CI signing fixture and actual native candidate bytes. "
+        "Only the OTA scenarios use a signed fixture, with an ephemeral CI key and native candidate bytes. "
         "This run never uses a production signing key or promotes `macos-arm64/latest.json`.",
         "- FFmpeg source provenance remains independently gated; native codec execution "
         "does not grant a provenance exception for this release.",
@@ -654,11 +712,53 @@ def main() -> None:
             pass
         else:
             raise AssertionError("symlink archive was accepted")
+        assert HEX40.fullmatch(CURRENT_COMMIT) and HEX64.fullmatch(CURRENT_SHA256)
+        assert HEX64.fullmatch(BASELINE_SHA256)
+        tools = "/runner/node/bin:/runner/python/bin:" + MAC_SYSTEM_PATH
+        existing = pathlib.Path("/runner/python")
+        private = pathlib.Path("/runner/state with spaces/tools/macos-arm64/python-3.12.15-20261003")
+        for scenario in SCENARIOS:
+            harness = {"PATH": tools, "STUDIO_MACOS_SCENARIO": scenario,
+                       "STHANG_STUDIO_STATE_ROOT": "/runner/state with spaces"}
+            child = application_environment(harness)
+            clean = scenario == "clean"
+            assert child["PATH"] == ("/usr/bin:/bin:/usr/sbin:/sbin" if clean else tools)
+            assert child is not harness and harness["PATH"] == tools
+            require_python_root(child, private if clean else existing, existing)
+            try:
+                require_python_root(child, existing if clean else private, existing)
+            except AcceptanceFailure:
+                pass
+            else:
+                raise AssertionError("Wrong native Python source accepted.")
+        command = "Sthang Studio 1.2.3/Install Sthang Studio.command"
+        recovery = {
+            command: (b"#!/usr/bin/env bash\n", 0o100755),
+            "Sthang Studio 1.2.3/Read Me.txt": (b"Version 1.2.3\n", 0o100644),
+            "Sthang Studio 1.2.3/Sthang Studio Files/package.json": (b"{}", 0o100644),
+        }
+        assert payload_entries(recovery, "1.2.3") == {"package.json": (b"{}", 0o100644)}
+        for unsafe_mode in (0o100644, 0o100645):
+            recovery[command] = (b"", unsafe_mode)
+            try:
+                payload_entries(recovery, "1.2.3")
+            except AcceptanceFailure:
+                pass
+            else:
+                raise AssertionError("Recovery extraction accepted missing installer execute bits.")
         assert digest(b"test") == hashlib.sha256(b"test").hexdigest()
-        print("macOS acceptance helper synthetic archive checks passed.")
+        print("macOS acceptance synthetic archive and runtime-isolation checks passed.")
         return
     require(not sys.argv[1:], "Unexpected macOS acceptance helper arguments.")
-    require(platform.system() == "Darwin" and platform.machine() == "arm64",
+    scenario = os.environ.get("STUDIO_MACOS_SCENARIO")
+    require(scenario in SCENARIOS, "Select a single native Mac scenario.")
+    require(os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("STUDIO_MACOS_RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("RUNNER_ENVIRONMENT", "github-hosted") == "github-hosted"
+            and os.environ.get("RUNNER_OS") == "macOS" and os.environ.get("RUNNER_ARCH") == "ARM64",
+            "Mac acceptance requires a disposable GitHub-hosted arm64 runner.")
+    require(platform.system() == "Darwin" and platform.machine() == "arm64"
+            and platform.mac_ver()[0].startswith("15."),
             "Native Apple Silicon macOS (arm64) runner is required.")
     require(sys.version_info[:3] >= (3, 12, 15) and sys.version_info[:2] == (3, 12),
             "Native reviewed Python 3.12.15+ is required.")
@@ -678,40 +778,54 @@ def main() -> None:
     require(bool(HEX40.fullmatch(commit))
             and bool(HEX64.fullmatch(recovery_sha)) and bool(HEX64.fullmatch(ota_sha)),
             "Provide a full commit and two reviewed SHA-256 values.")
+    require(git("rev-parse", "HEAD") == commit, "Checkout differs from the exact selected source.")
     candidate_version = json.loads(git("show", f"{commit}:package.json")).get("version")
     require(isinstance(candidate_version, str)
             and re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", candidate_version),
             "Candidate commit has an invalid package version.")
     require(tag == "v" + candidate_version, "Candidate tag does not match the candidate commit's package version.")
+    require(tuple(map(int, candidate_version.split("."))) > tuple(map(int, CURRENT_VERSION.split("."))),
+            "The Mac release must be newer than the published upgrade baseline.")
     require(os.environ.get("HOME") and os.environ.get("RUNNER_TEMP"),
             "Runner HOME and RUNNER_TEMP must be available.")
-    temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve()
+    temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     state = pathlib.Path(os.environ["STHANG_STUDIO_STATE_ROOT"]).resolve()
-    require(state != temp and temp in state.parents,
-            "Studio acceptance state must remain inside RUNNER_TEMP.")
+    require(state == temp / "sthang-studio-macos-native/state with spaces"
+            and not os.path.lexists(state.parent),
+            "Studio acceptance requires fresh state under RUNNER_TEMP.")
     work = temp / "sthang-studio-macos-acceptance"
-    require(not work.exists() and work != state and work not in state.parents,
-            "Mac acceptance temporary paths are not isolated.")
-    work.mkdir(parents=True)
-    require(not (pathlib.Path.home() / "Applications/Sthang Studio.app").exists()
-            and not (pathlib.Path.home() / "Applications/Sthang Studio.command").exists(),
-            "The runner already contains a Studio launcher; native acceptance needs an empty runner.")
-    environment = os.environ.copy()
-    # The read-only workflow GitHub token is required to fetch draft assets, but
-    # no GitHub token is ever passed into a downloaded application/installer.
-    for name in ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN",
-                 "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
-        environment.pop(name, None)
+    require(not os.path.lexists(work), "Mac acceptance work directory must be fresh.")
+    work.mkdir()
+    for path in ("Applications/Sthang Studio.app", "Applications/Sthang Studio.command",
+                 "Library/Application Support/Sthang Studio", "Library/Caches/kfa"):
+        require(not os.path.lexists(pathlib.Path.home() / path),
+                "The native runner already contains Studio state, a launcher or a model cache.")
+    # No GitHub token, provider variables, PATH overrides, setup hooks or
+    # development .env / timing overrides enter the installed application.
+    environment = {key: os.environ[key] for key in (
+        "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "CI", "GITHUB_ACTIONS",
+        "GITHUB_REPOSITORY", "RUNNER_TEMP", "RUNNER_ARCH", "RUNNER_OS",
+        "STUDIO_MACOS_SCENARIO", "STUDIO_CANDIDATE_COMMIT", "STUDIO_OTA_SHA256",
+    ) if key in os.environ}
+    environment["RUNNER_ENVIRONMENT"] = os.environ["STUDIO_MACOS_RUNNER_ENVIRONMENT"]
     environment["STHANG_STUDIO_STATE_ROOT"] = str(state)
-    # Keep the reviewed Node/private-Python tool directories and native macOS
-    # system tools. Excluding Homebrew/system extras forces an actual test of
-    # the release-managed, checksum-pinned FFmpeg fallback on this clean runner.
+    # Check item existence only. A locked/unavailable Keychain must fail,
+    # even if the application could report a fallback empty setting.
+    keychain = subprocess.run(
+        ["/usr/bin/security", "find-generic-password", "-a", "gemini-api-key",
+         "-s", "com.sthang.studio.gemini"], env=environment, timeout=15,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    )
+    require(keychain.returncode == 44, "The disposable Mac Keychain slot is not confirmed empty.")
+    # The verifier always uses reviewed Node and Python. Upgrade jobs exercise
+    # reuse of compatible PATH runtimes. The clean application's PATH is
+    # restricted separately for installation, smoke checks and both launches.
     node_path = shutil.which("node")
     require(node_path is not None, "Reviewed Node executable cannot be located.")
     environment["PATH"] = ":".join((
         str(pathlib.Path(node_path).absolute().parent),
         str(pathlib.Path(sys.executable).absolute().parent),
-        "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+        MAC_SYSTEM_PATH,
     ))
     environment["TMPDIR"] = str(work)
     environment["PIP_CACHE_DIR"] = str(work / "pip-cache")
@@ -730,21 +844,28 @@ def main() -> None:
         ])
         release = release_metadata(releases, tag)
         tree = resolve_release_source(release, commit)
-        baseline_release = release_metadata(releases, "v" + BASELINE_VERSION)
-        basename = f"Sthang-Studio-macOS-Apple-Silicon-v{BASELINE_VERSION}.zip"
+        historical = scenario == "historical-ota"
+        baseline = BASELINE_VERSION if historical else CURRENT_VERSION
+        basename = f"Sthang-Studio-macOS-Apple-Silicon-v{baseline}.zip"
         recovery_name = f"Sthang-Studio-macOS-Apple-Silicon-v{candidate_version}.zip"
         ota_name = f"Sthang-Studio-OTA-macOS-Apple-Silicon-v{candidate_version}.zip"
         manifest_name = f"Sthang-Studio-OTA-macOS-Apple-Silicon-v{candidate_version}.release-unsigned.json"
         required = [
-            (baseline_release, "v" + BASELINE_VERSION, basename, BASELINE_SHA256),
             (release, tag, recovery_name, recovery_sha),
             (release, tag, ota_name, ota_sha),
         ]
+        if scenario != "clean":
+            previous = release_metadata(releases, "v" + baseline)
+            require(not previous["draft"], "Mac upgrade requires a published recovery package.")
+            if not historical:
+                require(git("rev-parse", "--verify", f"refs/tags/v{baseline}^{{commit}}") == CURRENT_COMMIT,
+                        "The published Mac bootstrap tag differs from its verified source.")
+            required.append((previous, "v" + baseline, basename, BASELINE_SHA256 if historical else CURRENT_SHA256))
         downloaded: dict[str, pathlib.Path] = {}
         for metadata, selected_tag, name, expected_sha in required:
             asset_metadata(metadata, name, expected_sha)
             asset_metadata(metadata, name + ".sha256")
-            folder = work / ("baseline" if selected_tag == "v" + BASELINE_VERSION else "candidate")
+            folder = work / ("candidate" if selected_tag == tag else "baseline")
             file = fetch_asset(selected_tag, name, folder)
             require(file_digest(file) == expected_sha,
                     "Downloaded package did not match reviewed SHA-256.")
@@ -754,13 +875,8 @@ def main() -> None:
         asset_metadata(release, manifest_name)
         manifest_file = fetch_asset(tag, manifest_name, work / "candidate")
         unsigned = json.loads(manifest_file.read_text("utf-8"))
-        baseline_entries = zip_entries(downloaded[basename])
         recovery_entries = zip_entries(downloaded[recovery_name])
         ota_entries = zip_entries(downloaded[ota_name])
-        baseline_payload = payload_entries(baseline_entries, BASELINE_VERSION)
-        require("package.json" in baseline_payload
-                and json.loads(baseline_payload["package.json"][0]).get("version") == BASELINE_VERSION,
-                "Pinned v0.85.6 recovery package has the wrong source version.")
         candidate_payload = payload_entries(recovery_entries, candidate_version)
         candidate_ota = {name: value for name, value in ota_entries.items()}
         package = unsigned.get("package", {})
@@ -771,9 +887,17 @@ def main() -> None:
         validate_source_evidence(candidate_version, commit, tree, candidate_ota, candidate_payload, unsigned)
         baseline_root = work / "baseline-extracted"
         candidate_root = work / "candidate-extracted"
-        extract_verified(baseline_entries, baseline_root)
+        if scenario != "clean":
+            baseline_entries = zip_entries(downloaded[basename])
+            baseline_payload = payload_entries(baseline_entries, baseline)
+            require("package.json" in baseline_payload
+                    and json.loads(baseline_payload["package.json"][0]).get("version") == baseline,
+                    "Pinned recovery package has the wrong source version.")
+            extract_verified(baseline_entries, baseline_root)
+        command = recovery_entries[f"Sthang Studio {candidate_version}/Install Sthang Studio.command"][0]
+        require(command == git("show", f"{commit}:packaging/macos/Install Sthang Studio.command", binary=True),
+                "The candidate installer differs from the accepted .command source.")
         extract_verified(recovery_entries, candidate_root)
-        extracted_baseline = baseline_root / f"Sthang Studio {BASELINE_VERSION}" / "Sthang Studio Files"
         extracted_candidate = candidate_root / f"Sthang Studio {candidate_version}" / "Sthang Studio Files"
         # Reuse Studio's existing unsigned release protocol validator. This is not
         # a signed or production live-OTA verification.
@@ -782,45 +906,65 @@ def main() -> None:
                     "--trust-root", str(extracted_candidate / "config/update-trust-root-macos.json"),
                     "--manifest", str(manifest_file), "--package", str(downloaded[ota_name])],
                    work, env=environment, cwd=extracted_candidate, timeout=50)
-        results.append("PASS: downloaded GitHub baseline and selected candidate asset checksums, "
+        results.append("PASS: selected GitHub asset checksums, "
                        "source commit/tree, recovery/OTA byte equivalence, signed-protocol *unsigned* candidate schema, "
                        "and committed derived-runtime hashes.")
-        print("Installing published v0.85.6 Mac bootstrap...", flush=True)
-        run_logged("baseline-installer",
-                   ["/bin/bash", str(extracted_baseline / "scripts/install-release-package-macos.sh"),
-                    str(extracted_baseline)], work, env=environment, timeout=1200)
         app = state / "app"
-        require(installed_version(app) == BASELINE_VERSION, "Bootstrap did not install v0.85.6.")
-        baseline_runtime = native_checks(app, BASELINE_VERSION, work, environment)
-        results.append("PASS: genuine v0.85.6 Apple Silicon installer, KFA tokenizer/ONNX model-load smoke and "
+        if scenario == "clean":
+            print("Installing clean Mac recovery candidate...", flush=True)
+            install_recovery(candidate_root, candidate_version, work, environment)
+            runtime = native_checks(app, candidate_version, work, environment, "seed")
+            run_broker_probe(app, candidate_version, work, environment, "verify")
+            results.append(f"PASS: clean .command installer and restart on system PATH only "
+                           f"with Studio-managed Node 22.23.3, {runtime}, "
+                           "API/web identity, KFA, native libass/libx264, synthetic library, history, "
+                           "settings, Keychain, System Check and local Khmer timing.")
+            print("Native clean Mac installation and restart PASSED.", flush=True)
+            return
+        print(f"Installing published v{baseline} Mac bootstrap...", flush=True)
+        install_recovery(baseline_root, baseline, work, environment)
+        baseline_runtime = native_checks(app, baseline, work, environment, "health" if historical else "seed")
+        results.append(f"PASS: genuine v{baseline} Apple Silicon installer, KFA tokenizer/ONNX model-load smoke and "
                        "curated Node runtime, libass Khmer/English render, H.264 encoder and stable broker API/UI "
-                       f"({baseline_runtime}).")
+                       f"with existing PATH runtimes (Node 24.21.0, {baseline_runtime}).")
+        if not historical:
+            results.append("PASS: seeded synthetic project, context, locks, history, correction inbox, vocabulary, "
+                           "settings and Keychain and exercised System Check and local Khmer timing.")
         records = state_sentinels(state)
         old_script_hash = file_digest(app / "run-macos.sh")
         old_trust_hash = file_digest(app / "config/update-trust-root-macos.json")
-        ota_work = work / "native-ota"
-        ota_work.mkdir()
-        print("Checking actual v0.85.6 broker preparation, OTA activation and rollback...", flush=True)
-        ota_request = {
-            "stateRoot": str(state),
-            "candidatePackagePath": str(downloaded[ota_name]),
-            "unsignedManifestPath": str(manifest_file),
-            "expectedCommit": commit,
-            "workRoot": str(ota_work),
-        }
-        run_logged("native-installed-ota",
-                   ["node", str(PROJECT_ROOT / "scripts/ci/macos-ota-acceptance.mjs"),
-                    "--request", json.dumps(ota_request, separators=(",", ":"))],
-                   work, env=environment, timeout=3600)
-        confirm_state(records)
-        require(installed_version(app) == BASELINE_VERSION
-                and file_digest(app / "run-macos.sh") == old_script_hash
-                and file_digest(app / "config/update-trust-root-macos.json") == old_trust_hash,
-                "Native OTA fixture did not restore the exact original baseline and production public trust.")
-        results.append("PASS: installed v0.85.6 broker checked/downloaded/prepared the exact candidate OTA ZIP, "
-                       "rejected corruption, recovered preparation/interruption and injected health failures, "
-                       "and served exact candidate API/web/KFA health while preserving state. "
-                       "Signatures used an ephemeral CI fixture key; production signing/pointer verification is separate.")
+        if scenario.endswith("-ota"):
+            ota_work = work / "native-ota"
+            ota_work.mkdir()
+            print(f"Checking actual v{baseline} broker preparation, OTA activation and rollback...", flush=True)
+            ota_request = {
+                "stateRoot": str(state),
+                "candidatePackagePath": str(downloaded[ota_name]),
+                "unsignedManifestPath": str(manifest_file),
+                "expectedCommit": commit,
+                "workRoot": str(ota_work),
+            }
+            run_logged("native-installed-ota",
+                       ["node", str(NATIVE_HELPER),
+                        "--request", json.dumps(ota_request, separators=(",", ":"))],
+                       work, env=environment, timeout=3600)
+            confirm_state(records)
+            require(installed_version(app) == baseline
+                    and file_digest(app / "run-macos.sh") == old_script_hash
+                    and file_digest(app / "config/update-trust-root-macos.json") == old_trust_hash,
+                    "Native OTA fixture did not restore the exact original baseline and production public trust.")
+            results.append(f"PASS: installed v{baseline} broker checked/downloaded/prepared the exact candidate OTA ZIP, "
+                           "rejected corruption, recovered preparation/interruption and injected health failures, "
+                           "and served exact candidate API/web/KFA health while preserving state. "
+                           "Signatures used an ephemeral CI fixture key; production signing/pointer verification is separate.")
+            if not historical:
+                results.append("PASS: installed synthetic library, settings, Keychain and timing verified after "
+                               "preparation failure, successful OTA, normal restart and health rollback.")
+                print("Native current Mac OTA and rollback PASSED.", flush=True)
+                return
+
+        # Preserve both manual recovery paths in the historical qualification.
+        mode = "health" if historical else "verify"
         update_pointer = state / "updates/active.json"
         update_pointer.parent.mkdir(parents=True, exist_ok=True)
         update_pointer.write_text('{"ci":"synthetic manual recovery pointer"}\n', encoding="utf-8")
@@ -832,7 +976,11 @@ def main() -> None:
         run_logged("expected-rollback-installer",
                    ["/bin/bash", str(sabotaged / "scripts/install-release-package-macos.sh"),
                     str(sabotaged)], work, env=environment, timeout=180, must_fail=True)
-        require(installed_version(app) == BASELINE_VERSION
+        failure = (work / "command-expected-rollback-installer.log").read_bytes()
+        require(b"The curated macOS package is missing a production build artifact" in failure
+                and b"macOS dependency setup did not complete. Restoring the previous installed application." in failure,
+                "Failed preparation did not reach the injected missing server artifact and rollback.")
+        require(installed_version(app) == baseline
                 and file_digest(app / "run-macos.sh") == old_script_hash
                 and file_digest(app / "config/update-trust-root-macos.json") == old_trust_hash,
                 "The failed Mac installer did not restore the old bootstrap.")
@@ -844,17 +992,15 @@ def main() -> None:
                 "Failed manual upgrade did not restore Mac launchers.")
         # Remove only the synthetic marker (never created from a real signed offer).
         update_pointer.unlink()
-        run_broker_probe(app, BASELINE_VERSION, work, environment)
+        run_broker_probe(app, baseline, work, environment, mode)
         results.append("PASS: genuine intentional manual upgrade setup failure restored "
-                       "the v0.85.6 baseline, Finder/command launchers, synthetic state and control pointer.")
+                       f"the v{baseline} baseline, Finder/command launchers, synthetic state and control pointer.")
         # Manual recovery should deliberately reset obsolete OTA control pointers
         # only on a successful commit. This is a synthetic marker, never a signed
         # active update or a production trust alteration.
         update_pointer.write_bytes(previous_pointer)
         print("Installing exact selected Mac recovery candidate...", flush=True)
-        run_logged("candidate-installer",
-                   ["/bin/bash", str(extracted_candidate / "scripts/install-release-package-macos.sh"),
-                    str(extracted_candidate)], work, env=environment, timeout=1200)
+        install_recovery(candidate_root, candidate_version, work, environment)
         require(installed_version(app) == candidate_version,
                 "Candidate manual install did not activate the selected version.")
         require(not update_pointer.exists(),
@@ -862,7 +1008,12 @@ def main() -> None:
         confirm_state(records)
         require(file_digest(app / "config/update-trust-root-macos.json") == old_trust_hash,
                 "Candidate manual recovery changed the stable production Mac trust root.")
-        candidate_runtime = native_checks(app, candidate_version, work, environment)
+        candidate_runtime = native_checks(app, candidate_version, work, environment, mode)
+        if not historical:
+            run_broker_probe(app, candidate_version, work, environment, "verify")
+            confirm_state(records)
+            results.append("PASS: verified project, settings, Keychain and local timing after failed setup "
+                           "rollback, successful manual upgrade and restart.")
         results.append("PASS: genuine candidate Mac manual recovery installation, state preservation, "
                        f"KFA tokenizer/model-load, native libass/libx264 and exact API/web runtime health "
                        f"({candidate_runtime}).")
@@ -871,7 +1022,7 @@ def main() -> None:
         raise
     finally:
         summary(results, commit, recovery_sha, ota_sha)
-    print("Native installer and installed-broker OTA checks PASSED; production signature/pointer verification remains separate.", flush=True)
+    print("Native Mac recovery scenario PASSED; production signature/pointer verification remains separate.", flush=True)
 
 
 if __name__ == "__main__":

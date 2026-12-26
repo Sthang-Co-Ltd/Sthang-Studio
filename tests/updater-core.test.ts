@@ -218,13 +218,16 @@ function macFetchFixture(current: () => SignedFixture, packageOverride?: () => B
 }
 
 async function withRoots(run: (roots: { root: string; updateRoot: string; versionsRoot: string }) => Promise<void>) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-update-service-'));
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-update-service-'));
+  // The Windows broker's shared lock and recovery slot sit beside the app.
+  const root = path.join(profile, 'app');
   const updateRoot = path.join(root, 'updates');
   const versionsRoot = path.join(root, 'versions');
   try {
+    await fs.mkdir(root);
     await run({ root, updateRoot, versionsRoot });
   } finally {
-    await fs.rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    await fs.rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 }
 
@@ -374,6 +377,33 @@ test('check, staged download, and final install preparation preserve stable user
   for (const [relative, contents] of stateFiles) {
     assert.equal(await fs.readFile(path.join(root, ...relative.split('/')), 'utf8'), contents);
   }
+}));
+
+test('an open Windows session cannot recreate a pending offer during manual recovery', {
+  skip: process.platform !== 'win32',
+}, async () => withRoots(async ({ root, updateRoot, versionsRoot }) => {
+  const signing = signingFixture();
+  const release = releaseFixture(signing);
+  const service = await createUpdateService({
+    trustRoot: signing.trust, platform: 'win32', fetchImpl: fetchFixture(() => release),
+    installRoot: root, updateRoot, versionsRoot,
+  });
+  const digest = sha256(release.manifestBytes);
+  await service.download(digest);
+  const profile = path.dirname(root);
+  const journal = path.join(profile, '.manual-install-pending');
+  const pending = path.join(updateRoot, 'pending-install.json');
+  const assertBlocked = async () => {
+    await assert.rejects(service.prepareInstall('0.7.14', digest),
+      (error: unknown) => error instanceof UpdateError && error.code === 'UNSAFE' && error.httpStatus === 409);
+    await assert.rejects(fs.access(pending), { code: 'ENOENT' });
+  };
+  await fs.mkdir(journal);
+  await assertBlocked();
+  await fs.rmdir(journal);
+  const lock = await fs.open(path.join(profile, '.manual-install.lock'), fs.constants.O_CREAT | fs.constants.O_RDWR | 0x10000000);
+  try { await assertBlocked(); } finally { await lock.close(); }
+  assert.equal((await service.prepareInstall('0.7.14', digest)).pendingFile, pending);
 }));
 
 test('a changed latest manifest must be reviewed again before installation', async () => withRoots(async ({ root, updateRoot, versionsRoot }) => {

@@ -82,6 +82,48 @@ test('Windows launcher defers to live activation and starts local services witho
   assert.equal(await fs.readFile(started, 'utf8'), 'yes');
 });
 
+test('Windows manual setup waits only for the installed baseline or versioned service', {
+  skip: process.platform !== 'win32', timeout: 40_000,
+}, async (t) => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-running-service-'));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const root = path.join(profile, 'Sthang Studio', 'app');
+  const manualInstall = await manualInstallFixture(profile);
+  await fs.writeFile(path.join(profile, 'package', 'INSTALL-NEW-PC.bat'), '@exit /b 0\r\n');
+  const broker = path.join(root, 'scripts/update-runtime.mjs');
+  const pending = path.join(root, 'updates/pending-install.json');
+  await fs.mkdir(path.dirname(broker), { recursive: true });
+  await fs.mkdir(path.dirname(pending));
+  await fs.writeFile(broker, 'original');
+  await fs.writeFile(pending, 'previous request');
+  for (const [source, blocks] of [
+    [root, true],
+    [path.join(root, 'versions/0.91.0'), true],
+    [path.join(root + '-other', 'versions/0.91.0'), false],
+  ]) {
+    const entry = path.join(source, 'scripts/dev.mjs');
+    await fs.mkdir(path.dirname(entry), { recursive: true });
+    await fs.writeFile(entry, "process.on('message', () => {}); process.send('ready');");
+    const service = fork(entry, [], { execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const closed = once(service, 'exit');
+    try {
+      assert.deepEqual(await Promise.race([once(service, 'message'), closed]), ['ready', undefined]);
+      const result = manualInstall();
+      assert.equal(result.status, blocks ? 1 : 0, result.stdout);
+      assert.equal(service.exitCode, null);
+      if (blocks) {
+        assert.match(result.stdout, /Ctrl\+C/);
+        assert.equal(await fs.readFile(broker, 'utf8'), 'original');
+        assert.equal(await fs.readFile(pending, 'utf8'), 'previous request');
+        await assert.rejects(fs.access(path.join(profile, 'Sthang Studio/.manual-install-pending')), { code: 'ENOENT' });
+      }
+    } finally {
+      service.kill();
+      await closed;
+    }
+  }
+});
+
 test('a pre-lock Windows apply is fenced during a manual upgrade and authenticated during legacy recovery', {
   skip: process.platform !== 'win32', timeout: 40_000,
 }, async (t) => {

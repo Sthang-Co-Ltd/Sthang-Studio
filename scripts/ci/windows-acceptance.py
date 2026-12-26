@@ -1,4 +1,4 @@
-"""Native Windows 0.85.6 to candidate acceptance on a fresh GitHub Windows runner.
+"""Native Windows recovery and installed-broker acceptance on fresh hosted runners.
 
 This prepublication gate never signs, publishes or promotes a production update.
 Application files, state and package downloads stay inside RUNNER_TEMP. KFA uses
@@ -25,10 +25,17 @@ import zipfile
 REPO = "Sthang-Co-Ltd/Sthang-Studio"
 BASELINE = "0.85.6"
 BASELINE_SHA = "7df41f4fbc60d5d877ccef37a73e6dc871f012e83b3ba765df1af3744cb72a3c"
+# Pin both the published tag and its independent recovery digest. Roll these
+# forward together from verified release evidence after each publication.
+CURRENT = "0.91.0"
+CURRENT_COMMIT = "b226bf914dd840f53d97e91932cf279095877535"
+CURRENT_SHA = "6974cfa43bfde2923f0569cf641f8a9e0c06ee74c8db9627100fddaba7fd46c3"
+SCENARIOS = ("clean", "current-manual", "current-ota", "historical-ota")
 HEX40 = re.compile(r"[a-f0-9]{40}\Z")
 HEX64 = re.compile(r"[a-f0-9]{64}\Z")
 BRANCH = re.compile(r"[A-Za-z0-9_./-]{1,160}\Z")
 PROJECT = Path(__file__).resolve().parents[2]
+NATIVE_HELPER = PROJECT / "scripts" / "ci" / "windows-ota-acceptance.mjs"
 MAX_ASSET_BYTES = 256 * 1024 * 1024
 MAX_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 DESKTOP_SHORTCUTS = ("Sthang Studio.lnk", "Khmer Caption Studio.lnk")
@@ -244,12 +251,17 @@ def assert_payload(entries: dict[str, bytes], version: str) -> dict[str, bytes]:
             "Recovery ZIP lacks the genuine Windows installer.")
     require(f"Sthang Studio {version}/Read Me.txt" in entries,
             "Recovery ZIP lacks its top-level recovery instructions.")
-    require(all(name.startswith(f"Sthang Studio {version}/") for name in entries),
+    require(all(name.startswith(prefix) or name in (
+        f"Sthang Studio {version}/Install Sthang Studio.bat",
+        f"Sthang Studio {version}/Read Me.txt",
+    ) for name in entries),
             "Recovery ZIP has an unexpected top-level directory.")
     payload = {key[len(prefix):]: content for key, content in entries.items() if key.startswith(prefix)}
     require(json.loads(payload["package.json"]).get("version") == version,
             "Recovery ZIP contains the wrong package version.")
     for required in ("package-lock.json", "config/update-trust-root.json",
+                     "scripts/install-release-package.ps1", "scripts/ensure-shortcut.ps1",
+                     "run-windows.bat", "scripts/launch-studio.ps1",
                      "scripts/update-runtime.mjs", "scripts/prepare-studio-update.ps1"):
         require(required in payload, "Recovery ZIP is missing a native updater component.")
     require(not any(item in payload for item in ("apps/server/.env", "data/projects.json")),
@@ -311,17 +323,24 @@ def strip_inherited_psmodulepath(child: dict[str, str]) -> None:
             child.pop(key, None)
 
 
-def stripped_child_environment(local_app: Path, work: Path) -> dict[str, str]:
-    child = dict(os.environ)
+def strip_child_overrides(child: dict[str, str]) -> None:
     strip_inherited_psmodulepath(child)
     for key in list(child):
-        if (key in {"GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "SSH_AUTH_SOCK",
+        # Ordinary launch must obtain its state, settings and interpreter from
+        # installed Studio, independently of any development worktree overrides.
+        if (key.startswith(("STHANG_STUDIO_", "GEMINI_"))
+                or key in {"GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "SSH_AUTH_SOCK",
                      "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
                      "ACTIONS_ID_TOKEN_REQUEST_URL", "NODE_OPTIONS",
-                     "GOOGLE_API_KEY", "GEMINI_API_KEY",
-                     "STHANG_STUDIO_UPDATE_PRIVATE_KEY_FILE"}
+                     "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
+                     "LOCAL_TIMING_PYTHON", "FFMPEG_PATH", "FFPROBE_PATH", "PYTHONPATH", "PYTHONHOME"}
                 or key.endswith(("_TOKEN", "_SECRET", "_PASSWORD", "_API_KEY"))):
             child.pop(key, None)
+
+
+def stripped_child_environment(local_app: Path, work: Path) -> dict[str, str]:
+    child = dict(os.environ)
+    strip_child_overrides(child)
     local_app.mkdir(parents=True)
     for name in ("roaming", "temp", "npm-cache", "pip-cache", "hf-cache"):
         (work / name).mkdir(exist_ok=True)
@@ -329,6 +348,7 @@ def stripped_child_environment(local_app: Path, work: Path) -> dict[str, str]:
                   "TEMP": str(work / "temp"), "TMP": str(work / "temp"),
                   "NPM_CONFIG_CACHE": str(work / "npm-cache"),
                   "PIP_CACHE_DIR": str(work / "pip-cache"), "HF_HOME": str(work / "hf-cache"),
+                  "RUNNER_ENVIRONMENT": os.environ["STUDIO_WINDOWS_RUNNER_ENVIRONMENT"],
                   "KCS_NONINTERACTIVE": "1", "KCS_OPEN_BROWSER": "false",
                   "ORT_DISABLE_TELEMETRY": "1", "HF_HUB_DISABLE_TELEMETRY": "1",
                   "DO_NOT_TRACK": "1", "STHANG_STUDIO_ACCEPTANCE_RUN": "1"})
@@ -387,7 +407,7 @@ def desktop_preflight(runner_temp: Path) -> Path:
 
 def desktop_shortcut_action(desktop: Path, installed: Path, environment: dict[str, str], action: str) -> None:
     """Verify/remove only new link files whose COM targets are under installed."""
-    require(action in ("verify", "cleanup"), "Unexpected Desktop verification action.")
+    require(action in ("verify", "launch", "cleanup"), "Unexpected Desktop verification action.")
     require(desktop.is_dir() and installed.is_dir(),
             "Native Desktop/installation folders must exist before COM inspection.")
     child = dict(environment)
@@ -402,7 +422,7 @@ $known = [Environment]::GetFolderPath('Desktop')
 $expected = [Environment]::GetEnvironmentVariable('STHANG_CI_KNOWN_DESKTOP')
 $root = [Environment]::GetEnvironmentVariable('STHANG_CI_INSTALLED_ROOT')
 $action = [Environment]::GetEnvironmentVariable('STHANG_CI_SHORTCUT_ACTION')
-if (-not $known -or -not $expected -or -not $root -or $action -cnotin @('verify','cleanup')) {
+if (-not $known -or -not $expected -or -not $root -or $action -cnotin @('verify','launch','cleanup')) {
   throw 'Missing bounded native Desktop acceptance parameters.'
 }
 $actual = [IO.Path]::GetFullPath($known).TrimEnd('\')
@@ -414,7 +434,7 @@ $install = [IO.Path]::GetFullPath($root).TrimEnd('\')
 $prefix = $install + '\'
 $names = @('Sthang Studio.lnk', 'Khmer Caption Studio.lnk')
 $shell = New-Object -ComObject WScript.Shell
-if ($action -ceq 'verify' -and -not (Test-Path -LiteralPath (Join-Path $actual $names[0]) -PathType Leaf)) {
+if ($action -cne 'cleanup' -and -not (Test-Path -LiteralPath (Join-Path $actual $names[0]) -PathType Leaf)) {
   throw 'The unchanged Windows installer failed to create its genuine Desktop shortcut.'
 }
 foreach ($name in $names) {
@@ -424,7 +444,8 @@ foreach ($name in $names) {
   if ($item.PSIsContainer -or (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
     throw 'A Studio shortcut name is not a normal link file; no modification is permitted.'
   }
-  $target = [string]($shell.CreateShortcut($shortcutPath).TargetPath)
+  $shortcut = $shell.CreateShortcut($shortcutPath)
+  $target = [string]$shortcut.TargetPath
   if (-not $target -or -not [IO.Path]::IsPathRooted($target)) {
     throw 'A Studio shortcut has no absolute COM target; leave it unchanged.'
   }
@@ -433,10 +454,17 @@ foreach ($name in $names) {
       -not [string]::Equals([IO.Path]::GetFileName($target), 'run-windows.bat', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'A Studio shortcut target is unrelated to this test installation; leave it unchanged.'
   }
+  if ($name -eq $names[0] -and ($target -ine (Join-Path $install 'run-windows.bat') -or
+      $shortcut.WorkingDirectory -ine $install -or $shortcut.Arguments)) {
+    throw 'Studio shortcut does not launch the stable installed root directly.'
+  }
   if ($action -ceq 'cleanup') {
     Remove-Item -LiteralPath $shortcutPath -Force
     if (Test-Path -LiteralPath $shortcutPath) { throw 'Owned shortcut cleanup did not complete.' }
   }
+}
+if ($action -ceq 'launch') {
+  Start-Process -FilePath (Join-Path $actual $names[0]) -WindowStyle Hidden
 }
 """
     run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -454,11 +482,7 @@ def genuine_desktop_session(desktop: Path, installed: Path, environment: dict[st
             # full OTA helper failed/was interrupted after spawning Studio.
             # Pass the root via environment, NOT the Node process command line:
             # Win32_Process ownership scans must never match the helper itself.
-            stop_env = dict(environment)
-            stop_env["STHANG_CI_STOP_ROOT"] = str(installed)
-            run(["node", str(PROJECT / "scripts" / "ci" / "windows-ota-acceptance.mjs"),
-                 "--stop-owned"], cwd=PROJECT, env=stop_env,
-                timeout=60, label="Stop native disposable Studio processes")
+            stop_studio(installed, environment)
             desktop_shortcut_action(desktop, installed, environment, "cleanup")
 
     try:
@@ -478,13 +502,172 @@ def genuine_desktop_session(desktop: Path, installed: Path, environment: dict[st
         cleanup()
 
 
+def stop_studio(installed: Path, env: dict[str, str]) -> None:
+    run(["node", str(NATIVE_HELPER), "--stop-owned"],
+        env={**env, "STHANG_CI_STOP_ROOT": str(installed)},
+        timeout=90, label="Stop native disposable Studio processes")
+
+
+def check_dependencies(source: Path, installed: Path, env: dict[str, str]) -> None:
+    # Resolve the junction after OTA relocation. No interpreter or model path
+    # is supplied by the harness, even when the baseline has another venv.
+    python = source / ".venv" / "Scripts" / "python.exe"
+    store = installed.parent / ".timing-envs"
+    require(store.resolve(strict=True) == store and store in python.resolve(strict=True).parents,
+            "The timing interpreter is not in the installed user's persistent environment store.")
+    managed = installed.parent / "tools" / "python-3.12.15-20261003"
+    run([str(python), "-I", "-B", "-c",
+         "import sys; from pathlib import Path; "
+         "assert sys.version_info[:3] == (3, 12, 15); "
+         "assert Path(sys.base_prefix).resolve() == Path(sys.argv[1]).resolve(strict=True); "
+         "assert Path(sys.prefix).resolve() == Path(sys.argv[2]).resolve(strict=True)",
+         str(managed), str(source / ".venv")], cwd=source, env=env,
+        label="Installed Python 3.12.15 and actual selected timing environment")
+    run([str(python), "-I", "-B", "scripts/check-timing-dependencies.py",
+         "--profile", "windows-py312-x64"], cwd=source, env=env, timeout=180,
+        label="Native x64 Python and reviewed Windows timing dependency inventory")
+    run([str(python), "-I", "-B", "scripts/check-windows-timing.py"],
+        cwd=source, env=env, timeout=300, label="Local pinned KFA, ONNX and cached model smoke")
+    print("PASS: selected Windows Python, pinned tokenizer, ONNX and real cached KFA model.", flush=True)
+
+
+def install_recovery(files: dict[str, bytes], version: str, installed: Path, desktop: Path,
+                     work: Path, env: dict[str, str]) -> None:
+    payload = assert_payload(files, version)
+    extraction = work / f"extract-{version}"
+    unpack(files, extraction)
+    download = extraction / f"Sthang Studio {version}"
+    for relative in ("scripts/install-release-package.ps1", "scripts/ensure-shortcut.ps1"):
+        require((download / "Sthang Studio Files" / relative).read_bytes() == payload[relative],
+                "The extracted Windows installation helper changed.")
+    print(f"Running the genuine Windows {version} recovery installer...", flush=True)
+    # Use the same .bat entry point as a double-click. Never patch the ZIP.
+    run(["cmd.exe", "/d", "/c", "call", "Install Sthang Studio.bat"],
+        cwd=download, env=env, timeout=3600, label=f"Windows {version} recovery installation",
+        log=work / f"install-{version}.log")
+    require(json.loads((installed / "package.json").read_text("utf-8")).get("version") == version,
+            "The recovery installer did not select the expected version.")
+    for relative in ("config/update-trust-root.json", "scripts/ensure-shortcut.ps1",
+                     "scripts/update-runtime.mjs", "scripts/launch-studio.ps1", "run-windows.bat"):
+        require((installed / relative).read_bytes() == payload[relative],
+                "An installed bootstrap or public trust file differs from its genuine package.")
+    require(not (installed / "updates" / "active.json").exists(),
+            "A manual installation retained an unexpected OTA pointer.")
+    desktop_shortcut_action(desktop, installed, env, "verify")
+    # Make the original extraction path unavailable before any service launch.
+    extraction.rename(work / f"retired-{version}")
+    require(not extraction.exists(), "Downloaded setup files are still present at their launch path.")
+    # The installer can provision FFmpeg on the user's persistent PATH. This
+    # runner process predates installation, unlike a fresh Explorer session.
+    user_path = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                     "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+                     "[Console]::Out.Write([Environment]::GetEnvironmentVariable('Path','User'))"],
+                    env=env, label="Refresh Windows user PATH after setup").stdout.decode("utf-8-sig")
+    if user_path:
+        env["PATH"] = env["PATH"] + os.pathsep + user_path
+    print(f"PASS: {version} user-facing installer, stable shortcut and original public trust.", flush=True)
+
+
+def browser_evidence(log: Path, env: dict[str, str]) -> None:
+    url = "http://127.0.0.1:5188/"
+    choice = subprocess.run([
+        "reg.exe", "query", r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice",
+        "/v", "ProgId",
+    ], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False)
+    registered = choice.returncode == 0 and re.search(rb"\bProgId\b\s+REG_SZ\s+\S+", choice.stdout, re.I)
+    output = log.read_text("utf-8", errors="replace")
+    require("Could not open a browser automatically." not in output, "Windows reported browser launch failure.")
+    if registered:
+        require(f"Opening {url} in your default browser" in output,
+                "The launcher skipped the registered HTTP handler.")
+        # A registered handler can hand the URL to an existing browser and
+        # immediately exit. Match the live Studio connection to the browser
+        # window or the exact launch URL in its parent chain, never a name list.
+        # No process metadata is sent to the log.
+        script = r"""
+$ErrorActionPreference = 'Stop'
+$until = [DateTime]::UtcNow.AddSeconds(15)
+do {
+  $clients = Get-NetTCPConnection -RemoteAddress '127.0.0.1' -RemotePort 5188 -State Established -ErrorAction SilentlyContinue
+  foreach ($client in $clients) {
+    $current = $client.OwningProcess
+    for ($depth = 0; $depth -lt 6 -and $current -gt 0; $depth++) {
+      $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$current" -ErrorAction SilentlyContinue
+      if (-not $proc) { break }
+      $window = Get-Process -Id $current -ErrorAction SilentlyContinue
+      if ($window.MainWindowTitle -like '*Sthang Studio*' -or
+          $proc.CommandLine -match '(?:^|[ "])http://127\.0\.0\.1:5188/(?:[ "]|$)') { exit 0 }
+      $current = $proc.ParentProcessId
+    }
+  }
+  Start-Sleep -Milliseconds 400
+} while ([DateTime]::UtcNow -lt $until)
+exit 1
+"""
+        run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            env=env, label="Default-browser invocation with local Studio URL")
+        print("PASS: default-browser dispatch with the live Studio URL.", flush=True)
+    else:
+        require(f"Windows has no registered browser for web links. Open {url} manually." in output,
+                "The no-association fallback did not display the live Studio URL.")
+        print("PASS: manual URL fallback. NOT TESTED: browser launch, no HTTP handler on runner.", flush=True)
+
+
+def check_launch(version: str, mode: str, installed: Path, desktop: Path, work: Path,
+                 env: dict[str, str], *, browser: bool = False) -> None:
+    # Leave personal data and browser profiles entirely outside this fixture.
+    # Only the clean candidate's first launch may use a registered browser.
+    run(["node", str(NATIVE_HELPER), "--check-ports"], env=env, label="Unoccupied Studio ports")
+    log = work / "clean-launch.log"
+    launcher = None
+    if browser:
+        with log.open("xb") as output:
+            launcher = subprocess.Popen(["cmd.exe", "/d", "/c", r".\run-windows.bat"],
+                                        cwd=installed, env={**env, "KCS_OPEN_BROWSER": "true"},
+                                        stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+    else:
+        desktop_shortcut_action(desktop, installed, env, "launch")
+    run(["node", str(NATIVE_HELPER), "--check-installed", version, mode],
+        env={**env, "STHANG_CI_STOP_ROOT": str(installed)}, timeout=600,
+        log=work / f"launch-{version}-{mode}-{'bat' if browser else 'shortcut'}.log",
+        label=f"Owned Windows {version} launch and synthetic state {mode}")
+    if browser:
+        browser_evidence(log, env)
+    stop_studio(installed, env)
+    if launcher:
+        launcher.wait(timeout=15)
+    print(f"PASS: {version} {'launcher' if browser else 'Desktop shortcut'}, owned API and web identity, "
+          f"System Check and installed-state {mode}.", flush=True)
+
+
+def ota_acceptance(installed: Path, desktop: Path, work: Path, env: dict[str, str],
+                   commit: str, ota: Path, manifest: Path) -> None:
+    ota_work = work / "native-ota"
+    ota_work.mkdir()
+    request = {"installedRoot": str(installed), "workRoot": str(ota_work),
+               "candidateZip": str(ota), "unsignedManifest": str(manifest), "expectedCommit": commit}
+    # The installed versions load server sources via their own tsx, never a
+    # checkout build. The historical bootstrap retains its original Node path.
+    log = work / "native-windows-ota.log"
+    run(["node", "--import", "tsx", str(NATIVE_HELPER)], cwd=installed,
+        env={**env, "STUDIO_WINDOWS_OTA_REQUEST": json.dumps(request, separators=(",", ":"))},
+        timeout=80 * 60, label="Genuine installed Windows broker OTA acceptance", log=log)
+    desktop_shortcut_action(desktop, installed, env, "verify")
+    for line in log.read_text("utf-8", errors="replace").splitlines():
+        if line.startswith(("PASS:", "PASS (SYNTHETIC):", "WINDOWS NATIVE FIXTURE OTA PASS:")):
+            print(line, flush=True)
+
+
 def acceptance() -> None:
     require(sys.platform == "win32" and os.environ.get("RUNNER_OS") == "Windows"
             and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("GITHUB_REPOSITORY", "").lower() == REPO.lower(),
             "Only an owned native GitHub Windows runner can execute this acceptance.")
-    require(os.environ.get("RUNNER_ENVIRONMENT", "github-hosted") == "github-hosted",
+    require(os.environ.get("STUDIO_WINDOWS_RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("RUNNER_ENVIRONMENT", "github-hosted") == "github-hosted",
             "Self-hosted or shared Windows profiles are not accepted.")
+    scenario = os.environ.get("STUDIO_WINDOWS_SCENARIO")
+    require(scenario in SCENARIOS, "Expected one explicit Windows acceptance scenario.")
     require(sys.version_info[:3] == (3, 12, 15), "Exact reviewed Python 3.12.15 is required.")
     require(shutil.which("gh") is not None and shutil.which("node") is not None,
             "Native runner is missing GitHub CLI or reviewed Node.")
@@ -529,12 +712,22 @@ def acceptance() -> None:
     source_identity(chosen, commit, candidate_version)
     print(f"PASS: reviewed native harness {harness_sha}, accepted release candidate {commit}; "
           "draft target and fresh origin/main ancestry verified.", flush=True)
-    old = release(releases, f"v{BASELINE}")
+    require(tuple(map(int, candidate_version.split("."))) > tuple(map(int, CURRENT.split("."))),
+            "Candidate must be newer than the pinned current recovery release.")
     plans = [
-        (old, BASELINE, f"Sthang-Studio-Windows-v{BASELINE}.zip", BASELINE_SHA, work / "baseline"),
         (chosen, candidate_version, f"Sthang-Studio-Windows-v{candidate_version}.zip", recovery_sha, work / "candidate"),
         (chosen, candidate_version, f"Sthang-Studio-OTA-v{candidate_version}.zip", ota_sha, work / "candidate"),
     ]
+    baseline = BASELINE if scenario == "historical-ota" else CURRENT
+    if scenario != "clean":
+        old = release(releases, f"v{baseline}")
+        require(not old["draft"], "The selected Windows upgrade baseline must already be published.")
+        if baseline == CURRENT:
+            require(git("rev-parse", "--verify", f"refs/tags/v{CURRENT}^{{commit}}") == CURRENT_COMMIT,
+                    "The published Windows recovery tag no longer resolves to its accepted source.")
+            print(f"Current published baseline v{CURRENT}: {CURRENT_COMMIT}.", flush=True)
+        plans.append((old, baseline, f"Sthang-Studio-Windows-v{baseline}.zip",
+                      BASELINE_SHA if baseline == BASELINE else CURRENT_SHA, work / "baseline"))
     downloaded: dict[str, Path] = {}
     for metadata, version, name, digest, folder in plans:
         asset_record(metadata, name, digest)
@@ -547,95 +740,102 @@ def acceptance() -> None:
     manifest_name = f"Sthang-Studio-OTA-v{candidate_version}.release.unsigned.json"
     asset_record(chosen, manifest_name)
     unsigned_path = download_asset(f"v{candidate_version}", manifest_name, work / "candidate")
-    baseline_name = f"Sthang-Studio-Windows-v{BASELINE}.zip"
     recovery_name = f"Sthang-Studio-Windows-v{candidate_version}.zip"
     ota_name = f"Sthang-Studio-OTA-v{candidate_version}.zip"
-    baseline_files = zip_files(downloaded[baseline_name], windows_recovery=True)
     candidate_files = zip_files(downloaded[recovery_name], windows_recovery=True)
     ota_files = zip_files(downloaded[ota_name])
-    original = assert_payload(baseline_files, BASELINE)
     recovery = assert_payload(candidate_files, candidate_version)
-    require(ota_files and all(name in recovery and recovery[name] == data for name, data in ota_files.items()),
+    # The recovery packager adds only the signed update guide to the common
+    # application payload. Reject additional executable files as well as drift.
+    guide = "docs/OTA-UPDATES.md"
+    guide_bytes = run(["git", "show", f"{commit}:{guide}"], label="Reviewed update guide").stdout
+    require(ota_files and recovery == {**ota_files, guide: guide_bytes},
             "Recovery ZIP source bytes disagree with the selected OTA candidate.")
-    unsigned = candidate_manifest(unsigned_path, downloaded[ota_name], ota_files, candidate_version)
+    candidate_manifest(unsigned_path, downloaded[ota_name], ota_files, candidate_version)
     require(json.loads(ota_files["package.json"]).get("version") == candidate_version,
             "OTA package source version is wrong.")
     for relative in ("scripts/update-runtime.mjs", "scripts/update-protocol.mjs",
                      "config/update-trust-root.json"):
-        require(original[relative] != b"" and recovery[relative] != b"",
-                "Baseline or target is missing nonempty signed-update controls.")
-    print("PASS: GitHub asset digests/sidecars, baseline source, recovery/OTA parity and unsigned release manifest.", flush=True)
-    # Compare the OTA ZIP against Git archive from the exact checked-out commit.
+        require(recovery[relative] != b"", "The candidate is missing nonempty signed-update controls.")
+    print("PASS: GitHub asset digests/sidecars, recovery/OTA parity and unsigned release manifest.", flush=True)
     archive = work / "exact-source-ota.zip"
     run(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive",
          "--format=zip", "--output=" + str(archive), commit, "--", *OTA_PAYLOAD],
         label="Exact candidate source archive")
     verify_git_source_projection(ota_files, zip_files(archive))
+    batch = "Install Sthang Studio.bat"
+    template = run(["git", "show", f"{commit}:packaging/windows/{batch}"],
+                   label="Reviewed Windows installer source").stdout
+    require(candidate_files[f"Sthang Studio {candidate_version}/{batch}"].replace(b"\r\n", b"\n")
+            == template.replace(b"\r\n", b"\n"),
+            "The recovery installer differs from the exact candidate source.")
+    readme = git("show", f"{commit}:packaging/windows/Read Me.txt")
+    packaged = candidate_files[f"Sthang Studio {candidate_version}/Read Me.txt"].decode("utf-8-sig")
+    require(packaged.replace("\r\n", "\n").strip() == readme.replace("{{VERSION}}", candidate_version),
+            "The recovery instructions differ from the versioned Windows release template.")
     print("PASS: selected OTA file set and every file's bytes match the exact Git source commit.", flush=True)
-    extraction = work / "baseline-extracted"
-    unpack(baseline_files, extraction)
-    baseline_source = extraction / f"Sthang Studio {BASELINE}" / "Sthang Studio Files"
     local_app = work / "state" / "local"
     child_env = stripped_child_environment(local_app, work)
     native_powershell_hash_preflight(child_env)
     print("PASS: native Windows PowerShell 5.1 resolved Get-FileHash and verified the CI source SHA-256.", flush=True)
     installed = local_app / "Sthang Studio" / "app"
-    require(not installed.exists(), "Native test installation root must be fresh.")
-    # The genuine installer and later candidate use Windows' real KnownFolder.
-    # Nothing is substituted in signed or extracted release source.
-    shortcut_name = "scripts/ensure-shortcut.ps1"
-    shortcut_original = original[shortcut_name]
-    extracted_shortcut = baseline_source / "scripts" / "ensure-shortcut.ps1"
-    require(extracted_shortcut.read_bytes() == shortcut_original,
-            "The baseline shortcut helper does not match genuine release bytes.")
-    require(recovery[shortcut_name] == ota_files[shortcut_name],
-            "The recovery and OTA candidate shell helpers differ.")
+    require(not installed.parent.exists() and not (cache_base / "Sthang Studio" / "app").exists(),
+            "Native Windows runner already has a Studio installation.")
     for name in DESKTOP_SHORTCUTS:
         require(not os.path.lexists(desktop / name),
                 "A Studio shortcut appeared before installation; no overwrite is allowed.")
-    print("Installing the genuine, checksum-verified Windows 0.85.6 baseline...", flush=True)
-    installer = baseline_source / "scripts" / "install-release-package.ps1"
     with genuine_desktop_session(desktop, installed, child_env):
-        run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-File", str(installer), "-SourceRoot", str(baseline_source)],
-            cwd=baseline_source, env=child_env, timeout=3600,
-            label="Genuine 0.85.6 Windows installation", log=work / "native-0856-install.log")
-        require(json.loads((installed / "package.json").read_text("utf-8")).get("version") == BASELINE,
-                "The genuine Windows bootstrap did not install 0.85.6.")
-        require((installed / shortcut_name).read_bytes() == shortcut_original,
-                "The installed baseline shell helper was unexpectedly modified.")
-        desktop_shortcut_action(desktop, installed, child_env, "verify")
-        trust_file = installed / "config" / "update-trust-root.json"
-        require(sha256(trust_file) == hashlib.sha256(original["config/update-trust-root.json"]).hexdigest(),
-                "The baseline installation changed its production public trust root.")
-        print("PASS: real 0.85.6 setup with original public trust and runner Desktop integration.", flush=True)
-        node_script = PROJECT / "scripts" / "ci" / "windows-ota-acceptance.mjs"
-        # The native OTA helper requires its workspace to be disjoint from the
-        # installed app; both are sibling directories under this runner's work.
-        ota_work = work / "native-ota"
-        require(not ota_work.exists(), "The native OTA fixture work root must be fresh.")
-        ota_work.mkdir()
-        request = {"installedRoot": str(installed), "workRoot": str(ota_work),
-                   "candidateZip": str(downloaded[ota_name]),
-                   "unsignedManifest": str(unsigned_path), "expectedCommit": commit}
-        child_env["STUDIO_WINDOWS_OTA_REQUEST"] = json.dumps(request, separators=(",", ":"))
-        # The genuine 0.85.6 source uses tsx; no compiled server dist is made.
-        # Its original launcher and candidate OTA shell helpers remain intact.
-        run(["node", "--import", "tsx", str(node_script)], cwd=installed,
-            env=child_env, timeout=80 * 60,
-            label="Genuine installed Windows broker OTA acceptance", log=work / "native-windows-ota.log")
-        desktop_shortcut_action(desktop, installed, child_env, "verify")
-        print("PASS: native old-broker OTA health/state and explicitly synthetic rollback cases.", flush=True)
+        if scenario != "clean":
+            baseline_files = zip_files(downloaded[f"Sthang-Studio-Windows-v{baseline}.zip"], windows_recovery=True)
+            original = assert_payload(baseline_files, baseline)
+            for relative in ("scripts/update-runtime.mjs", "scripts/update-protocol.mjs",
+                             "config/update-trust-root.json"):
+                require(original[relative] != b"", "Baseline is missing nonempty signed-update controls.")
+            install_recovery(baseline_files, baseline, installed, desktop, work, child_env)
+        else:
+            install_recovery(candidate_files, candidate_version, installed, desktop, work, child_env)
+
+        settings = installed / "apps" / "server" / ".env"
+        require(settings.is_file() and not settings.is_symlink(), "Missing installed settings file.")
+        if scenario != "historical-ota":
+            # Check both the original bytes and a harmless non-default value in the running app.
+            with settings.open("ab") as output:
+                output.write(b"\r\nGEMINI_MAX_RETRIES=4\r\n")
+        settings_digest = sha256(settings)
+        if scenario != "historical-ota":
+            # Fail if setup relied on first launch or the timing endpoint to
+            # download a model it should already have prepared.
+            check_dependencies(installed, installed, child_env)
+            check_launch(candidate_version if scenario == "clean" else CURRENT, "seed",
+                         installed, desktop, work, child_env, browser=scenario == "clean")
+            require(sha256(settings) == settings_digest, "First launch replaced local settings.")
+        source = installed
+        if scenario == "current-manual":
+            install_recovery(candidate_files, candidate_version, installed, desktop, work, child_env)
+        elif scenario.endswith("-ota"):
+            ota_acceptance(installed, desktop, work, child_env, commit, downloaded[ota_name], unsigned_path)
+            source = installed / "versions" / candidate_version
+
+        require(sha256(settings) == settings_digest, "A Windows upgrade changed the user's settings file.")
+        if scenario != "clean":
+            check_dependencies(source, installed, child_env)
+        if scenario != "historical-ota":
+            check_launch(candidate_version, "verify", installed, desktop, work, child_env)
+            if scenario == "current-manual":
+                check_launch(candidate_version, "restart", installed, desktop, work, child_env)
+        require(sha256(settings) == settings_digest, "Studio restart changed the user's settings file.")
     for name in DESKTOP_SHORTCUTS:
         require(not os.path.lexists(desktop / name),
                 "Owned runner Desktop shortcuts were not cleaned after native shutdown.")
     print("PASS: runner Desktop shortcuts cleaned only after the native children stopped.", flush=True)
-    print("WINDOWS 0.85.6 TO CANDIDATE NATIVE FIXTURE ACCEPTANCE PASS; production signature/pointer not exercised.", flush=True)
+    print(f"WINDOWS NATIVE {scenario} PASS; production signature/pointer not exercised.", flush=True)
 
 
 def self_test(actual_recovery: Path | None = None) -> None:
     version = json.loads((PROJECT / "package.json").read_text("utf-8")).get("version")
     assert HEX40.fullmatch("a" * 40) and HEX64.fullmatch(BASELINE_SHA)
+    assert HEX40.fullmatch(CURRENT_COMMIT) and HEX64.fullmatch(CURRENT_SHA)
+    assert CURRENT != BASELINE and CURRENT_SHA != BASELINE_SHA
     assert safe_name("apps/server/src/index.ts") == "apps/server/src/index.ts"
     sample_environment = {
         "PSModulePath": "PS7-user-modules", "PSMODULEPATH": "PS7-system-modules",
@@ -645,6 +845,14 @@ def self_test(actual_recovery: Path | None = None) -> None:
     strip_inherited_psmodulepath(sample_environment)
     assert sample_environment == {"PATH": "unchanged-PATH",
                                   "LOCALAPPDATA": "unchanged-LOCALAPPDATA"}
+    overrides = {name: "fixture" for name in (
+        "GH_TOKEN", "GITHUB_TOKEN", "GOOGLE_API_KEY", "GEMINI_API_KEY",
+        "STHANG_STUDIO_STATE_ROOT", "STHANG_STUDIO_ENV_FILE", "LOCAL_TIMING_PYTHON",
+        "STHANG_STUDIO_UPDATE_TRUST_ROOT_FILE", "STHANG_STUDIO_ACTIVATION_ID",
+        "FFMPEG_PATH", "FFPROBE_PATH", "PYTHONHOME", "PSModulePath",
+    )}
+    strip_child_overrides(overrides)
+    assert not overrides
     simulated_work = Path("runner-temp") / "sthang-windows-acceptance"
     simulated_install = simulated_work / "state" / "local" / "Sthang Studio" / "app"
     simulated_ota_work = simulated_work / "native-ota"

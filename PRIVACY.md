@@ -510,6 +510,11 @@ keeps settings metadata under `~/Library/Application Support/Sthang Studio`.
 The browser receives only a masked representation. An `apps/server/.env`
 `GEMINI_API_KEY` remains supported as an advanced fallback and is ignored by Git.
 
+On Windows, recovery from interrupted or failed manual setup can leave a local
+backup of `apps/server/.env` under `%LOCALAPPDATA%\Sthang Studio`. If you put a
+key in that file, the backup can contain the same plaintext key. Keep recovery
+folders private and never attach them to a support request.
+
 To avoid repeatedly reopening the operating-system credential store for every AI
 pass, Studio may keep the already-resolved key and model settings in server
 process memory for a short period. The plaintext key is not written to an

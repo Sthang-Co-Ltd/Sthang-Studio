@@ -112,6 +112,24 @@ Prepared source and dependencies move to immutable `versions/<version>/`. npm's 
 
 The old root installation is retained as the initial rollback/manual-recovery version. No OTA path uses the legacy delete-then-copy installer as its atomicity mechanism.
 
+### Interrupted manual setup on Windows
+
+Save your work and close Studio before starting a manual upgrade. If setup
+stops, let any remaining setup window finish. Run **Install Sthang Studio.bat**
+again from the same extracted Windows ZIP. Keep the app folder in place.
+
+The Windows installer in this source tree keeps a recovery record beside the
+app until it finishes replacing the baseline and resetting the OTA controls.
+The setup child holds the same exclusive installation lock as its parent.
+The matching launcher and update broker block startup and activation while
+manual recovery is pending. An in-app update retains the installed broker.
+
+On retry, the installer restores the previous app, settings, broker and saved
+update controls before attempting setup again. It reports the folder where
+it kept files from the interrupted attempt. If settings conflict or an older
+installer left an unverified backup, leave both folders in place and contact
+support. Keep recovery files private, including any copies of `.env`.
+
 ### Apple Silicon activation
 
 The manually installed Mac baseline remains at

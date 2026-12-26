@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
- * Native CI-only acceptance of the installed v0.85.6 Apple Silicon broker
+ * Native CI-only acceptance of the installed historical and current Apple Silicon brokers
  * against an exact, preverified candidate OTA ZIP. All signed offers here use
  * a fresh in-memory TEST key. No production signer, R2 pointer, or remote
  * update endpoint is used.
  *
  * Call AFTER the separately reviewed native installer helper has installed
- * the real v0.85.6 baseline and checked the candidate ZIP/source digest,
- * BEFORE that helper installs the candidate recovery package manually.
+ * a published baseline and checked the candidate ZIP/source digest.
+ * --installed <version> <seed|verify|health> <pgid> probes the installed
+ * command's process group after manual setup or restart.
  *
  * node scripts/ci/macos-ota-acceptance.mjs --request '{"stateRoot":"/.../state",
  *   "candidatePackagePath":"/.../candidate.zip",
@@ -25,13 +26,18 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { verifyInstalledState } from './installed-state.mjs';
 
 const REPOSITORY = 'sthang-co-ltd/sthang-studio';
-const BASELINE = '0.85.6';
+const HISTORICAL = '0.85.6';
+const CURRENT = '0.91.0';
+const scenario = process.env.STUDIO_MACOS_SCENARIO;
+const BASELINE = scenario === 'historical-ota' ? HISTORICAL : CURRENT;
 let candidateVersion;
 const PLATFORM = 'macos-arm64';
 const HEX40 = /^[0-9a-f]{40}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
+const ACTIVATION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const UPDATE_URL = 'https://updates.sthang.app/studio/macos-arm64/';
 const packageName = () => 'Sthang-Studio-OTA-macOS-Apple-Silicon-v' + candidateVersion + '.zip';
 const PRODUCTION_KEY_ID = 'studio-updates-ed25519-root-v1';
@@ -78,13 +84,13 @@ async function approvedPath(label, raw, runnerTemp, type) {
   return real;
 }
 
-async function validateRequest(raw) {
+async function validateRunner() {
   requireCondition(process.platform === 'darwin' && process.arch === 'arm64',
     'native Apple Silicon macOS is required.');
   requireCondition(process.env.GITHUB_ACTIONS === 'true',
     'GitHub Actions execution is required.');
   requireCondition(process.env.RUNNER_OS === 'macOS' && process.env.RUNNER_ARCH === 'ARM64'
-    && (!process.env.RUNNER_ENVIRONMENT || process.env.RUNNER_ENVIRONMENT === 'github-hosted'),
+    && process.env.RUNNER_ENVIRONMENT === 'github-hosted',
   'the selected GitHub macOS arm64 runner is required.');
   requireCondition((process.env.GITHUB_REPOSITORY || '').toLowerCase() === REPOSITORY,
     'only the Sthang Studio GitHub repository is allowed.');
@@ -99,13 +105,27 @@ async function validateRequest(raw) {
     'RUNNER_TEMP must be an absolute runner workspace.');
   const runnerTemp = await fs.realpath(process.env.RUNNER_TEMP);
   requireCondition(path.isAbsolute(runnerTemp), 'RUNNER_TEMP is invalid.');
+  requireCondition(HEX40.test(process.env.STUDIO_CANDIDATE_COMMIT)
+    && HEX64.test(process.env.STUDIO_OTA_SHA256)
+    && !Object.keys(process.env).some((key) => /TOKEN|SECRET|PASSWORD|PRIVATE_KEY|API_KEY|CREDENTIAL/i.test(key)),
+  'a verified release identity and credential-free environment are required.');
+  const stateRoot = await approvedPath('stateRoot', process.env.STHANG_STUDIO_STATE_ROOT, runnerTemp, 'directory');
+  requireCondition(stateRoot === path.join(runnerTemp, 'sthang-studio-macos-native', 'state with spaces'),
+    'only the isolated Studio acceptance installation can be probed.');
+  return { runnerTemp, stateRoot };
+}
+
+async function validateRequest(raw) {
+  const { runnerTemp, stateRoot } = await validateRunner();
+  requireCondition(['historical-ota', 'current-ota'].includes(scenario),
+    'only a pinned installed upgrade baseline can exercise the OTA fixture.');
   const keys = ['stateRoot', 'candidatePackagePath', 'unsignedManifestPath', 'expectedCommit', 'workRoot'];
   requireCondition(raw && typeof raw === 'object' && !Array.isArray(raw)
     && Object.keys(raw).length === keys.length && keys.every((key) => Object.hasOwn(raw, key)),
   'request must contain only stateRoot, candidatePackagePath, unsignedManifestPath, expectedCommit, and workRoot.');
-  requireCondition(typeof raw.expectedCommit === 'string' && HEX40.test(raw.expectedCommit),
+  requireCondition(raw.expectedCommit === process.env.STUDIO_CANDIDATE_COMMIT,
     'exact lowercase 40-character candidate commit is required.');
-  const stateRoot = await approvedPath('stateRoot', raw.stateRoot, runnerTemp, 'directory');
+  requireCondition(raw.stateRoot === stateRoot, 'requested installation does not match runner state.');
   const candidatePackagePath = await approvedPath('candidatePackagePath', raw.candidatePackagePath, runnerTemp, 'file');
   const unsignedManifestPath = await approvedPath('unsignedManifestPath', raw.unsignedManifestPath, runnerTemp, 'file');
   const workRoot = await approvedPath('workRoot', raw.workRoot, runnerTemp, 'directory');
@@ -236,7 +256,8 @@ function localGet(relative, limit = 512 * 1024) {
         if (total > limit) { request.destroy(new Error('Local health response is too large.')); return; }
         chunks.push(chunk);
       });
-      reply.on('end', () => resolve({ status: reply.statusCode, body: Buffer.concat(chunks) }));
+      reply.on('end', () => resolve({ status: reply.statusCode, body: Buffer.concat(chunks),
+        activationId: reply.headers['x-sthang-studio-activation'] }));
       reply.on('error', reject);
     });
     request.setTimeout(2_500, () => request.destroy(new Error('Local health timed out.')));
@@ -250,7 +271,7 @@ async function waitForInstalledHealth(version, installedRoot = null) {
     expectedWeb = JSON.parse(await fs.readFile(
       path.join(installedRoot, 'apps', 'web', 'dist', 'studio-web-identity.json'), 'utf8'));
     requireCondition(expectedWeb.schemaVersion === 1 && expectedWeb.version === version
-      && typeof expectedWeb.buildId === 'string' && expectedWeb.buildId.length > 0,
+      && expectedWeb.service === 'sthang-studio-web' && HEX64.test(expectedWeb.buildId),
     'the candidate web identity file is invalid.');
   }
   const deadline = Date.now() + HEALTH_DEADLINE_MS;
@@ -262,11 +283,13 @@ async function waitForInstalledHealth(version, installedRoot = null) {
       const health = JSON.parse(api.body.toString('utf8'));
       if (api.status === 200 && health.ok === true && health.engineVersion === version
         && page.status === 200 && page.body.includes(Buffer.from('<div id="root"></div>'))) {
-        if (!expectedWeb) return;
+        if (!expectedWeb) return { apiId: api.activationId };
         const web = await localGet('/studio-web-identity.json', 32 * 1024);
         const value = JSON.parse(web.body.toString('utf8'));
         if (web.status === 200 && value.schemaVersion === 1 && value.service === 'sthang-studio-web'
-          && value.version === version && value.buildId === expectedWeb.buildId) return;
+          && value.version === version && value.buildId === expectedWeb.buildId) {
+          return { apiId: api.activationId, webId: web.activationId, retries: health.geminiMaxRetries };
+        }
       }
       lastFailure = 'wrong installed version or frontend identity';
     } catch {
@@ -277,17 +300,66 @@ async function waitForInstalledHealth(version, installedRoot = null) {
   throw new Error('Mac OTA acceptance: native Studio health failed (' + lastFailure + ').');
 }
 
-async function waitForNativeHealth(version, installedRoot, logFile, stateRoot, logRoot) {
+function checkActivation({ apiId, webId }, activation) {
+  requireCondition(apiId === webId, 'API and web activation identities differ.');
+  if (activation) {
+    requireCondition(ACTIVATION_UUID.test(apiId) && (activation === true || apiId === activation),
+      'the active API and web did not present the same per-launch identity.');
+  } else {
+    requireCondition(apiId === undefined, 'unexpected activation identity after ordinary launch.');
+  }
+}
+
+async function waitForNativeHealth(version, installedRoot, logFile, stateRoot, logRoot,
+  { activation, pgid, mode = 'verify' } = {}) {
+  const source = installedRoot ?? path.join(stateRoot, 'app');
   try {
-    await waitForInstalledHealth(version, installedRoot);
+    // v0.85.6 predates the independent web identity. Its OTA target does not.
+    const headers = await waitForInstalledHealth(version, version === HISTORICAL ? null : source);
+    checkActivation(headers, activation);
+    const listener = installedListener(stateRoot, source, pgid);
+    if (version !== HISTORICAL) {
+      const pythonRoot = await fs.realpath(path.join(source, '.venv'));
+      requireCondition(path.dirname(pythonRoot) === path.join(stateRoot, '.timing-envs'),
+        'the installed interpreter is not backed by persistent timing storage.');
+    }
+    if (scenario !== 'historical-ota') {
+      if (scenario !== 'clean' && mode === 'verify') {
+        requireCondition(headers.retries === 4, 'the app did not read the preserved baseline .env setting.');
+      }
+      const receipt = path.join(await fs.realpath(process.env.RUNNER_TEMP),
+        'sthang-studio-macos-acceptance', 'state.json');
+      await verifyInstalledState({ mode, version, receipt, stateRoot });
+      requireCondition(installedListener(stateRoot, source, pgid) === listener,
+        'the installed API listener changed while testing synthetic state.');
+    }
   } catch (error) {
     throw new Error((error?.message || 'Native health check failed.') + '\n'
       + await nativeLogTail(logFile, stateRoot, logRoot));
   }
 }
 
+async function installedLaunch(version, mode, pgid) {
+  const { runnerTemp, stateRoot } = await validateRunner();
+  candidateVersion = versionAt(process.env.STUDIO_CANDIDATE_COMMIT);
+  const initial = scenario === 'clean' ? candidateVersion : BASELINE;
+  const versions = scenario === 'clean' ? [candidateVersion]
+    : scenario === 'current-ota' ? [CURRENT] : [BASELINE, candidateVersion];
+  requireCondition(['clean', 'current-manual', 'current-ota', 'historical-ota'].includes(scenario)
+    && versions.includes(version) && Number.isSafeInteger(pgid) && pgid > 1,
+  'unexpected installed scenario, launch group or version.');
+  requireCondition(scenario === 'historical-ota' ? mode === 'health'
+    : mode === 'verify' || (mode === 'seed' && version === initial),
+  'unexpected synthetic state operation.');
+  const work = path.join(runnerTemp, 'sthang-studio-macos-acceptance');
+  await assertMissing(path.join(stateRoot, 'updates', 'active.json'),
+    'an ordinary recovery installation retained a stale OTA pointer.');
+  await waitForNativeHealth(version, null, path.join(work, 'broker-' + version + '-' + mode + '.log'),
+    stateRoot, work, { pgid, mode });
+}
+
 function processRows() {
-  const result = spawnSync('/bin/ps', ['-axo', 'pid=,pgid=,command='], {
+  const result = spawnSync('/bin/ps', ['-ww', '-axo', 'pid=,pgid=,command='], {
     encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
   });
   requireCondition(!result.error && result.status === 0, 'cannot inspect owned Studio process groups.');
@@ -297,19 +369,23 @@ function processRows() {
   }).filter(Boolean);
 }
 
+function privateNode(stateRoot) {
+  return path.join(stateRoot, 'tools', 'macos-arm64', 'node-v22.23.3', 'bin', 'node');
+}
+
 function ownedGroupIds(rows, stateRoot) {
   const allowed = [
     path.join(stateRoot, 'app', 'scripts', 'dev.mjs'),
     path.join(stateRoot, 'versions', candidateVersion, 'scripts', 'dev.mjs'),
   ];
-  // The v0.85.6 launcher execs the baseline broker before starting dev.mjs
+  // The installed launcher execs the baseline broker before starting dev.mjs
   // in the broker's process group; the broker, not dev.mjs, is its group leader.
   const broker = path.join(stateRoot, 'app', 'scripts', 'update-runtime.mjs');
   const launcher = path.join(stateRoot, 'app', 'run-macos.sh');
   const brokerLauncher = path.join(stateRoot, 'app', 'scripts', 'launch-studio-macos.sh');
   return rows
     .filter(({ pid, pgid, command }) => pid === pgid && pgid > 1 && pgid !== process.pid
-      && /^(?:\/\S+\/)?(?:node|bash)\s/.test(command)
+      && (/^(?:\/\S+\/)?(?:node|bash)\s/.test(command) || command.startsWith(privateNode(stateRoot) + ' '))
       && ((allowed.some((file) => command.includes(file)) && command.includes('--production'))
         || (command.includes(broker) && command.includes('broker-macos')
           && command.includes(stateRoot))
@@ -319,6 +395,27 @@ function ownedGroupIds(rows, stateRoot) {
 
 function ownedGroups(stateRoot) {
   return ownedGroupIds(processRows(), stateRoot);
+}
+
+function requireOwnedListener(rows, ids, stateRoot, source, pgid, expectedNode) {
+  const server = ' ' + path.join(source, 'apps', 'server', 'dist', 'index.js');
+  const owner = rows.find(({ pid }) => pid === ids[0]);
+  // The production launcher spawns the API with process.execPath. Match
+  // that exact binary AND its script, even when both paths contain spaces.
+  requireCondition(ids.length === 1 && owner && owner.command === expectedNode + server
+    && (!pgid || owner.pgid === pgid) && ownedGroupIds(rows, stateRoot).includes(owner.pgid),
+  'the local API listener does not match the expected Node runtime, Studio server and owned launch group.');
+  return owner.pid;
+}
+
+function installedListener(stateRoot, source, pgid) {
+  // Do not send fixture state (including the dummy key) to an unowned port.
+  const owners = spawnSync('/usr/sbin/lsof', ['-nP', '-iTCP:8787', '-sTCP:LISTEN', '-Fp'],
+    { encoding: 'utf8', timeout: 10_000 });
+  requireCondition(owners.status === 0, 'cannot identify the installed API listener.');
+  const ids = [...owners.stdout.matchAll(/^p(\d+)$/gm)].map((match) => Number(match[1]));
+  const expectedNode = scenario === 'clean' ? privateNode(stateRoot) : process.execPath;
+  return requireOwnedListener(processRows(), ids, stateRoot, source, pgid, expectedNode);
 }
 
 async function stopOwnedGroups(stateRoot) {
@@ -352,7 +449,8 @@ function childEnvironment(stateRoot) {
   };
   for (const name of [
     'GH_TOKEN', 'GITHUB_TOKEN', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
-    'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'STHANG_STUDIO_UPDATE_ACTIVATION',
+    'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_MAX_RETRIES', 'STHANG_STUDIO_UPDATE_ACTIVATION',
+    'STHANG_STUDIO_ENV_FILE', 'LOCAL_TIMING_PYTHON',
     'STHANG_STUDIO_ACTIVATION_ID', 'STHANG_STUDIO_BROKER_CHILD', 'NODE_OPTIONS',
   ]) delete environment[name];
   // A downloaded app and its setup subprocesses never need CI credentials.
@@ -426,14 +524,20 @@ async function runLogged(label, command, args, logRoot, cwd, environment, timeou
 }
 
 async function launchNativeBroker(stateRoot, logRoot, environment, label, activation = false) {
-  const app = path.join(stateRoot, 'app');
+  const launcher = path.join(environment.HOME, 'Applications', 'Sthang Studio.command');
   const logFile = path.join(logRoot, label + '.log');
   const output = await fs.open(logFile, 'wx', 0o600);
   try {
     const local = { ...environment };
-    if (activation) local.STHANG_STUDIO_UPDATE_ACTIVATION = '1';
-    const child = spawn('/bin/bash', [path.join(app, 'run-macos.sh')], {
-      cwd: app, env: local, detached: true,
+    for (const key of Object.keys(local)) {
+      if (key.startsWith('STHANG_STUDIO_') || key === 'LOCAL_TIMING_PYTHON') delete local[key];
+    }
+    if (activation) {
+      local.STHANG_STUDIO_UPDATE_ACTIVATION = '1';
+      if (BASELINE === CURRENT) local.STHANG_STUDIO_ACTIVATION_ID = activation;
+    }
+    const child = spawn(launcher, [], {
+      cwd: path.dirname(launcher), env: local, detached: true,
       stdio: ['ignore', output.fd, output.fd],
     });
     await new Promise((resolve, reject) => {
@@ -443,7 +547,7 @@ async function launchNativeBroker(stateRoot, logRoot, environment, label, activa
     });
     requireCondition(Number.isSafeInteger(child.pid) && child.pid > 1,
       'native broker launched without a trackable process group.');
-    return child.pid;
+    return child;
   } catch (error) {
     throw new Error('Native broker launch ' + label + ' failed: '
       + (error?.message || 'unknown error') + '\n'
@@ -567,9 +671,9 @@ async function exercise(request) {
       'an installed broker source resolves outside synthetic state.');
   }
   requireCondition((await readJson(path.join(app, 'package.json'))).version === BASELINE,
-    'the genuine installed v0.85.6 baseline is required.');
+    'the genuine installed v' + BASELINE + ' baseline is required.');
   requireCondition((await fs.readFile(path.join(app, '.sthang', 'macos-curated-runtime'), 'utf8')).trim()
-    === 'production-runtime-v1', 'the installed v0.85.6 runtime is not curated.');
+    === 'production-runtime-v1', 'the installed v' + BASELINE + ' runtime is not curated.');
   requireCondition((await fs.stat(path.join(app, '.venv', 'bin', 'python'))).isFile(),
     'the baseline timing environment is missing.');
   requireCondition((await fs.stat(path.join(app, 'node_modules'))).isDirectory(),
@@ -609,6 +713,7 @@ async function exercise(request) {
     'the candidate package URL is not the exact immutable macOS target.');
   requireCondition(unsigned.package?.sizeBytes === packageBytes.length
     && HEX64.test(unsigned.package?.sha256 || '')
+    && unsigned.package.sha256 === process.env.STUDIO_OTA_SHA256
     && crypto.createHash('sha256').update(packageBytes).digest('hex') === unsigned.package.sha256,
   'candidate ZIP bytes do not match the reviewed unsigned manifest.');
 
@@ -624,7 +729,7 @@ async function exercise(request) {
     && typeof runtime.recoverInterruptedActivation === 'function'
     && typeof runtime.writeJsonAtomic === 'function'
     && typeof protocol.signDocument === 'function',
-  'the installed v0.85.6 broker entrypoints are unavailable.');
+  'the installed v' + BASELINE + ' broker entrypoints are unavailable.');
 
   const oldTrustBytes = await fs.readFile(trustFile);
   const oldTrustStat = await fs.stat(trustFile);
@@ -680,7 +785,7 @@ async function exercise(request) {
     const badOffer = await corrupt.check(BASELINE);
     requireCondition(badOffer.status === 'available' && badOffer.offer.version === candidateVersion
       && badOffer.offer.manifestDigest === manifestDigest && !badOffer.offer.downloaded,
-    'the installed v0.85.6 updater did not offer the exact fixture release.');
+    'the installed v' + BASELINE + ' updater did not offer the exact fixture release.');
     let rejected = false;
     try { await corrupt.download(manifestDigest); }
     catch (error) {
@@ -691,7 +796,7 @@ async function exercise(request) {
       'a corrupted package was given a trusted receipt.');
     await assertMissing(active, 'the corrupted download changed active Studio.');
     await confirmSentinels();
-    results.push('PASS: genuine v0.85.6 fixture check and corrupted-ZIP rejection.');
+    results.push('PASS: genuine v' + BASELINE + ' fixture check and corrupted-ZIP rejection.');
     console.log(results.at(-1));
 
     const service = await createUpdateService({
@@ -729,7 +834,7 @@ async function exercise(request) {
     }) + '\n', { flag: 'wx' });
     try {
       const failedPending = await prepare();
-      results.push('PASS: actual v0.85.6 download, stage receipt, and prepareInstall of the exact candidate ZIP.');
+      results.push('PASS: actual v' + BASELINE + ' download, stage receipt, and prepareInstall of the exact candidate ZIP.');
       console.log(results.at(-1));
       requireCondition(await portAvailable(), 'the test port was occupied before failed preparation.');
       const failed = await runOldApply('native-preparation-rejected', failedPending, stateRoot,
@@ -744,7 +849,7 @@ async function exercise(request) {
         'a failed native preparation wrote a successful preparation receipt.');
       await waitForNativeHealth(BASELINE, null, failed.logFile, stateRoot, logRoot);
       await confirmSentinels();
-      results.push('PASS: real old Python candidate extraction/dependency preparation reached its end, rejected conflicting immutable target, and recovered the v0.85.6 launcher.');
+      results.push('PASS: real old Python candidate extraction/dependency preparation reached its end, rejected conflicting immutable target, and recovered the v' + BASELINE + ' launcher.');
       console.log(results.at(-1));
     } finally {
       await stopOwnedGroups(stateRoot);
@@ -760,12 +865,14 @@ async function exercise(request) {
       version: candidateVersion, relativePath: 'versions/' + candidateVersion,
       manifestDigest,
     };
+    const startedAt = new Date().toISOString();
+    const identity = BASELINE === CURRENT ? { transactionId: crypto.randomUUID() } : {};
     await runtime.writeJsonAtomic(transaction, {
-      schemaVersion: 1, status: 'activating', previous: null,
-      target: interruptedTarget, startedAt: new Date().toISOString(),
+      schemaVersion: 1, status: 'activating', previous: null, ...identity,
+      target: interruptedTarget, startedAt,
     });
     await runtime.writeJsonAtomic(active, {
-      schemaVersion: 1, ...interruptedTarget, activatedAt: new Date().toISOString(),
+      schemaVersion: 1, ...interruptedTarget, ...identity, activatedAt: startedAt,
     });
     requireCondition(await runtime.recoverInterruptedActivation(stateRoot) === true,
       'the genuine old broker did not recover the synthetic interrupted activation.');
@@ -775,7 +882,7 @@ async function exercise(request) {
     requireCondition(recovered.sourceRoot === app && recovered.activeVersion === '',
       'interrupted activation did not restore the baseline broker.');
     await confirmSentinels();
-    results.push('PASS: synthetic crash journal recovered by the genuine v0.85.6 broker, restoring baseline selection and protected state.');
+    results.push('PASS: synthetic crash journal recovered by the genuine v' + BASELINE + ' broker, restoring baseline selection and protected state.');
     console.log(results.at(-1));
 
     // End-to-end install: the installed old runtime validates signed bytes,
@@ -786,11 +893,13 @@ async function exercise(request) {
     const applied = await runOldApply('native-ota-success', successPending, stateRoot,
       logRoot, environment);
     requireCondition(applied.code === 0 && !applied.signal,
-      'the installed v0.85.6 broker failed to apply the real candidate ZIP.\n' + applied.tail);
-    await waitForNativeHealth(candidateVersion, target, applied.logFile, stateRoot, logRoot);
+      'the installed v' + BASELINE + ' broker failed to apply the real candidate ZIP.\n' + applied.tail);
+    await waitForNativeHealth(candidateVersion, target, applied.logFile, stateRoot, logRoot,
+      { activation: BASELINE === CURRENT });
     const pointer = await readJson(active);
     requireCondition(pointer.schemaVersion === 1 && pointer.version === candidateVersion
       && pointer.relativePath === 'versions/' + candidateVersion
+      && (BASELINE === HISTORICAL || ACTIVATION_UUID.test(pointer.transactionId))
       && pointer.manifestDigest === manifestDigest,
     'the native broker did not activate the exact candidate version.');
     const marker = await readJson(path.join(target, '.sthang-update-version.json'));
@@ -825,8 +934,16 @@ async function exercise(request) {
     requireCondition(smoke.code === 0 && !smoke.signal,
       'the installed candidate native Python/KFA dependency readiness check failed.\n' + smoke.tail);
     await confirmSentinels();
-    results.push('PASS: real v0.85.6 broker applied the candidate, prepared installed dependencies, activated the exact version, and served native API/UI/build identity health.');
+    results.push('PASS: real v' + BASELINE + ' broker applied the candidate, prepared installed dependencies, activated the exact version, and served native API/UI/build identity health.');
     console.log(results.at(-1));
+
+    // Ordinary restart must still select the OTA target, without activation
+    // identity headers or inherited settings or interpreter overrides.
+    await stopOwnedGroups(stateRoot);
+    const restarted = await launchNativeBroker(stateRoot, logRoot, environment, 'native-candidate-restart');
+    await waitForNativeHealth(candidateVersion, target,
+      path.join(logRoot, 'native-candidate-restart.log'), stateRoot, logRoot, { pgid: restarted.pid });
+    await confirmSentinels();
 
     // Exercise the old broker's *real* post-launch activation rollback with
     // the already prepared native candidate. The only injected fault is the
@@ -836,8 +953,9 @@ async function exercise(request) {
     await fs.rm(active);
     const selectedBaseline = await runtime.resolveActiveSourceRoot(stateRoot, PLATFORM);
     requireCondition(selectedBaseline.sourceRoot === app && selectedBaseline.activeVersion === '',
-      'the native health-fault fixture did not begin at the original v0.85.6 baseline.');
-    let launchedFaultGroup = null;
+      'the native health-fault fixture did not begin at the original v' + BASELINE + ' baseline.');
+    const faultId = BASELINE === CURRENT ? crypto.randomUUID() : true;
+    let faultChild;
     let observedCandidateHealth = false;
     let stoppedFaultGroup = false;
     await assert.rejects(
@@ -845,19 +963,21 @@ async function exercise(request) {
         installRoot: stateRoot,
         target: interruptedTarget,
         launch: async () => {
-          launchedFaultGroup = await launchNativeBroker(stateRoot, logRoot, environment,
-            'native-injected-health-failure-launch', true);
-          return launchedFaultGroup;
+          faultChild = await launchNativeBroker(stateRoot, logRoot, environment,
+            'native-injected-health-failure-launch', faultId);
+          // v0.91.0 subscribes to the launcher's exit and error events.
+          // The historical contract passes only its PID to stop().
+          return BASELINE === CURRENT ? faultChild : faultChild.pid;
         },
         healthCheck: async () => {
           await waitForNativeHealth(candidateVersion, target,
             path.join(logRoot, 'native-injected-health-failure-launch.log'),
-            stateRoot, logRoot);
+            stateRoot, logRoot, { pgid: faultChild.pid, activation: BASELINE === CURRENT && faultId });
           observedCandidateHealth = true;
           return false; // CI fixture: deliberately fail AFTER genuine local health.
         },
-        stop: async (pid) => {
-          requireCondition(pid === launchedFaultGroup,
+        stop: async (launched) => {
+          requireCondition(launched === (BASELINE === CURRENT ? faultChild : faultChild.pid),
             'old broker tried to stop an unexpected process group.');
           await stopOwnedGroups(stateRoot);
           stoppedFaultGroup = true;
@@ -873,13 +993,13 @@ async function exercise(request) {
       'failed native activation did not restore the original installed broker.');
     await confirmSentinels();
     requireCondition(await portAvailable(), 'the rejected candidate native process was not reaped.');
-    await launchNativeBroker(stateRoot, logRoot, environment,
+    const restored = await launchNativeBroker(stateRoot, logRoot, environment,
       'native-baseline-after-health-rollback', false);
     await waitForNativeHealth(BASELINE, null,
       path.join(logRoot, 'native-baseline-after-health-rollback.log'),
-      stateRoot, logRoot);
+      stateRoot, logRoot, { pgid: restored.pid });
     await stopOwnedGroups(stateRoot);
-    results.push('PASS: real native candidate process passed API/UI health, then an injected health rejection exercised old-broker pointer rollback, process cleanup, and genuine v0.85.6 relaunch.');
+    results.push('PASS: real native candidate process passed API/UI health, then an injected health rejection exercised old-broker pointer rollback, process cleanup, and genuine v' + BASELINE + ' relaunch.');
     console.log(results.at(-1));
   } finally {
     try { await stopOwnedGroups(stateRoot); } catch (error) { cleanupError = error; }
@@ -891,7 +1011,7 @@ async function exercise(request) {
       await assertMissing(transaction, 'a fixture activation journal remained after cleanup.');
       const restored = await runtime.resolveActiveSourceRoot(stateRoot, PLATFORM);
       requireCondition(restored.sourceRoot === app && restored.activeVersion === '',
-        'the original v0.85.6 broker was not restored as the selected version.');
+        'the original v' + BASELINE + ' broker was not restored as the selected version.');
     } catch (error) { cleanupError ??= error; }
     try {
       if (trustModified) {
@@ -916,15 +1036,40 @@ async function selfTest() {
   assert.equal(separate('/tmp/runner/state', '/tmp/runner/state/child'), false);
   assert.match('a'.repeat(40), HEX40);
   assert.match('f'.repeat(64), HEX64);
-  const fakeRoot = path.join('/tmp', 'runner', 'state');
+  const fakeRoot = path.join('/tmp', 'runner', 'state with spaces');
   const baseline = path.join(fakeRoot, 'app', 'scripts', 'update-runtime.mjs');
-  const groups = ownedGroupIds([
+  const rows = [
     { pid: 700125, pgid: 700125, command: 'node ' + baseline + ' broker-macos ' + fakeRoot },
     { pid: 700126, pgid: 700125, command: 'node ' + path.join(fakeRoot, 'versions', candidateVersion, 'scripts', 'dev.mjs') + ' --production' },
     { pid: 225, pgid: 225, command: 'node /tmp/unrelated/scripts/dev.mjs --production' },
     { pid: 325, pgid: 325, command: 'node ' + baseline + ' recover ' + fakeRoot },
-  ], fakeRoot);
-  assert.deepEqual(groups, [700125]);
+  ];
+  assert.deepEqual(ownedGroupIds(rows, fakeRoot), [700125]);
+  const source = path.join(fakeRoot, 'versions', candidateVersion);
+  const server = path.join(source, 'apps', 'server', 'dist', 'index.js');
+  const systemNode = path.join('/opt', 'node-24', 'bin', 'node');
+  const managedNode = privateNode(fakeRoot);
+  rows.push({ pid: 700127, pgid: 700125, command: systemNode + ' ' + server });
+  assert.equal(requireOwnedListener(rows, [700127], fakeRoot, source, 700125, systemNode), 700127);
+  assert.throws(() => requireOwnedListener(rows, [700127], fakeRoot, source, 700125, managedNode));
+  rows[0].command = managedNode + ' ' + baseline + ' broker-macos ' + fakeRoot;
+  rows.at(-1).command = managedNode + ' ' + server;
+  assert.equal(requireOwnedListener(rows, [700127], fakeRoot, source, 700125, managedNode), 700127);
+  assert.throws(() => requireOwnedListener(rows, [700127], fakeRoot, source, 700125, systemNode));
+  for (const ids of [[], [700127, 225], [225], [700126]]) {
+    assert.throws(() => requireOwnedListener(rows, ids, fakeRoot, source, undefined, managedNode));
+  }
+  assert.throws(() => requireOwnedListener(rows, [700127], fakeRoot, path.join(fakeRoot, 'app'), 700125, managedNode));
+  assert.throws(() => requireOwnedListener(rows, [700127], fakeRoot, source, 225, managedNode));
+  const id = crypto.randomUUID();
+  checkActivation({}, false);
+  checkActivation({ apiId: id, webId: id }, true);
+  checkActivation({ apiId: id, webId: id }, id);
+  assert.throws(() => checkActivation({}, true));
+  assert.throws(() => checkActivation({ apiId: id, webId: id }, false));
+  assert.throws(() => checkActivation({ apiId: id, webId: crypto.randomUUID() }, true));
+  assert.throws(() => checkActivation({ apiId: id, webId: id }, crypto.randomUUID()));
+  assert.throws(() => checkActivation({ apiId: 'invalid', webId: 'invalid' }, true));
   const protocol = await import(new URL('../update-protocol.mjs', import.meta.url));
   const pair = crypto.generateKeyPairSync('ed25519');
   const keyId = 'ci-ephemeral-key';
@@ -967,8 +1112,12 @@ async function main() {
     candidateVersion = '1.2.3';
     return selfTest();
   }
+  if (process.argv.length === 6 && process.argv[2] === '--installed') {
+    const [, , , version, mode, pgid] = process.argv;
+    return installedLaunch(version, mode, Number(pgid));
+  }
   requireCondition(process.argv.length === 4 && process.argv[2] === '--request',
-    'usage: node macos-ota-acceptance.mjs --request <JSON>');
+    'expected --request <JSON> or --installed <version> <mode> <pgid>.');
   let request;
   try { request = JSON.parse(process.argv[3]); }
   catch { throw new Error('Mac OTA acceptance: --request must contain one JSON object.'); }

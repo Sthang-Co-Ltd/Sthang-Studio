@@ -3,6 +3,9 @@ Version {{VERSION}}
 
 Accurate Khmer captions, ready for CapCut.
 
+BEFORE A MANUAL UPGRADE
+Save your work. In the Sthang Studio command window, press Ctrl+C and wait for Studio to stop before running setup. Closing the browser tab alone leaves Studio's local services running.
+
 INSTALL
 1. Extract the entire downloaded ZIP.
 2. Double-click "Install Sthang Studio.bat".
@@ -11,6 +14,10 @@ INSTALL
 5. In Studio, open Settings > AI connection and add your Gemini API key.
 
 After installation completes, you can delete this extracted setup folder. Sthang Studio is installed into your Windows user profile and keeps its own app files there.
+
+IF SETUP STOPS
+Wait for any open setup window to finish. Save your work and close Studio, then run "Install Sthang Studio.bat" again from the same extracted ZIP. Setup checks for an interrupted installation before it tries again.
+If setup reports conflicting settings or an older backup, leave the app and backup folders in place and contact support. Keep recovery files private. They can contain your .env settings.
 
 UPDATES
 The verified public distribution and manual recovery path is the curated GitHub Release package.
