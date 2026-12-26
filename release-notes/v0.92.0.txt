@@ -24,6 +24,7 @@ controls retention for up to 48 hours. Caption contribution and product analytic
 
 Supported systems are Windows 10 or 11 x64 and Apple Silicon macOS 12.3+. Internet access is
 needed for initial setup. For video export, choose a Khmer-compatible font available on your computer.
+On Mac, the installer is a command file. It creates a local Finder launcher and is not notarized.
 
 On Home, open Updates and choose Check again. When the update appears, choose Download & verify, then Install & restart.
 For a manual install, save your work, stop Studio and extract the entire ZIP before running the included installer.
