@@ -7,7 +7,7 @@ import { exactAnchorTransform, handoffWeights } from '../caption-motion-handoff'
 import { normalizeMediaTimeMs } from '../caption-navigation';
 import { admitPreviewSessionBatch, decodePreviewBatch, MAX_CACHED_PREVIEW_BYTES, MAX_DECODE_BYTES, PREFETCH_PRESSURE_BYTES, previewFrameLimit, reservePreviewCache, type ImageFrame } from '../native-preview-cache';
 import { captionPreviewIdentities, captionPreviewTransform } from '../caption-preview-interaction';
-import { estimateNativePreviewLatencyMs, leadingNativePreviewModeBatch, planNativePreviewBatch, planNativePreviewCatchup, nativePreviewCatchupTimeoutMs, retainNativePreviewPrefetch, retainNativePreviewStream, shouldRequestNativePreviewCatchup, nativePreviewWindow, streamBatchLimit } from '../native-preview-scheduler';
+import { estimateNativePreviewLatencyMs, expiredNativePreviewCurrent, leadingNativePreviewModeBatch, planNativePreviewBatch, planNativePreviewCatchup, nativePreviewCatchupTimeoutMs, retainNativePreviewPrefetch, retainNativePreviewStream, shouldRequestNativePreviewCatchup, nativePreviewWindow, streamBatchLimit } from '../native-preview-scheduler';
 import { isNativePreviewStream, parseStreamCapabilityHeader, receiveNativePreviewBatch } from '../native-preview-stream';
 import { ApiRequestError } from '../api';
 import { useI18n } from '../i18n';
@@ -732,7 +732,8 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       lastStart.current = performance.now();
       // A zero-delay timer can still wait behind main-thread work.
       const startedAt = delay === 0 ? plannedAt : performance.now();
-      request.startedPlaying = media.current?.paused === false && !media.current.seeking;
+      const dispatchMedia = media.current;
+      request.startedPlaying = dispatchMedia?.paused === false && !dispatchMedia.seeking;
       if (kind === 'catchup') {
         // Native preflight can outlive a word (or several cues). Speculation
         // must not monopolize playback until a long server timeout completes.
@@ -746,10 +747,15 @@ export const NativeCaptionPreview = forwardRef<NativeCaptionPreviewHandle, Props
       }
       void (async () => {
         try {
+          const body = JSON.stringify({ ...payload, ...identities.selection(missing),
+            timesMs: samples.map((item) => item.atMs), ...(mode === 'resting' ? { paint: mode } : {}) });
+          // Recheck only unstarted playback singletons. The finally block releases
+          // this request's pending set and replans against the live media clock.
+          if (playing && dispatchMedia && request.startedPlaying && !interacting && kind === 'current' && !request.streaming
+            && expiredNativePreviewCurrent(states, missing[0], normalizeMediaTimeMs(dispatchMedia.currentTime), keyOf)) return;
           const response = await fetch(`/api/video-export/${encodeURIComponent(project.id)}/preview`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', Accept: request.streaming ? 'application/x-ndjson, application/json' : 'application/json' }, signal: controller.signal,
-            body: JSON.stringify({ ...payload, ...identities.selection(missing),
-              timesMs: samples.map((item) => item.atMs), ...(mode === 'resting' ? { paint: mode } : {}) }),
+            body,
           });
           observeCapability(response);
           if (request.streaming || isNativePreviewStream(response)) {

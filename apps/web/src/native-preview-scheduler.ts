@@ -1,6 +1,6 @@
 import type { CaptionRenderState } from '@kcs/shared';
 import { captionPreviewMode } from './caption-preview-motion.js';
-import { captionPreviewLookahead, captionPreviewPaintKey } from './caption-preview-plan.js';
+import { captionPreviewLookahead, captionPreviewPaintKey, captionPreviewStateIndex } from './caption-preview-plan.js';
 
 export interface NativePreviewBatch {
   kind: 'current' | 'prefetch' | 'catchup';
@@ -152,6 +152,17 @@ export function shouldRequestNativePreviewCatchup(
   if (leadMs > NATIVE_PREVIEW_CATCHUP_MAX_LEAD_MS) return false;
   const target = planNativePreviewBatch(states, index, cached, temporalPaint, false, keyOf)?.states[0];
   return Boolean(target && Number.isFinite(target.atMs) && target.endMs > target.atMs && target.endMs <= nowMs + leadMs);
+}
+
+/** A timer can cross a word boundary before a planned current fetch starts.
+ * Keep a repeated paint if it still represents the live interval. */
+export function expiredNativePreviewCurrent(
+  states: readonly CaptionRenderState[], target: CaptionRenderState, nowMs: number,
+  keyOf = captionPreviewPaintKey,
+): boolean {
+  if (!Number.isFinite(nowMs) || nowMs < target.endMs) return false;
+  const current = states[captionPreviewStateIndex(states, nowMs)];
+  return !current?.key || keyOf(current) !== keyOf(target);
 }
 
 /** Wall-time budget for a speculative singleton, including a short late grace. */
