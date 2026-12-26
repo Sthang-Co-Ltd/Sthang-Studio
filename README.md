@@ -40,7 +40,7 @@ available without crowding the main editing flow.
 
 Check [Studio releases](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases)
 for the latest published recovery ZIP for your computer. Once published,
-[the 0.92.0 release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.92.0)
+[the 0.92.1 release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.92.1)
 will list the installers for this version and their SHA-256 files.
 
 The candidate refines the editor in English and Khmer (preview). **Review**

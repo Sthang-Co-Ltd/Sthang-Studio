@@ -1,17 +1,22 @@
 # Changelog
 
-## 0.92.0
+## 0.92.1
 
 - The editor has clearer controls and cleaner panel edges in English and Khmer (preview).
 - Review counts pending captions. Export separates required fixes from suggestions for each output, including video-only timing problems that leave SRT available.
 - Compare looks previews the current and candidate appearance on the same paused frame, with the caption's own line breaks. Discarding the preview leaves the saved appearance intact.
 - Fine timing keeps the selected word and its timestamps together during keyboard navigation. Dragging a caption edge shows its time and the size of the adjustment.
 - Playback recovery in older browsers now recognizes when a paused preview finishes seeking.
+- If a preview is still waiting to start when a word ends, Studio checks which word to highlight next.
 - Older projects with duplicate caption IDs have additional safeguards against unintended edits and incorrect correction history.
 - New jobs use Gemini Helium in place of Hydrogen when that option is selected. Resumed jobs keep their original model.
 - On Windows, the manual installer can detect interrupted setup and protect existing settings during recovery. Stop Studio before starting a manual upgrade.
 - Undo the latest caption deletion, split, or merge from its notice or with
   Ctrl+Z or Command+Z while the offer is available.
+
+## 0.92.0
+
+- Unpublished candidate. The 0.92.1 notes above cover the editor and installation changes.
 
 ## 0.91.0 Public Beta (2026-12-04)
 
