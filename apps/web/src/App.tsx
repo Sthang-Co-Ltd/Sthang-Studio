@@ -1800,6 +1800,27 @@ export default function App() {
     setCaptionFontRevision((value) => value + 1);
   }, []);
   const previewAppearance = useMemo(() => normalizeCaptionAppearance(liveAppearance?.mediaKey === mediaKey ? liveAppearance.appearance : project?.captionAppearance), [mediaKey, project?.captionAppearance, liveAppearance]);
+  const lookSample = selection.captions[0] || active || draft[0];
+  function freezeLookPreview(video: HTMLVideoElement) {
+    // Only ordinary playback is ours to resume. Retiring a bounded replay must
+    // never turn it into unbounded playback or start a newly selected project.
+    const resume = !video.paused && !video.ended && !effectPlaybackCancel.current
+      && !effectReplayController.current && !timingPreviewCancel.current && !reviewPlaybackOwner.current?.active;
+    cancelPlayback();
+    video.pause();
+    if (!resume) return;
+    const time = video.currentTime;
+    const source = video.currentSrc;
+    const ownsPause = () => projectScope.current.isCurrent(viewTicket) && media.current === video
+      && video.isConnected && video.currentSrc === source && video.currentTime === time
+      && video.paused && !video.seeking && !video.ended && !video.error;
+    return () => {
+      if (!ownsPause()) return;
+      void video.play().catch((error) => {
+        if (error?.name !== 'AbortError' && ownsPause()) setError(t('editor.firstWatch.playFailed'));
+      });
+    };
+  }
   useEffect(() => { stopEffectReplay(); }, [mediaKey, selectionAnchor, selectionEnd, workspaceTool]);
   const replayAppearanceEffect = async () => {
     const element = media.current;
@@ -2832,6 +2853,19 @@ export default function App() {
           return;
         }
         if (workspaceTool) {
+          // Compare remains active when focus leaves the Look controls. Let
+          // a native picker or another open surface handle its own Escape.
+          if (workspaceTool === 'appearance') {
+            const comparison = document.querySelector<HTMLButtonElement>('[data-look-comparison][aria-expanded="true"]');
+            if (comparison) {
+              if (target instanceof HTMLSelectElement && CSS.supports('selector(select:open)') && target.matches(':open')
+                || CSS.supports('selector(:popover-open)') && document.querySelector(':popover-open')
+                || document.querySelector('[role="menu"][data-motion-state="open"]')) return;
+              event.preventDefault();
+              comparison.click();
+              return;
+            }
+          }
           const closeTool = target?.closest('.workspace-inspector')?.querySelector<HTMLButtonElement>('[data-workspace-close]');
           if (closeTool) { closeTool.click(); return; }
           cancelPlayback();
@@ -5377,7 +5411,11 @@ export default function App() {
             replayPlaying={effectReplayPlaying}
             onFontLibraryChange={changeCaptionFontLibrary}
             mediaElement={mediaElement}
-            sampleCaptionText={(selection.captions[0] || active || draft[0])?.text}
+            sampleCaptionText={lookSample?.text}
+            sampleCaptionId={lookSample?.id}
+            onFreezeLook={freezeLookPreview}
+            previewResolution={previewResolution}
+            fontRevision={captionFontRevision}
             onAppearanceChange={changeAppearance} onInteractionChange={setAppearanceInteracting} onConfirm={confirmInStudio}/>}
 
           {workspaceTool === 'timeline' && draft.length > 0 && <WaveformEditor key={mediaKey}

@@ -16,10 +16,10 @@
 .look-comparison-switch button[aria-pressed=false] { padding-inline: 18px; }
 .look-comparison-switch button[aria-pressed=false] svg { display: none; }
 .look-comparison-switch button[aria-pressed=true] { background: var(--selected); color: var(--text-strong); border-color: var(--stroke); }
-.look-comparison-controls > button:enabled {
+.look-comparison-controls .look-comparison-apply:enabled {
   background: var(--accent); color: #0d1006; border-color: transparent; font-weight: 700;
 }
-.look-comparison-controls > button:enabled:hover { background: #e3ff8c; }
+.look-comparison-controls .look-comparison-apply:enabled:hover { background: #e3ff8c; }
 .look-comparison button:disabled { opacity: .5; cursor: default; }
 .look-comparison { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
 .look-comparison label { display: grid; gap: 4px; color: #b5bdc6; font-size: 12px; }
@@ -44,8 +44,93 @@
 .look-comparison-caption > span { box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .look-comparison-figure figcaption { color: var(--muted); font-size: 12px; line-height: 1.55; margin-top: 6px; }
 .look-comparison-figure figcaption strong { color: var(--text-strong); font-weight: 600; }
-.look-comparison-controls { justify-content: space-between; }
-.look-comparison-switch { display: flex; flex-wrap: wrap; gap: 3px; }
+.look-comparison-controls, .look-comparison-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 6px;
+}
+.look-comparison-switch { grid-column: 1 / -1; }
+.look-comparison-switch button { justify-content: center; }
+.look-comparison-controls button { white-space: normal; overflow-wrap: anywhere; }
+@container look-sheet (max-width: 286px) {
+  .look-comparison .look-comparison-hold svg { display: none; }
+  .look-comparison-controls > button { padding-inline: 4px; }
+}
+.look-comparison .look-comparison-hold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: transparent;
+  color: var(--muted);
+  touch-action: none;
+  user-select: none;
+}
+.look-comparison .look-comparison-hold:hover,
+.look-comparison .look-comparison-hold:active {
+  background: var(--pressed);
+  border-color: var(--stroke);
+  color: var(--text-strong);
+}
+/* The video and live caption renderer stay mounted. A comparison only
+   substitutes the ink on top of the paused frame, never the player controls. */
+.media-stage:has(> .look-comparison-stage) > :is(.native-caption-surface, .native-preview-refining, .native-preview-status) {
+  display: none;
+}
+.look-comparison-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.look-comparison-stage img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.look-comparison-stage [role=status] {
+  position: absolute;
+  inset: 10px 12px auto;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 10px;
+  background: var(--panel);
+  color: var(--text-strong);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.look-comparison-badge {
+  order: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.look-comparison-badge strong { color: var(--text-strong); }
+.editor-preview-label:has(.look-comparison-badge) {
+  container: look-status / inline-size;
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.editor-preview-label:has(.look-comparison-badge) .panel-heading { flex: none; }
+.editor-preview-label:has(.look-comparison-badge) .editor-enlarge-preview { order: 2; }
+/* Leave the panel grip and enlarge action intact when all three labels
+   cannot fit on one line. Both sides keep the same frame registration. */
+@container look-status (max-width: 402px) {
+  .editor-preview-label:has(.editor-enlarge-preview) .look-comparison-badge {
+    order: 3; flex-basis: 100%; padding-block-end: 5px;
+  }
+}
+@container look-status (max-width: 520px) {
+  html:lang(km) .editor-preview-label:has(.editor-enlarge-preview) .look-comparison-badge {
+    order: 3; flex-basis: 100%; padding-block-end: 5px;
+  }
+}
+html:lang(km) .look-comparison-badge,
+html:lang(km) .look-comparison-stage [role=status] { font-size: 14px; line-height: 1.7; }
+@media (forced-colors: active) {
+  .look-comparison-switch button[aria-pressed=true] { text-decoration: underline; }
+}
 .appearance-look-section :is(button, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 1199px), (pointer: coarse) {
   .appearance-look-section .look-actions button, .look-comparison :is(button, select) { min-height: 44px; }

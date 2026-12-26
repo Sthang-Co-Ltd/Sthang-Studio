@@ -354,7 +354,7 @@
 }
 @media(max-width:720px){
   .workspace.refined-workspace.has-persistent-recovery .stage-column .media-stage{height:clamp(120px,24dvh,240px)}
-  .workspace.refined-workspace.has-persistent-recovery :is(.inspector-content :is(button,input,textarea,select,summary,canvas),[data-workspace-close]){scroll-margin-top:calc(clamp(120px,24dvh,240px) + 112px)}
+  .workspace.refined-workspace.has-persistent-recovery :is(.inspector-content :is(button,input,textarea,select,summary,canvas,.look-comparison-overlay),[data-workspace-close]){scroll-margin-top:calc(clamp(120px,24dvh,240px) + 112px)}
   /* Native keyboard focus must account for evidence that covers the outer
      scrollport, without adding that padding inside the nested caption list. */
   .editor-workbench{--mobile-preview-height:clamp(240px,45dvh,336px)}
@@ -374,7 +374,7 @@
   .inspector-content .timing-header{position:static}
   .inspector-content .timing-waveform-surface{margin-block:12px}
   /* Include the sticky preview label, toolbar and a small gap above controls. */
-  .editor-workbench .inspector-heading,.editor-workbench .inspector-content :is(button,input,textarea,select,summary,canvas,.word-timing-panel,.appearance-save-state),.editor-workbench .inspector-content .export-checks h3,.editor-workbench .inspector-content .caption-restore-review h3,.editor-workbench [data-workspace-close]{scroll-margin-top:calc(var(--mobile-preview-height) + 110px)}
+  .editor-workbench .inspector-heading,.editor-workbench .inspector-content :is(button,input,textarea,select,summary,canvas,.look-comparison-overlay,.word-timing-panel,.appearance-save-state),.editor-workbench .inspector-content .export-checks h3,.editor-workbench .inspector-content .caption-restore-review h3,.editor-workbench [data-workspace-close]{scroll-margin-top:calc(var(--mobile-preview-height) + 110px)}
   /* Outside Captions there is no toolbar to reserve above the preview. */
   .editor-workbench:not(:has(>.editor-toolbar)) .inspector-heading{scroll-margin-top:calc(var(--mobile-preview-height) + 52px)}
   /* On first entry the lazy tool can still be shorter than the area below
@@ -383,10 +383,10 @@
     min-height:calc(100dvh - var(--mobile-preview-height) - 52px);
   }
   .refined-workspace.has-caption-proposal.has-toasts .stage-column .media-stage{height:clamp(120px,24dvh,240px)}
-  .refined-workspace.has-caption-proposal.has-toasts :is(.inspector-content :is(button,input,textarea,select,summary,canvas),[data-workspace-close]){scroll-margin-top:calc(clamp(120px,24dvh,240px) + 112px)}
+  .refined-workspace.has-caption-proposal.has-toasts :is(.inspector-content :is(button,input,textarea,select,summary,canvas,.look-comparison-overlay),[data-workspace-close]){scroll-margin-top:calc(clamp(120px,24dvh,240px) + 112px)}
   /* A pointer action can reveal an inspector target before focus leaves Captions.
      Its margin must not add the same sticky exclusion to the outer padding. */
-  .workspace.refined-workspace .editor-workbench.caption-list-focused :is(.inspector-content :is(button,input,textarea,select,summary,canvas,.word-timing-panel,.appearance-save-state),.inspector-content .export-checks h3,.inspector-content .caption-restore-review h3,[data-workspace-close]){scroll-margin-top:0}
+  .workspace.refined-workspace .editor-workbench.caption-list-focused :is(.inspector-content :is(button,input,textarea,select,summary,canvas,.look-comparison-overlay,.word-timing-panel,.appearance-save-state),.inspector-content .export-checks h3,.inspector-content .caption-restore-review h3,[data-workspace-close]){scroll-margin-top:0}
   .editor-toolbar{align-items:flex-start;min-height:60px;position:sticky;top:0;z-index:8}
   .editor-workbench:not(:has(>.editor-toolbar))>.refined-editor>.stage-column,.editor-toolbar:has(.workspace-tool-strip:empty)+.refined-editor>.stage-column{top:0}
 }

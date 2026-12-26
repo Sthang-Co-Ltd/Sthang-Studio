@@ -7,15 +7,32 @@ import {
   type CaptionAppearance,
   type CaptionLook,
   type CaptionLookId,
+  type VideoResolutionPreset,
 } from '@kcs/shared';
-import { Check, RotateCcw } from 'lucide-react';
+import { ArrowLeftRight, Check, RotateCcw } from 'lucide-react';
+import { LookComparisonStage } from './LookComparisonStage';
 
 interface Props {
+  projectId: string;
   appearance: CaptionAppearance;
   mediaElement: HTMLMediaElement | null;
+  resolution: VideoResolutionPreset;
+  fontRevision: number;
   sampleCaptionText?: string;
+  sampleCaptionId?: string;
+  replayActive: boolean;
+  onFreeze(video: HTMLVideoElement): (() => void) | undefined;
   onSelect(look: CaptionLookId): void;
   onReset(): void;
+}
+
+interface Comparison {
+  text: string;
+  cueId?: string;
+  appearance: CaptionAppearance;
+  candidate: CaptionLook;
+  video: HTMLVideoElement | null;
+  resume?: () => void;
 }
 
 const SAMPLE_GRAPHEME_LIMIT = 72;
@@ -68,11 +85,14 @@ function boundedSampleText(value?: string) {
   return sample;
 }
 
-export function CaptionLooksGallery({ appearance, mediaElement, sampleCaptionText, onSelect, onReset }: Props) {
+export function CaptionLooksGallery({ projectId, appearance, mediaElement, resolution, fontRevision, sampleCaptionText,
+  sampleCaptionId, replayActive, onFreeze, onSelect, onReset }: Props) {
   const { t, tr } = useI18n();
   const grid = useRef<HTMLDivElement>(null);
-  const [comparison, setComparison] = useState<{ text: string; candidate: CaptionLook } | null>(null);
+  const [comparison, setComparison] = useState<Comparison | null>(null);
   const [side, setSide] = useState<'current' | 'candidate'>('candidate');
+  const [holding, setHolding] = useState(false);
+  const shown = holding ? side === 'candidate' ? 'current' : 'candidate' : side;
   const compareButton = useRef<HTMLButtonElement>(null);
   const compareId = useId();
   useEffect(() => {
@@ -122,8 +142,38 @@ export function CaptionLooksGallery({ appearance, mediaElement, sampleCaptionTex
   const activeRecipe = CAPTION_LOOKS.find((look) => look.id === activeLook);
   const activeLookLabel = activeRecipe ? lookLabel(activeRecipe) : t('appearance.looks.custom');
   const sample = boundedSampleText(sampleCaptionText);
+  const sampleText = sampleCaptionText?.trim() || sample;
+  const video = mediaElement instanceof HTMLVideoElement ? mediaElement : null;
+  const previewName = comparison && shown === 'candidate' ? lookLabel(comparison.candidate) : activeLookLabel;
+
+  // User playback, a new cue, or a replacement player takes ownership. Only
+  // explicit Close, Escape or Apply may move focus or restart the old video.
+  useLayoutEffect(() => {
+    if (!comparison) return;
+    const dismiss = () => { setComparison(null); setHolding(false); };
+    const edited = appearance !== comparison.appearance && JSON.stringify(appearance) !== JSON.stringify(comparison.appearance);
+    if (edited || video !== comparison.video || sampleCaptionId !== comparison.cueId || sampleText !== comparison.text || replayActive) {
+      dismiss();
+      return;
+    }
+    if (!video) return;
+    const waiting = new AbortController();
+    for (const event of ['seeking', 'emptied', 'error']) video.addEventListener(event, dismiss, { signal: waiting.signal });
+    video.addEventListener('play', () => { if (!video.paused) dismiss(); }, { signal: waiting.signal });
+    return () => waiting.abort();
+  }, [comparison, appearance, video, sampleCaptionId, sampleText, replayActive]);
+
+  useEffect(() => {
+    if (!holding) return;
+    const release = () => setHolding(false);
+    window.addEventListener('blur', release);
+    return () => window.removeEventListener('blur', release);
+  }, [holding]);
+
   function closeComparison() {
     setComparison(null);
+    setHolding(false);
+    comparison?.resume?.();
     const trigger = compareButton.current;
     if (!trigger) return;
     trigger.focus({ preventScroll: true });
@@ -131,26 +181,20 @@ export function CaptionLooksGallery({ appearance, mediaElement, sampleCaptionTex
     trigger.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   }
 
-  return <section className="caption-effects-section appearance-look-section" aria-labelledby="appearance-look-title" onKeyDown={(event) => {
-    if (!comparison || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing
-      || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    event.stopPropagation();
-    if (event.target instanceof HTMLSelectElement && CSS.supports('selector(select:open)') && event.target.matches(':open')) return;
-    event.preventDefault();
-    closeComparison();
-  }}>
+  return <section className="caption-effects-section appearance-look-section" aria-labelledby="appearance-look-title">
     <div className="caption-effects-section-head">
       <div>
         <strong id="appearance-look-title">{t('appearance.looks.title')}</strong>
         <div className="appearance-look-current" role="status">{tr('appearance.looks.current', { look: activeLookLabel }, {})}</div>
       </div>
       <div className="look-actions">
-        <button type="button" ref={compareButton} aria-expanded={Boolean(comparison)} aria-controls={comparison ? compareId : undefined}
+        <button type="button" ref={compareButton} data-look-comparison aria-expanded={Boolean(comparison)} aria-controls={comparison ? compareId : undefined}
           onClick={() => {
             if (comparison) { closeComparison(); return; }
             const candidate = CAPTION_LOOKS.find((look) => look.id !== activeLook) || CAPTION_LOOKS[0];
             setSide('candidate');
-            setComparison({ text: sampleCaptionText?.trim() || sample, candidate });
+            setHolding(false);
+            setComparison({ text: sampleText, cueId: sampleCaptionId, candidate, appearance, video, resume: video ? onFreeze(video) : undefined });
           }}>{t(comparison ? 'appearance.looks.close' : 'appearance.looks.compare')}</button>
         {!comparison && <button type="button" className="effect-reset-button" onClick={onReset}>
           <RotateCcw size={14}/>{t('appearance.looks.reset')}</button>}
@@ -163,15 +207,34 @@ export function CaptionLooksGallery({ appearance, mediaElement, sampleCaptionTex
           if (candidate) { setComparison({ ...comparison, candidate }); setSide('candidate'); }
         }}>{CAPTION_LOOKS.map((look) => <option key={look.id} value={look.id}>{lookLabel(look)}</option>)}</select>
       </label>
-      <LookComparisonFrame media={mediaElement} text={comparison.text} appearance={appearance}
-        previewName={side === 'current' ? activeLookLabel : lookLabel(comparison.candidate)}
-        decoration={side === 'current' ? appearance : comparison.candidate.decoration}>
+      <LookComparisonFrame media={mediaElement} text={comparison.text} appearance={comparison.appearance}
+        previewName={previewName}
+        decoration={shown === 'current' ? comparison.appearance : comparison.candidate.decoration}>
+        {video && <LookComparisonStage projectId={projectId} video={video} text={comparison.text} appearance={comparison.appearance}
+          resolution={resolution} fontRevision={fontRevision} candidate={comparison.candidate.id} side={shown} name={previewName}/>}
         <div className="look-comparison-controls">
           <div className="look-comparison-switch" role="group" aria-label={t('appearance.looks.sample')}>
-            {(['current', 'candidate'] as const).map((choice) => <button key={choice} type="button" aria-pressed={side === choice}
+            {(['current', 'candidate'] as const).map((choice) => <button key={choice} type="button" aria-pressed={shown === choice}
               onClick={() => setSide(choice)}><Check size={14} aria-hidden="true"/>{t(choice === 'current' ? 'appearance.looks.currentVersion' : 'appearance.looks.candidate')}</button>)}
           </div>
-          <button type="button" disabled={comparison.candidate.id === activeLook}
+          <button type="button" className="look-comparison-hold" onPointerDown={event => {
+            if (!event.isPrimary || event.button !== 0) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setHolding(true);
+          }} onPointerUp={() => setHolding(false)} onLostPointerCapture={() => setHolding(false)} onPointerCancel={() => setHolding(false)}
+            onBlur={() => setHolding(false)} onContextMenu={event => event.preventDefault()}
+            onKeyDown={event => {
+              if (![' ', 'Enter'].includes(event.key) || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey
+                || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229 || event.getModifierState('AltGraph')) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setHolding(true);
+            }} onKeyUp={event => {
+              if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); setHolding(false); }
+            }}>
+            <ArrowLeftRight size={15} aria-hidden="true"/>{t('appearance.looks.switchTemporarily')}
+          </button>
+          <button type="button" className="look-comparison-apply" disabled={comparison.candidate.id === activeLook}
             onClick={() => { onSelect(comparison.candidate.id); closeComparison(); }}>{t('appearance.looks.applyCandidate')}</button>
         </div>
       </LookComparisonFrame>

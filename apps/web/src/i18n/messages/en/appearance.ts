@@ -171,7 +171,12 @@ export const appearanceMessages = {
     currentVersion: "Current",
     candidate: "Candidate",
     applyCandidate: "Apply candidate",
-    sample: "Style sample on a still frame",
+    previewOnly: "Preview only",
+    switchTemporarily: "Hold to switch",
+    previewFailed: "Couldn’t show this look in the player. Close comparison and try again.",
+    previewOverflow: "This caption doesn’t fit. Close comparison and reduce the text size or shorten the caption.",
+    previewFont: "This font is unavailable. Close comparison and choose an available font.",
+    sample: "Style sample · Check size in Preview",
     frameUnavailable: "Video frame unavailable. Try again after the video loads.",
     current: "Current look <b>{look}</b>",
     description: {
