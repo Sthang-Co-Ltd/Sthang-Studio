@@ -169,7 +169,8 @@
   .inspector-stage-rule { animation: inspector-stage-in var(--studio-motion-in) var(--studio-motion-ease); }
   @keyframes inspector-stage-in { from { opacity: .2; transform: scaleX(.5); } }
 }
-.inspector-content{flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:14px;scrollbar-width:thin;scrollbar-color:#56605a transparent;scroll-padding-block:12px}
+.inspector-content{flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:14px;scrollbar-width:thin;scroll-padding-block:12px}
+.refined-editor :is(.inspector-content,.caption-list){scrollbar-color:var(--editor-stroke) transparent}
 .inspector-content> :is(.caption-appearance-workspace,.fine-timing,.review-card,.accuracy-card,.timing-card,.controls-card,.export-workspace,.regeneration-dock){margin:0;min-width:0;max-height:none;border:0;border-radius:0;box-shadow:none;padding:0;background:transparent}
 .refined-editor .inspector-content>.review-active{background:transparent}
 .inspector-content .review-card{grid-template-columns:minmax(0,1fr);gap:14px;padding:5px}
@@ -216,6 +217,8 @@
 .inspector-content .review-caption-empty{color:var(--muted)}
 .inspector-content .review-caption-edit{justify-self:end;display:flex;align-items:center;gap:6px;min-height:36px;padding:0 10px;border:1px solid var(--line);border-radius:8px;font-size:13px;cursor:pointer}
 .inspector-content .review-caption-edit:disabled{opacity:.4;cursor:not-allowed}
+/* The first line sits flush with the scrollable evidence region. */
+.review-evidence .review-caption-edit:focus-visible{outline-offset:-3px}
 .inspector-content .review-reasons{gap:10px;padding-block-end:6px;color:var(--muted)}
 .inspector-content .review-reasons strong{color:var(--editor-warning);font-weight:650}
 .inspector-content .qa-profile-control{margin:6px 0 12px;padding:0;border:0}

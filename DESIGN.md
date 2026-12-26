@@ -939,9 +939,11 @@ shortcut badges. Keep labels and existing accessible descriptions. Hints remain
 hoverable, dismiss on Escape without moving focus, and disappear when their
 control is hidden or unavailable. Touch interaction must not require a tooltip.
 
-Long inspectors and utility sheets use faint scroll-boundary shadows, hidden at
-the corresponding content boundary. Cues must not cover text, intercept input,
-reserve layout space, or change the video/caption viewport. Reduced Motion removes
+The editor inspector keeps a continuous panel surface from the header divider
+through the last control. Use a visible native scrollbar when it overflows.
+Utility sheets can use faint scroll shadows with covers matched to their own
+surface. Cues must never cover text or focus, intercept input, reserve space,
+or change the video/caption viewport. Reduced Motion removes
 notification movement and hint fades. These local changes do not imply a public
 release or alter the upload → generate → review → export workflow.
 
