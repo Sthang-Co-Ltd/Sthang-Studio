@@ -146,6 +146,8 @@ test('browsing a long caption list keeps its position and follow choice across t
   const list = page.locator('.caption-list');
   await list.hover(); await page.mouse.wheel(0, 350);
   await expect(page.locator('.caption-panel').getByRole('button', { name: 'Follow playback', exact: true, pressed: false })).toBeVisible();
+  // Wheel capture pauses Follow before the browser applies the scroll.
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(100);
   const top = await list.evaluate((element) => element.scrollTop);
   expect(top).toBeGreaterThan(100);
   const rail = page.locator('.stage-rail');
