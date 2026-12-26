@@ -1,0 +1,35 @@
+Sthang Studio 0.92.0 - Public Beta
+
+The editor keeps your video, captions and current task in view. Cleaner panels remove the dark fade at the edges,
+and more consistent controls make the next action easier to find in English and Khmer (preview).
+
+Review shows how many captions still need attention. Export separates required fixes from suggestions for the
+format you choose. You can still download an SRT when a styling issue only affects rendered video.
+
+In Appearance, open Compare looks to see your caption on the same paused frame. Switch between Current and
+Candidate, then apply the look or leave your saved appearance untouched.
+
+In Fine timing, open Word timing and select a word. Use Left or Right to move between words and see their times.
+Drag a caption edge to see its new time and how far it moved. Press Escape to cancel the adjustment.
+
+On older browsers, Studio now clears the restarting message when a compatible preview is ready after a seek.
+
+You can undo the latest caption deletion, split or merge while the undo notice is visible. Older projects with
+duplicate caption IDs now have safeguards against changes to the wrong caption. Use the individual row to edit it.
+
+Gemini Helium replaces Hydrogen for new jobs that used that option. Automatic remains the default for new projects.
+Generating AI wording requires internet access and a Gemini Developer API key. Local timing runs on your computer.
+Studio requests that Gemini interactions are not stored. Audio goes through the Gemini Files API, where Google
+controls retention for up to 48 hours. Caption contribution and product analytics each require your opt-in.
+
+Supported systems are Windows 10 or 11 x64 and Apple Silicon macOS 12.3+. Internet access is
+needed for initial setup. For video export, choose a Khmer-compatible font available on your computer.
+
+On Home, open Updates and choose Check again. When the update appears, choose Download & verify, then Install & restart.
+For a manual install, save your work, stop Studio and extract the entire ZIP before running the included installer.
+If Windows setup stops, wait for it to finish closing, then run the same installer again. Keep recovery files private.
+Mac installations older than 0.85.6 need the manual installer to enable in-app updates.
+
+Recovery downloads each include a matching SHA-256 file.
+- Sthang-Studio-Windows-v0.92.0.zip
+- Sthang-Studio-macOS-Apple-Silicon-v0.92.0.zip

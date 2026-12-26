@@ -36,6 +36,24 @@ available without crowding the main editing flow.
   separate optional product analytics; both require explicit consent before the
   corresponding Sthang cloud data flow is enabled.
 
+## Version 0.92 candidate
+
+Check [Studio releases](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases)
+for the latest published recovery ZIP for your computer. Once published,
+[the 0.92.0 release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.92.0)
+will list the installers for this version and their SHA-256 files.
+
+The candidate refines the editor in English and Khmer (preview). **Review**
+counts captions awaiting attention. **Export** distinguishes required fixes
+from suggestions for the selected output. **Compare looks** shows the current
+and candidate styles on one paused frame. **Fine timing** keeps the selected
+word and timestamps together as you move between words.
+
+Before a manual Windows upgrade, save your work and stop Studio in its
+launcher window. Closing the browser tab leaves the local service running.
+If setup stops unexpectedly, wait for the installer to close before running
+the same extracted installer again. Keep recovery folders private.
+
 ## Version 0.91
 
 **v0.91.0** is available as a Public Beta for **Windows 10/11 x64** and
@@ -85,7 +103,7 @@ verified artifacts, native checks, signed offers and website/documentation hando
 
 The [0.88.0 public Beta release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.88.0)
 provides recovery installers for **Windows 10/11 x64** and **Apple Silicon macOS 12.3+**.
-Its immutable recovery installers remain available. Current signed offers use `0.91.0`.
+Its immutable recovery installers remain available.
 
 ## Version 0.86
 
@@ -93,8 +111,7 @@ Its immutable recovery installers remain available. Current signed offers use `0
 preparation, responsive native caption preview, playback recovery, reviewed local
 runtimes, and Gemini 3.8 primary with a distinct 3.6 fallback. The reviewed
 [0.86.0 public Beta release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.86.0)
-remains available for recovery. Current downloads and signed
-offers use `0.91.0`. Existing Macs with the `0.85.6` or newer signed-update bootstrap
+remains available for recovery. Existing Macs with the `0.85.6` or newer signed-update bootstrap
 can use the in-app update workflow.
 
 ## Large-preview editor
@@ -364,12 +381,12 @@ not change either listen or imply a measured end-to-end speedup on real media.
 
 ## Distribution status
 
-Sthang Studio `0.91.0` is available as a verified Public Beta for
-**Windows 10/11 x64** and **Apple Silicon macOS 12.3+**.
-The [0.91.0 Beta release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.91.0)
-contains both recovery installers and their SHA-256 sidecars. Both signed OTA
-channels offer the same version after independent package, signature and public
-pointer verification. See [release evidence](docs/V0.91-RELEASE.md).
+For **Windows 10/11 x64** and **Apple Silicon macOS 12.3+**, choose the
+latest published recovery ZIP for your platform and its SHA-256 file on
+[Studio releases](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases).
+For signed in-app offers, open **Updates** on Home and choose **Check again**.
+On December 4, 2026, both recovery installers and signed channels were
+verified for [0.91.0](docs/V0.91-RELEASE.md).
 GitHub's **Code → Download ZIP** is the source tree for developers and is
 intentionally not the end-user installer.
 
@@ -639,7 +656,7 @@ Linux contributors may run the source with compatible Node/Python/FFmpeg setups.
 Curated public packages target Windows x64 and Apple Silicon macOS. Installed
 Windows updaters and the Apple Silicon `0.85.6` bootstrap can check their separate
 public update channels. Users on the older manual-only Mac line install the
-reviewed `0.91.0` recovery package once to obtain the Finder launcher and updater.
+latest published [Apple Silicon recovery package](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases) once to obtain the Finder launcher and updater.
 Every offered platform version requires its own accepted signed release, native
 upgrade/rollback evidence, and deliberately promoted platform pointer. The manual
 installer also refreshes the stable broker; an OTA payload preserves that broker.
