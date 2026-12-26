@@ -62,7 +62,7 @@ test('video needs its first presented frame even when paused or its audio clock 
     const stop = watchPlaybackProgress(element as unknown as HTMLMediaElement, () => { stalls++; }, () => { progress++; },
       { now: () => now, visible: () => true, every: (callback) => { tick = callback; return () => {}; } }, { onFirstFrame: () => { ready++; } });
     element.dispatchEvent(new Event('loadedmetadata'));
-    element.dispatchEvent(new Event('loadeddata'));
+    for (const event of ['loadeddata', 'seeked', 'canplay']) element.dispatchEvent(new Event(event));
     for (let i = 0; i < 20; i++) { now += 1000; if (!paused) element.currentTime++; tick(); }
     assert.equal(stalls, 1); assert.equal(ready, 0); assert.equal(progress, 0);
     now += 1000; element.currentTime++; tick();
@@ -134,5 +134,40 @@ test('audio and video without frame callbacks complete readiness on loaded data,
   element.dispatchEvent(new Event('loadedmetadata')); assert.equal(ready, 0);
   element.readyState = 2; element.dispatchEvent(new Event('loadeddata')); assert.equal(ready, 1);
   element.dispatchEvent(new Event('loadeddata')); assert.equal(ready, 1);
+  stop();
+});
+
+test('a legacy player recovers when a restoration seek drops readyState during the only loadeddata event', () => {
+  for (const event of ['seeked', 'canplay']) {
+    let source = '/copy.mp4', ready = 0, progress = 0;
+    const element = Object.assign(new EventTarget(), { currentTime: 0, readyState: 1, paused: true, ended: false, error: null as unknown, isConnected: true, seeking: true, getAttribute: () => source });
+    const start = () => watchPlaybackProgress(element as unknown as HTMLMediaElement, () => {}, () => { progress++; },
+      { now: () => 0, visible: () => true, every: () => () => {} }, { onFirstFrame: () => { ready++; } });
+    const stop = start();
+    for (const type of ['loadedmetadata', 'seeking', 'loadeddata', event]) element.dispatchEvent(new Event(type));
+    assert.equal(ready, 0);
+    element.seeking = false; element.readyState = 2;
+    source = '/retired.mp4'; element.dispatchEvent(new Event(event)); assert.equal(ready, 0);
+    source = '/copy.mp4'; element.error = { code: 3 }; element.dispatchEvent(new Event(event)); assert.equal(ready, 0);
+    element.error = null; element.dispatchEvent(new Event(event)); element.dispatchEvent(new Event(event));
+    assert.equal(ready, 1); assert.equal(progress, 1);
+    stop();
+    element.readyState = 1; const stopNext = start(); stopNext();
+    element.readyState = 2; element.dispatchEvent(new Event(event));
+    assert.equal(ready, 1); assert.equal(progress, 1);
+  }
+});
+
+test('a paused legacy player clears a stall when a slow seek finishes at the same position', () => {
+  let now = 0, tick = () => {}, stalls = 0, progress = 0, ready = 0;
+  const element = Object.assign(new EventTarget(), { currentTime: 0, readyState: 4, paused: true, ended: false, error: null, isConnected: true, seeking: false, getAttribute: () => '/copy.mp4' });
+  const stop = watchPlaybackProgress(element as unknown as HTMLMediaElement, () => { stalls++; }, () => { progress++; },
+    { now: () => now, visible: () => true, every: (callback) => { tick = callback; return () => {}; } }, { onFirstFrame: () => { ready++; } });
+  assert.equal(progress, 1); assert.equal(ready, 1);
+  element.seeking = true; element.readyState = 1; element.dispatchEvent(new Event('seeking'));
+  now += 21_000; tick(); assert.equal(stalls, 1);
+  element.readyState = 4; element.dispatchEvent(new Event('canplay')); assert.equal(progress, 1);
+  element.seeking = false; element.dispatchEvent(new Event('seeked')); element.dispatchEvent(new Event('canplay'));
+  assert.equal(progress, 2); assert.equal(ready, 1);
   stop();
 });

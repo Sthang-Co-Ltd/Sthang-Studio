@@ -69,10 +69,17 @@ export function watchPlaybackProgress(element: HTMLMediaElement, onStall: () => 
   };
   nextFrame();
   // Metadata and an advancing audio clock do not prove that video was presented.
-  // Older video implementations and audio use loadeddata as their readiness signal.
-  const loaded = () => { if (!hasFrames && element.readyState >= 2) presented(); };
-  element.addEventListener('loadeddata', loaded);
-  loaded();
+  // Restoring currentTime during loadedmetadata can leave the one loadeddata
+  // event at HAVE_METADATA. Recheck the same current-data threshold after
+  // the seek for audio and older players that cannot report presented frames.
+  const loaded = () => {
+    // A paused seek can finish at the same clock position after a stall.
+    const recoveredSeek = warned && element.paused && !element.seeking;
+    if ((!firstFrameSeen || recoveredSeek) && element.readyState >= 2) presented();
+  };
+  const readinessEvents = hasFrames ? [] : ['loadeddata', 'seeked', 'canplay'];
+  for (const event of readinessEvents) element.addEventListener(event, loaded);
+  if (!hasFrames) loaded();
   const reset = () => { lastProgress = scheduler.now(); lastTime = element.currentTime; };
   const events = ['play', 'pause', 'seeking', 'seeked', 'ratechange'];
   for (const event of events) element.addEventListener(event, reset);
@@ -104,7 +111,7 @@ export function watchPlaybackProgress(element: HTMLMediaElement, onStall: () => 
   return () => {
     disposed = true; stopTimer(); stopVisibility?.();
     if (frame !== undefined) video.cancelVideoFrameCallback(frame);
-    element.removeEventListener('loadeddata', loaded);
+    for (const event of readinessEvents) element.removeEventListener(event, loaded);
     for (const event of events) element.removeEventListener(event, reset);
   };
 }
