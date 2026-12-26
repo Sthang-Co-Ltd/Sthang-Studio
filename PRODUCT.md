@@ -175,6 +175,13 @@ Saved user presets intentionally contain the complete appearance. Scope is
 project-wide. Local appearance Undo/Redo covers one change or slider gesture;
 Reset look restores decoration without resetting the independent choices.
 
+In the development checkout, **Compare looks** uses one paused source frame
+and one settled native caption. The main preview temporarily suspends motion
+and word emphasis. Switching sides leaves the saved appearance untouched.
+Applying commits only the candidate decoration. Close, Escape and Apply return
+focus to Compare and resume ordinary playback only if the same player still
+owns the pause. A new seek, replay, cue or project takes precedence.
+
 Native Glow and Fade share the appearance recipe. Fade opacity derives from
 each original rounded caption interval, not split word/highlight events, and
 cannot leak between overlapping captions. Short fades remain bounded by the
@@ -435,6 +442,12 @@ the verified Download video result and disclose the persistence failure instead
 of presenting failed work that invites a duplicate render.
 
 ## Export checks and repair (source-only)
+
+Review counts flagged captions awaiting approval. Export counts distinct
+checks for the selected output across the current draft. Separate required
+fixes from suggestions, including caption checks, word timing and any previous
+layout advice. A single repair can explain multiple findings. Only offer a
+direct jump when the caption ID identifies a unique row.
 
 Export shows caption-specific issues with reasons, remedies and a direct editing
 path. Separate actual output blockers from editorial review suggestions. Preserve

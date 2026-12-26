@@ -337,9 +337,12 @@ Replay remains available outside Motion, including when Motion is closed.
 
 Keep three distinct choices: **Look**, **Motion**, and **Word emphasis**. Present
 six static labeled Look samples, a selected/Custom state, and **Reset look**.
-In **Compare looks**, name the Look under the still and check the displayed
-side. Reserve the filled accent for **Apply candidate**. Keep the Compare
-button visible when focus returns after Apply or Escape.
+In **Compare looks**, mark the main player **Preview only** and name the
+displayed Look. Compare both decorations on one paused frame with the same
+native caption and geometry. Label the small illustrative sample and keep
+long captions readable there. Keep both sides selectable alongside the
+temporary hold gesture. Reserve the filled accent for **Apply candidate**.
+Keep the Compare button visible when focus returns after Apply or Escape.
 Applying a Look changes decoration only. Retain full user presets separately and
 label the scope as all project captions. Samples are illustrative; the native
 video remains the final layout reference. Never animate the entire gallery.
@@ -477,6 +480,12 @@ editable elsewhere        not separately editable inside the MP4
 
 ### Export issue repair
 
+In the development checkout, the summary names the active output and
+separates blockers from suggestions. Show the suggestion breakdown by
+caption, word timing and previous layout. Put current blockers first, even
+when the list is paged. A single repair with several reasons counts once.
+Offer **Review captions** when a repeated ID prevents a precise jump.
+
 Keep **Check before export** inline in the Export workspace. Each issue states
 whether it blocks this output or is a review suggestion, shows caption text and
 timestamps, and offers a labeled **Go to caption** action. Overlap findings list
@@ -505,7 +514,7 @@ the actual download remains disabled. Plain SRT remains independently available.
 
 ### Review decisions
 
-The Review decision card shows the remaining count, the selected caption's
+The Review decision card counts unapproved flagged captions. It shows the selected caption's
 position and time range, its exact text, the reasons it was flagged, and the
 decision bar. **Edit text** uses the same focus and reveal behavior as **E** to
 open the selected caption's existing field in the list. The card reflects the
@@ -550,8 +559,11 @@ Start with neighbor protection and no ripple. **Allow overlaps** is explicit.
 **Move adjoining edge too** changes the shared transition of two captions, honors
 both timing locks, and undoes atomically. A prevented move explains the boundary.
 
-For word edits, keep the selected word name, Hear word, Start/End, and simple
-movement controls together. Untimed fields are only a local draft until **Apply
+When space permits, put Undo and Redo beside navigation and audition. Let the
+pair wrap together for longer labels. For word edits, give the selected word
+the only tab stop in its row. Keep its name, Hear word, Start/End and the
+edge nudges together. Put the playhead actions and step selector in
+**Playhead and nudge step**. Untimed fields are only a local draft until **Apply
 word timing**; tentative times require adjustment or **Confirm this word**.
 Corrected text is reconciled against a stable editing/composition basis so
 unfinished Khmer input cannot progressively destroy surrounding timing evidence.
