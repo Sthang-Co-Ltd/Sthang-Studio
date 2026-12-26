@@ -145,7 +145,9 @@ export function inputsFromLog(log, platform) {
   const fields = new Map();
   const invalid = { state: 'failed', reason: 'invalid input-provenance step' };
   for (const line of log.split(/\r?\n/)) {
-    const entry = /^([^\t]+\t([^\t]+))\t\S+ (.*)$/.exec(line);
+    // gh can preserve a UTF-8 BOM from each step log before its first timestamp.
+    // Consume it only at that boundary, never in a job, step or evidence field.
+    const entry = /^([^\t]+\t([^\t]+))\t\uFEFF?\S+ (.*)$/.exec(line);
     if (!entry) continue;
     const [, step, name, message] = entry;
     if (name !== 'Set up job') firstStep ??= step;
