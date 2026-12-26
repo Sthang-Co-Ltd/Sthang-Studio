@@ -1677,8 +1677,11 @@ export default function App() {
   const { active, selection, indices: captionIndexMap } = useCaptionSelection(draft, selectionAnchor, selectionEnd, playheadMs);
   const repeatedIds = useMemo(() => repeatedCaptionIds(draft, captionIndexMap), [draft, captionIndexMap]);
   const ambiguousSelection = repeatedIds.size > 0 && selection.ids.some(id => repeatedIds.has(id));
+  // Keep counting every pending row, but visit an ambiguous ID only once.
+  // Selecting a second occurrence by ID would just reopen the first one.
+  const reviewStops = useMemo(() => repeatedIds.size ? [...new Set(riskyIds)] : riskyIds, [repeatedIds, riskyIds]);
   const reviewPosition = useMemo(() => reviewMode || workspaceTool === 'review'
-    ? riskyIds.findIndex((id) => selection.idSet.has(id)) : -1, [reviewMode, workspaceTool, riskyIds, selection.idSet]);
+    ? reviewStops.findIndex((id) => selection.idSet.has(id)) : -1, [reviewMode, workspaceTool, reviewStops, selection.idSet]);
   const resolvedReviewCue = reviewMode && reviewPosition === -1 && selection.captions.length === 1
     && !selection.captions[0].approved && !issueMap.has(selection.captions[0].id) && riskyIds.length > 0;
   // Resume only a still-pending, unchanged cue during this editor visit.
@@ -2763,14 +2766,14 @@ export default function App() {
     if (!riskyIds.length) return;
     const nextIndex = reviewPosition + delta;
     // Keyboard navigation shares the disabled Previous/Skip boundaries.
-    if (nextIndex < 0 || nextIndex >= riskyIds.length) return;
+    if (nextIndex < 0 || nextIndex >= reviewStops.length) return;
     const trigger = document.activeElement;
     // Do not strand the keyboard on the body when Skip or Previous becomes disabled.
-    if ((nextIndex === riskyIds.length - 1 && trigger?.matches('.review-nav-actions [aria-keyshortcuts="S"]'))
+    if ((nextIndex === reviewStops.length - 1 && trigger?.matches('.review-nav-actions [aria-keyshortcuts="S"]'))
       || (nextIndex === 0 && trigger?.matches('.review-nav-actions button:first-child'))) {
       trigger.parentElement?.querySelector<HTMLButtonElement>('[aria-keyshortcuts="R"]:enabled')?.focus({ preventScroll: true });
     }
-    moveToReviewCaption(riskyIds[nextIndex], play);
+    moveToReviewCaption(reviewStops[nextIndex], play);
   };
   const shiftSelection = (delta: number) => {
     if (!selection.ids.length) return;
@@ -5542,7 +5545,7 @@ export default function App() {
             }}>
               <button onClick={() => selectRisk(-1)} disabled={reviewPosition <= 0}><ChevronUp size={15}/>{t('review.card.previous')}</button>
               <button onClick={replaySelection} disabled={!selection.captions.length} aria-keyshortcuts="R"><Play size={15}/>{t('review.card.replay')}<kbd className="review-keycap" aria-hidden="true">R</kbd></button>
-              <button onClick={() => selectRisk(1, profile?.preferences.autoPlayNextReview ?? true)} disabled={reviewPosition === riskyIds.length - 1} aria-keyshortcuts="S"><ChevronDown size={15}/>{t(resolvedReviewCue ? 'review.card.nextFlagged' : 'review.card.skip')}<kbd className="review-keycap" aria-hidden="true">S</kbd></button>
+              <button onClick={() => selectRisk(1, profile?.preferences.autoPlayNextReview ?? true)} disabled={reviewPosition === reviewStops.length - 1} aria-keyshortcuts="S"><ChevronDown size={15}/>{t(resolvedReviewCue ? 'review.card.nextFlagged' : 'review.card.skip')}<kbd className="review-keycap" aria-hidden="true">S</kbd></button>
               <label className="review-autoplay-toggle"><input type="checkbox" checked={profile?.preferences.autoPlayNextReview ?? true} onChange={(event) => void setAutoPlayNext(event.target.checked)}/>{t('review.card.autoPlayNext')}</label>
             </div>
             <div className="review-actions review-decision-actions">

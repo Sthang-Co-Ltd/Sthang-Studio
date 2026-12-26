@@ -70,7 +70,10 @@ export function ExportChecksPanel({ output, captions, issues: findings, onRepair
   // attribute a finding to a caption with its present approval status.
   const includesApproved = useMemo(() => issues.some((issue) => (issue.repair !== 'appearance' || issue.severity === 'blocker')
     && (issue.captionIndex !== undefined ? captions[issue.captionIndex].approved
-      : issue.captionIds.some((id) => captionsById.get(id)?.caption.approved))), [issues, captions, captionsById]);
+      : issue.captionIds.some((id) => {
+          const row = captionsById.get(id);
+          return row && !row.repeated && row.caption.approved;
+        }))), [issues, captions, captionsById]);
   useEffect(() => { if (blockers > 0) setIssuesExpanded(true); }, [blockers]);
 
   useLayoutEffect(() => {

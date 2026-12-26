@@ -192,6 +192,25 @@ for (const approved of [false, true]) test(`Review defers duplicate IDs to per-r
   expect(state.projects[0].captions[1]).toMatchObject({ text: second.text, approved, timingLocked: true });
 });
 
+test('Skip and Previous can cross a pair of pending legacy twins without changing the count', async ({ page }) => {
+  const state = await installFixture(page);
+  const [first, second, third] = state.projects[0].captions;
+  second.id = first.id;
+  third.timingQuality = 'low';
+  await openProject(page);
+  await enterReview(page);
+  await expect(review(page).locator('#review-remaining')).toContainText('3');
+  await decision(page, 'Skip').click();
+  await expect(cardText(page)).toHaveText(third.text);
+  await expect(decision(page, 'Skip')).toBeDisabled();
+  await decision(page, 'Previous').click();
+  await expect(cardText(page)).toHaveText(first.text);
+  await decision(page, 'Skip').press('s');
+  await expect(cardText(page)).toHaveText(third.text);
+  await expect(review(page).locator('#review-remaining')).toContainText('3');
+  expect(captionWrites(state)).toHaveLength(0);
+});
+
 test('row selection, approval, Skip, Previous and Undo show their current target', async ({ page }) => {
   const state = await installFixture(page);
   const captions = state.projects[0].captions;

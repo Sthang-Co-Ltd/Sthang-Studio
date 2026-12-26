@@ -117,6 +117,19 @@ test('a caption lost to video rounding blocks MP4 and MOV until repaired but kee
   await expect(layer).toBeEnabled();
 });
 
+for (const reversed of [false, true]) test(`legacy twins do not borrow approval from a different row (reversed: ${reversed})`, async ({ page }) => {
+  const state = await installFixture(page);
+  const project = state.projects[0];
+  project.transcript = null;
+  const rows = [{ text: 'Hello  there', approved: false }, { text: 'Welcome home', approved: true }];
+  if (reversed) rows.reverse();
+  project.captions = rows.map((row, index) => ({ ...row, id: 'legacy', startMs: 100 + index * 1800, endMs: 1700 + index * 1800 }));
+  await openProject(page);
+  await stage(page, 'export').click();
+  await expect(summary(page)).toContainText('1 caption check');
+  await expect(summary(page)).not.toContainText('Checks include approved captions.');
+});
+
 test('only a current layout blocker attributes overflow to an approved caption', async ({ page }) => {
   const state = await installFixture(page);
   const project = state.projects[0];
