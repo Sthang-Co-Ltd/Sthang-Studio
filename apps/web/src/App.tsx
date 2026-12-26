@@ -4807,6 +4807,12 @@ export default function App() {
   };
   const repairExportIssue = (target: ExportRepairTarget) => {
     if (!project || !projectScope.current.isCurrent(viewTicket)) return;
+    if (target.captionId && draftRef.current.filter(item => item.id === target.captionId).length > 1) {
+      // The file and video word-readiness shortcuts can also reach legacy
+      // projects. Never select an arbitrary row for a non-unique ID.
+      setNotice(t('export.checks.duplicateId'));
+      target = { kind: 'caption' };
+    }
     const caption = target.captionId ? draftRef.current.find((item) => item.id === target.captionId) : undefined;
     if (target.captionId && !caption) { setNotice(t('notices.transfer.exportIssueChanged')); return; }
     cancelPlayback();

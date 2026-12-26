@@ -148,7 +148,7 @@ export const editor: KhmerMessages<EnglishMessages['editor']> = {
     back: "ត្រឡប់ទៅទំព័រដើម",
     stages: "ដំណាក់កាលគម្រោង",
     captions: "អក្សររត់",
-    reviewTip: "ពិនិត្យអក្សររត់ដែលគួរផ្ទៀងផ្ទាត់",
+    reviewTip: "ពិនិត្យឃ្លាដែលបានសម្គាល់ និងមិនទាន់បានយល់ព្រម",
     review: "ពិនិត្យ",
     appearance: "រូបរាង",
     exportTip: "នាំចេញ SRT ឬវីដេអូមានអក្សររត់ពេញលេញ",

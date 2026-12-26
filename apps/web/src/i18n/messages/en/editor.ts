@@ -147,7 +147,7 @@ export const editor = {
     back: "Back to Home",
     stages: "Project stages",
     captions: "Captions",
-    reviewTip: "Review captions worth checking",
+    reviewTip: "Review flagged captions awaiting approval",
     review: "Review",
     appearance: "Appearance",
     exportTip: "Export SRT or a finished captioned video",
@@ -169,7 +169,7 @@ export const editor = {
     },
     noticeClear: "Captions are ready. Watch them on the video, then export when you're happy.",
     flagged: {
-      one: "{count} caption need a quick check in Review afterwards.",
+      one: "{count} caption needs a quick check in Review afterwards.",
       other: "{count} captions need a quick check in Review afterwards.",
     },
     label: "Captions ready",

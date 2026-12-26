@@ -15,10 +15,14 @@
 .export-graphite .export-mode-switch button[aria-pressed=true] small { color: var(--text); }
 .export-graphite .export-mode-switch button:hover:not(:disabled) { border-color: var(--stroke); }
 .export-graphite :is(.export-checks, .export-section, .export-finalize) { margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
-.export-graphite .export-checks-head { display: flex; align-items: flex-start; flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; }
-.export-graphite .export-checks-head > div { flex: 1 1 130px; min-width: 0; }
-.export-graphite .export-checks-head h3 { color: var(--export-heading); }
-.export-graphite .export-checks-head p { margin: 3px 0 0; color: var(--export-text); }
+.export-graphite .export-checks-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; }
+.export-graphite .export-checks-head h3 { min-width: 0; color: var(--export-heading); }
+.export-graphite .export-check-summary { grid-column: 1 / -1; }
+.export-graphite .export-support-recheck { grid-area: 1 / 2; }
+@container studio-export (max-width: 300px) {
+  .export-graphite .export-checks-head { display: flex; flex-direction: column; align-items: stretch; }
+  .export-graphite .export-support-recheck { margin-top: 8px; }
+}
 .export-graphite .export-checks .export-support-recheck { align-self: flex-start; min-height: 34px; padding: 6px 9px; background: #22252a; border-color: #414750; color: var(--export-text); }
 .export-graphite .export-layout-check { margin-top: 8px; padding: 8px 0 0; border: 0; border-top: 1px solid var(--export-line); border-radius: 0; background: transparent; flex-direction: column; align-items: stretch; }
 .export-graphite .export-layout-check > button { align-self: flex-start; }

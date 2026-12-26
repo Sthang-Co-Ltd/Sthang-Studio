@@ -1,6 +1,8 @@
 .export-checks{margin-top:18px;padding-top:16px;border-top:1px solid var(--line);font-size:13px;line-height:1.5}
 .export-checks-head h3{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;color:var(--text,#e5e8ec)}
-.export-checks-head p{margin:5px 0 12px;color:var(--muted)}
+.export-check-summary{margin-top:4px;font-variant-numeric:tabular-nums;text-wrap:balance}
+.export-check-summary p{margin:0;color:var(--export-text,var(--muted))}
+.export-check-summary p:first-child{color:var(--export-heading,var(--text));font-weight:600}
 .export-check-save{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border-left:3px solid var(--warning-rule);background:#1b1710;color:#e6c97b}
 .export-layout-check{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px;background:#13171c;border:1px solid var(--line);border-radius:9px}
 .export-layout-check>div{display:flex;flex-direction:column;gap:4px;min-width:0}

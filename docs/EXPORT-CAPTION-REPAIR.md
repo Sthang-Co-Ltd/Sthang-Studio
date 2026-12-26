@@ -6,7 +6,7 @@ The product manifest and release record contain the verified publication evidenc
 ## Workflow
 
 1. Open **Export** and select the intended output.
-2. Read **Check before export** and open **View captions to review**. Each issue explains its effect on that output,
+2. Read **Check before export** and expand the list of issues. Each issue explains its effect on that output,
    identifies the caption by number, text and time, and suggests a correction.
    Blockers open automatically. Long lists have Previous issues and Next issues controls.
 3. For video or styled ASS, choose **Check layout** to measure the whole draft at
@@ -20,6 +20,24 @@ The product manifest and release record contain the verified publication evidenc
 
 Finish export review dismisses the return affordance. Temporary choices are scoped
 to this editor visit and source. Switching project or media resets them.
+
+## Reading the counts in the development checkout
+
+**Review** counts flagged captions still awaiting approval. **Check before
+export** checks the live draft for the selected output, including approved
+captions. Open **View export suggestions** or **View export issues**. Each row
+counts once, even when it lists several reasons or a pair of overlapping
+captions. A caption can need a wording check and a separate word timing check.
+
+Blockers come first. Only suggestions contribute to the breakdown of caption
+checks, word timing checks and previous layout findings. Recheck the layout
+after an edit to see which findings still apply. In older drafts where several
+captions share an ID, **Review captions** opens the list so you can identify
+the right line by its time.
+
+MP4 needs at least one caption with text. A blank row among other usable
+captions is a suggestion for video and a blocker for SRT. File checks still
+use the selected format’s own timing and text rules.
 
 ## What blocks an output
 

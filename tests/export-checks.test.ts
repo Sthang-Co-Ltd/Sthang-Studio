@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_CAPTION_APPEARANCE, buildCaptionWordTiming, captionFileBlockers, resolveCaptionWordTiming, serializeCaptionFile, type CaptionSegment } from '../packages/shared/src/index.js';
-import { buildExportCaptionIssues, exportLayoutKey } from '../apps/web/src/export-checks.js';
-import { analyzeCaptions } from '../apps/web/src/review.js';
+import { buildExportCaptionIssues, exportLayoutKey, groupExportChecks } from '../apps/web/src/export-checks.js';
+import { analyzeCaptions, deriveCaptionReview } from '../apps/web/src/review.js';
 import { createExportWorkspaceSession } from '../apps/web/src/export-session.js';
 
 const caption = (id: string, text = 'ខ្មែរកម្ពុជា', startMs = 100, endMs = 1500): CaptionSegment => ({ id, text, startMs, endMs });
@@ -10,6 +10,116 @@ const appearance = { ...DEFAULT_CAPTION_APPEARANCE };
 function issues(captions: CaptionSegment[], format: Parameters<typeof buildExportCaptionIssues>[0]['format'], look = appearance) {
   return buildExportCaptionIssues({ captions, format, appearance: look, reviewIssues: analyzeCaptions(captions, []), durationMs: 5000 });
 }
+
+test('Review counts pending flagged captions while Export counts checks for this output', () => {
+  const captions = [
+    { ...caption('first', 'កម្ពុជា CapCut', 100, 1000), timingQuality: 'low' as const },
+    { ...caption('second', 'ខ្មែររបស់យើង', 1200, 2200), timingQuality: 'low' as const },
+    caption('third', 'Third caption', 2400, 3300),
+  ];
+  const highlighted = { ...appearance, highlightMode: 'word' as const };
+  const review = deriveCaptionReview(captions, []);
+  assert.deepEqual(review.queueIds, ['first', 'second']);
+  assert.ok(review.issues[0].reasons.length > 1);
+  const check = (format: Parameters<typeof issues>[1], look: typeof appearance = highlighted) =>
+    groupExportChecks(issues(captions, format, look));
+  for (const format of ['video', 'ass', 'bundle'] as const) {
+    const result = check(format);
+    assert.equal(result.issues.length, 5);
+    assert.deepEqual(result.counts, { blockers: 0, captions: 2, words: 3, previousLayout: 0 });
+  }
+  for (const format of ['srt', 'vtt', 'ttml', 'data'] as const) {
+    assert.deepEqual(check(format).counts, { blockers: 0, captions: 2, words: 0, previousLayout: 0 });
+  }
+  assert.deepEqual(check('video', appearance).counts, check('srt').counts);
+  assert.deepEqual(check('word-srt').counts, { blockers: 3, captions: 2, words: 0, previousLayout: 0 });
+  captions[0].approved = true;
+  assert.deepEqual(deriveCaptionReview(captions, []).queueIds, ['second']);
+  assert.equal(check('video').counts.captions, 2, 'weak timing still merits an export check after approval');
+  const info = [caption('name', 'AI')];
+  assert.deepEqual(deriveCaptionReview(info, []).queueIds, ['name']);
+  assert.deepEqual(groupExportChecks(issues(info, 'srt')).counts, { blockers: 0, captions: 0, words: 0, previousLayout: 0 });
+});
+
+test('a stale word track has one repair with both diagnostics, even if the format also needs usable words', () => {
+  const cue = caption('stale', 'corrected');
+  cue.wordTiming = { version: 1, text: 'stale', words: [
+    { id: 'one', startOffset: 0, endOffset: 5, startMs: 100, endMs: 900, source: 'manual' },
+  ] };
+  for (const format of ['word-srt', 'word-vtt', 'ass', 'bundle'] as const) {
+    const raw = issues([cue], format, { ...appearance, highlightMode: 'word' });
+    const snapshot = structuredClone(raw);
+    const result = groupExportChecks(raw);
+    assert.deepEqual(result.counts, { blockers: 1, captions: 0, words: 0, previousLayout: 0 });
+    assert.equal(result.issues.length, 1);
+    const [blocker] = result.issues;
+    assert.equal(blocker.repair, 'word-timing');
+    assert.equal(blocker.severity, 'blocker');
+    assert.match(blocker.reasons.join(' '), /cannot be archived/);
+    assert.match(blocker.reasons.join(' '), /different caption text/);
+    assert.equal(blocker.reasonMessages?.length, blocker.reasons.length);
+    assert.deepEqual(raw, snapshot);
+  }
+  const marked: CaptionSegment = { ...cue, wordTiming: { ...cue.wordTiming, evidence: 2 } };
+  const { issues: [blocked] } = groupExportChecks(issues([marked], 'word-vtt'));
+  assert.equal(blocked.reasons.filter((reason) => reason.includes('different caption text')).length, 1);
+  assert.equal(blocked.reasonMessages?.at(-1)?.key, 'export.issue.wordFilesRequireTiming');
+});
+
+test('a file blocker does not repeat as the same suggestion or hide a separate check', () => {
+  const blank = caption('blank', '');
+  assert.deepEqual(groupExportChecks(issues([blank], 'srt')).counts, { blockers: 1, captions: 0, words: 0, previousLayout: 0 });
+  assert.deepEqual(groupExportChecks(issues([blank], 'video')).counts, { blockers: 1, captions: 0, words: 0, previousLayout: 0 });
+  const two = [blank, caption('another', '  ', 1750, 3000)];
+  assert.deepEqual(groupExportChecks(issues(two, 'video')).counts, { blockers: 1, captions: 0, words: 0, previousLayout: 0 });
+  assert.equal(groupExportChecks(issues(two, 'srt')).counts.blockers, 2);
+  const mixed = [blank, caption('usable', 'Hello', 1750, 3000)];
+  assert.deepEqual(groupExportChecks(issues(mixed, 'video')).counts, { blockers: 0, captions: 1, words: 0, previousLayout: 0 });
+  for (const format of ['srt', 'video'] as const) assert.equal(groupExportChecks(issues([], format)).counts.blockers, 1);
+  const late = { ...caption('late', 'late', 4500, 5500), timingQuality: 'low' as const };
+  const result = groupExportChecks(buildExportCaptionIssues({ captions: [late], reviewIssues: analyzeCaptions([late], [], undefined, 5000),
+    durationMs: 5000, appearance, format: 'srt' }));
+  assert.deepEqual(result.counts, { blockers: 1, captions: 1, words: 0, previousLayout: 0 });
+  assert.deepEqual(result.issues[1].reasons, ['Timing may be off']);
+  const overByTenMs = [caption('slightly-late', 'Hello', 4000, 5010)];
+  assert.deepEqual(deriveCaptionReview(overByTenMs, [], undefined, 5000).queueIds, []);
+  assert.equal(groupExportChecks(issues(overByTenMs, 'srt')).counts.blockers, 1);
+});
+
+test('extracting file and overlap problems does not promote informational names to advice', () => {
+  const late = [caption('late', 'AI', 4000, 5100)];
+  const reviewIssues = analyzeCaptions(late, [], undefined, 5000);
+  const flagged = buildExportCaptionIssues({ captions: late, format: 'srt', durationMs: 5000, appearance, reviewIssues });
+  assert.deepEqual(groupExportChecks(flagged).counts, { blockers: 1, captions: 0, words: 0, previousLayout: 0 });
+  const pair = [caption('prev', 'Hello', 0, 1200), caption('next', 'AI', 1100, 2400)];
+  assert.deepEqual(issues(pair, 'video').map(issue => issue.id), ['overlap:prev:next']);
+  const repeated = [...pair, caption('other', 'Wave', 2700, 3700), caption('next', 'Back', 3900, 4800)];
+  assert.deepEqual(issues(repeated, 'video').map(issue => issue.captionIds), [['prev', 'next']]);
+});
+
+test('word repairs belong to individual rows even when a legacy ID repeats', () => {
+  const missing = caption('same', 'first', 100, 1200);
+  const stale = caption('same', 'second', 1400, 2200);
+  stale.wordTiming = { version: 1, text: 'stale', words: [
+    { id: 'w', startOffset: 0, endOffset: 5, startMs: 1440, endMs: 1910, source: 'manual' },
+  ] };
+  for (const first of [missing, { ...missing, wordTiming: stale.wordTiming }]) {
+    const result = groupExportChecks(issues([first, stale], 'word-srt'));
+    assert.equal(result.counts.blockers, 2);
+    assert.deepEqual(result.issues.map(({ captionIndex }) => captionIndex), [0, 1]);
+    assert.equal(result.issues[0].reasons.some((text) => text.includes('cannot be archived')), Boolean(first.wordTiming));
+    assert.match(result.issues[1].reasons.join(' '), /cannot be archived/);
+  }
+});
+
+test('a current blocker stays ahead of a full page of previous layout suggestions', () => {
+  const [blocker] = issues([caption('blank', '')], 'ass');
+  const previous = Array.from({ length: 8 }, (_, i) => ({ ...blocker, id: 'layout:previous:' + i,
+    severity: 'advisory' as const, repair: 'appearance' as const }));
+  const result = groupExportChecks([...previous, blocker]);
+  assert.deepEqual(result.issues, [blocker, ...previous]);
+  assert.deepEqual(result.counts, { blockers: 1, captions: 0, words: 0, previousLayout: 8 });
+});
 
 test('readability and weak timing remain advisory while invalid caption files identify blockers', () => {
   const captions = [{ ...caption('first'), timingQuality: 'low' as const }, caption('empty', '', 1600, 2200), caption('late', 'past source', 4500, 5500)];
@@ -25,6 +135,8 @@ test('readability and weak timing remain advisory while invalid caption files id
 test('overlap review links both exact captions and keeps other reasons on their own caption', () => {
   const captions = [caption('long-a', 'first', 0, 3000), { ...caption('short-b', 'second', 2000, 2600), timingQuality: 'low' as const }];
   const result = issues(captions, 'video');
+  assert.deepEqual(deriveCaptionReview(captions, []).queueIds, ['short-b']);
+  assert.deepEqual(groupExportChecks(result).counts, { blockers: 0, captions: 2, words: 0, previousLayout: 0 });
   const overlap = result.find((issue) => issue.id.startsWith('overlap:'))!;
   assert.deepEqual(overlap.captionIds, ['long-a', 'short-b']);
   assert.equal(overlap.repair, 'timing');

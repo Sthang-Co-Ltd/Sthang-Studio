@@ -45,7 +45,7 @@ test('Caption handoff and restore retain English guidance, options and number ag
   assert.equal(translate('en', 'export.handoff.started', { format: 'SRT' }), 'SRT download started.');
   assert.equal(translatePlural('en', 'export.handoff.wordReadiness', 2, { ready: 1 }),
     '1 of 2 captions with text ready for word-timed export.');
-  assert.equal(translatePlural('en', 'export.handoff.needWordReview', 1), '1 caption need word timing review');
+  assert.equal(translatePlural('en', 'export.handoff.needWordReview', 1), '1 caption needs word timing review');
   assert.equal(translate('en', 'export.restore.title'), 'Review caption import');
   assert.equal(translatePlural('en', 'export.restore.replaceSummary', 1, { incoming: 4 }),
     'Replace 1 current caption with 4 from this file. Your video, audio, and appearance stay unchanged.');
@@ -57,9 +57,10 @@ test('Export checks preserve English findings, repair instructions and paging', 
   assert.equal(translate('en', 'export.checks.goToCaption', { position: 3 }), 'Go to caption 3');
   assert.equal(translate('en', 'export.checks.pageRange', { start: 9, end: 16, total: 17 }), '9–16 of 17');
   assert.equal(translate('en', 'export.checks.countsWithSuggestions', {
+    output: 'SRT',
     blockers: translatePlural('en', 'export.checks.blockerCount', 1),
     suggestions: translatePlural('en', 'export.checks.suggestionCount', 2),
-  }), '1 blocker · 2 review suggestions.');
+  }), 'SRT · 1 blocker · 2 suggestions');
   const captions: CaptionSegment[] = [
     { id: 'first', text: 'Earlier caption', startMs: 0, endMs: 1500 },
     { id: 'second', text: 'Later caption', startMs: 1000, endMs: 2000, timingQuality: 'low' },
