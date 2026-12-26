@@ -10,7 +10,7 @@ In Appearance, open Compare looks to see your caption on the same paused frame. 
 Candidate, then apply the look or leave your saved appearance untouched.
 
 In Fine timing, open Word timing and select a word. Use Left or Right to move between words and see their times.
-Drag a caption edge to see its new time and how far it moved. Press Escape to cancel the adjustment.
+Switch to Caption edges, then drag an edge to see its new time and how far it moved. Press Escape to cancel the adjustment.
 
 On older browsers, Studio now clears the restarting message when a compatible preview is ready after a seek.
 
