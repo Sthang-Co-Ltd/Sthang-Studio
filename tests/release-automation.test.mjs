@@ -496,6 +496,26 @@ test('the latest attempt must have finished before the acting step and publicati
   assert.deepEqual(f.mutations, []);
 });
 
+test('GitHub step log byte-order marks preserve the first group and all evidence checks', async (t) => {
+  const f = await fixture(t);
+  for (const platform of defined) {
+    const expected = f.expected(platform);
+    const withMarkers = (log) => log.replace(/\t(2026-\S+ ##\[group\])/g, '\t\uFEFF$1');
+    const log = withMarkers(inputLog(platform, expected));
+    assert.ok(log.includes(provenanceStep + '\t\uFEFF2026-'));
+    assert.deepEqual(inputsFromLog(log, platform), { state: 'verified', inputs: expected });
+    const historical = withMarkers(inputLog(platform, expected, true));
+    assert.equal(inputsFromLog(historical, platform).state, 'unverifiable');
+    const duplicate = withMarkers(logGroup(platform, expected));
+    assert.equal(inputsFromLog(historical + '\n' + duplicate, platform).state, 'failed');
+    assert.equal(inputsFromLog(log + '\n' + duplicate, platform).state, 'failed');
+    assert.equal(inputsFromLog(log.replace(/.*STUDIO_RECOVERY_SHA256:.*/, ''), platform).state, 'failed');
+    assert.equal(inputsFromLog(log.replace('STUDIO_OTA_SHA256: ', 'STUDIO_OTA_SHA256: \uFEFF'), platform).state, 'failed');
+    const mismatch = { ...expected, ota_sha256: 'f'.repeat(64) };
+    assert.deepEqual(inputsFromLog(withMarkers(inputLog(platform, mismatch)), platform), { state: 'verified', inputs: mismatch });
+  }
+});
+
 test('reads only the first env block in the first pre-checkout provenance group', async (t) => {
   const f = await fixture(t);
   const missing = { state: 'unverifiable', reason: 'workflow predates the input-provenance step' };
