@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { CaptionRenderState } from '@kcs/shared';
 import { captionPreviewPaintKey, captionPreviewStateIndex } from '../apps/web/src/caption-preview-plan.js';
 import { estimateNativePreviewLatencyMs, NATIVE_PREVIEW_CATCHUP_MARGIN_MS, NATIVE_PREVIEW_CATCHUP_MAX_LEAD_MS,
-  nativePreviewCatchupTimeoutMs, planNativePreviewBatch, planNativePreviewCatchup, retainNativePreviewPrefetch,
+  expiredNativePreviewCurrent, nativePreviewCatchupTimeoutMs, planNativePreviewBatch, planNativePreviewCatchup, retainNativePreviewPrefetch,
   shouldRequestNativePreviewCatchup } from '../apps/web/src/native-preview-scheduler.js';
 
 const paints: CaptionRenderState[] = Array.from({ length: 9 }, (_, index) => ({
@@ -183,6 +183,20 @@ test('150 ms renders can prepare an exact future 100 ms word instead of only exp
   assert.equal(catchup.states[0].paintKey, paints[4].paintKey, 'arrival is cached under its own exact future word identity');
 });
 
+
+test('a current paint expiring between deadline recovery and fetch yields to the live word', () => {
+  const timeline = paints.map((item) => ({ ...item, atMs: item.atMs + 1600, endMs: item.endMs + 1600 }));
+  const plan = (ms: number) => planNativePreviewBatch(timeline, captionPreviewStateIndex(timeline, ms), new Set(), true, false)!;
+  const [target] = plan(1699.372).states;
+  assert.equal(target.atMs, 1600);
+  assert.equal(expiredNativePreviewCurrent(timeline, target, 1699.999), false);
+  assert.equal(expiredNativePreviewCurrent(timeline, target, 1700), true);
+  assert.equal(expiredNativePreviewCurrent(timeline, target, 1700.094), true);
+  assert.equal(plan(1700.094).states[0].atMs, 1700);
+  assert.equal(expiredNativePreviewCurrent(timeline, target, 2500), true, 'past the last word');
+  assert.equal(expiredNativePreviewCurrent(timeline, target, 1700, (item) => item.key), false,
+    'an unchanged paint identity across intervals remains useful');
+});
 
 test('catch-up lifetime is a bounded wall-time deadline adjusted for playback rate', () => {
   assert.equal(nativePreviewCatchupTimeoutMs(400, 150, 1), 350);

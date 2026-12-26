@@ -72,14 +72,25 @@ test('static Looks can replay, stop and replay again using cached native frames'
   const before = openingRequests();
   const replay = page.getByRole('button', { name: 'Replay effect', exact: true });
   await expect(replay).toBeEnabled();
+  // A loaded runner can spend the whole 1.04 s replay locating and clicking
+  // Stop. Give that real click time, then let the second replay finish at 1x.
+  const video = page.locator('video');
+  await video.evaluate((element: HTMLVideoElement) => { element.playbackRate = 0.25; });
   await replay.click();
   await expect(page.getByRole('button', { name: 'Stop replay', exact: true })).toBeVisible();
   await expect.poll(() => page.locator('video').evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
   await page.getByRole('button', { name: 'Stop replay', exact: true }).click();
   await expect.poll(() => page.locator('video').evaluate((video: HTMLVideoElement) => video.paused)).toBe(true);
+  const stoppedAt = await video.evaluate((element: HTMLVideoElement) => {
+    element.playbackRate = 1;
+    return element.currentTime;
+  });
   await replay.click();
   await expect.poll(() => page.locator('video').evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
   await expect.poll(() => page.locator('video').evaluate((video: HTMLVideoElement) => video.paused)).toBe(true);
+  const endSeconds = (state.projects[0].captions[0].endMs + 120) / 1000;
+  expect(stoppedAt, 'Stop must pause the first replay before the natural endpoint').toBeLessThan(endSeconds);
+  expect(await video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeCloseTo(endSeconds, 3);
   expect(openingRequests()).toBe(before);
 });
 
