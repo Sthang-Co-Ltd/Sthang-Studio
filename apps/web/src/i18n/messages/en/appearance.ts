@@ -173,6 +173,7 @@ export const appearanceMessages = {
     applyCandidate: "Apply candidate",
     previewOnly: "Preview only",
     switchTemporarily: "Hold to switch",
+    emptyCaption: "Select a caption with text to compare looks.",
     previewFailed: "Couldn’t show this look in the player. Close comparison and try again.",
     previewOverflow: "This caption doesn’t fit. Close comparison and reduce the text size or shorten the caption.",
     previewFont: "This font is unavailable. Close comparison and choose an available font.",

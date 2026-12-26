@@ -66,7 +66,9 @@ export function ExportChecksPanel({ output, captions, issues: findings, onRepair
     counts.words && tn('export.checks.wordChecks', counts.words),
     counts.previousLayout && tn('export.checks.previousLayout', counts.previousLayout),
   ].filter(Boolean).join(' · ');
-  const includesApproved = useMemo(() => issues.some((issue) => issue.repair !== 'appearance'
+  // A previous layout describes an older draft. Only current checks can
+  // attribute a finding to a caption with its present approval status.
+  const includesApproved = useMemo(() => issues.some((issue) => (issue.repair !== 'appearance' || issue.severity === 'blocker')
     && (issue.captionIndex !== undefined ? captions[issue.captionIndex].approved
       : issue.captionIds.some((id) => captionsById.get(id)?.caption.approved))), [issues, captions, captionsById]);
   useEffect(() => { if (blockers > 0) setIssuesExpanded(true); }, [blockers]);

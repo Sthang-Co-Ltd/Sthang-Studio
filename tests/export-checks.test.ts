@@ -257,6 +257,31 @@ test('serializer-specific text and timestamp failures are actionable without blo
   assert.ok(!issues(ass, 'srt').some((issue) => issue.severity === 'blocker'));
 });
 
+test('video checks follow the rounded render clock while SRT keeps millisecond timing', () => {
+  const tiny = { ...caption('tiny', 'Hello', 101, 104), approved: true };
+  const original = structuredClone(tiny);
+  const blocked = (cues: CaptionSegment[]) => issues(cues, 'video').filter(issue => issue.severity === 'blocker');
+  const result = blocked([tiny]);
+  assert.equal(result.length, 1);
+  assert.equal(result[0].repair, 'timing');
+  assert.deepEqual(result[0].captionIds, ['tiny']);
+  assert.equal(result[0].reasonMessages?.[0]?.key, 'export.issue.videoTiming');
+  const suggestions = issues([tiny], 'video').filter(issue => issue.severity === 'advisory');
+  assert.deepEqual(suggestions.map(issue => issue.reasons), [['Too fast to read']],
+    'keep the independent reading-speed check without counting the short duration twice');
+  assert.equal(groupExportChecks(issues([tiny], 'srt')).counts.blockers, 0);
+  assert.match(serializeCaptionFile({ captions: [tiny] }, 'srt').text, /00:00:00,101 --> 00:00:00,104/);
+  assert.deepEqual(tiny, original);
+
+  // Both spans last 3 ms. Only the second crosses a rounding boundary.
+  assert.deepEqual(blocked([{ ...tiny, startMs: 102, endMs: 105 }]), []);
+  const blank = caption('blank', '   ', 101, 104);
+  assert.deepEqual(blocked([blank, caption('normal', 'Hello', 300, 1500)]), []);
+  const repeated = blocked([tiny, { ...tiny, startMs: 111, endMs: 114 }]);
+  assert.deepEqual(repeated.map(issue => issue.captionIndex), [0, 1]);
+  assert.equal(new Set(repeated.map(issue => issue.id)).size, 2);
+});
+
 test('portable file size is a global blocker below the allowed caption and word counts', () => {
   const text = Array(5000).fill('a').join(' ');
   const captions: CaptionSegment[] = Array.from({ length: 6 }, (_, index) => ({

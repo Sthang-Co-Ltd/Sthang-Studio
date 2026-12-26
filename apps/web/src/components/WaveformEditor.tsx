@@ -272,8 +272,11 @@ export function WaveformEditor({
   const maxViewStartMs = Math.max(0, durationMs - viewDurationMs);
   const editLimitMs = mediaDurationMs && Number.isFinite(mediaDurationMs)
     ? (durationMs ? Math.min(durationMs, mediaDurationMs) : mediaDurationMs) : durationMs;
-  const editingDisabled = !selectedCaption || Boolean(selectedCaption.timingLocked) || !editLimitMs;
-  const editReason = selectedCaption?.timingLocked ? t('timing.locked')
+  const preparedTiming = useMemo(() => prepareCaptionTiming(captions, editLimitMs), [captions, editLimitMs]);
+  const { repeatedIds } = preparedTiming;
+  const ambiguous = Boolean(selectedCaption && repeatedIds.has(selectedCaption.id));
+  const editingDisabled = !selectedCaption || ambiguous || Boolean(selectedCaption.timingLocked) || !editLimitMs;
+  const editReason = ambiguous ? t('export.checks.duplicateId') : selectedCaption?.timingLocked ? t('timing.locked')
     : !editLimitMs ? t('timing.waveform.waitForAudio') : '';
   const editableWords = useMemo(() => {
     if (!currentCaption) return [];
@@ -287,15 +290,20 @@ export function WaveformEditor({
   const wordAttention = useMemo(() => currentCaption ? highlightAttention(currentCaption) : 'needs-attention', [currentCaption]);
   const markedWordTiming = hasWordTimingEvidence(currentCaption?.wordTiming);
   const selectedWord = editableWords.find((word) => word.id === selectedWordId) || editableWords[0];
-  const captionEdges = useMemo<WaveformEdgeTarget[]>(() => captions.flatMap((caption) => caption.timingLocked ? [] : [
-    { ownerId: caption.id, edge: 'start' as const, timeMs: caption.startMs, selected: selected.has(caption.id) },
-    { ownerId: caption.id, edge: 'end' as const, timeMs: caption.endMs, selected: selected.has(caption.id) },
-  ]), [captions, selected]);
+  const canShare = (other?: CaptionSegment) => Boolean(other && !other.timingLocked && !repeatedIds.has(other.id));
+  const captionEdges = useMemo<WaveformEdgeTarget[]>(() => captions.flatMap((caption) => {
+    if (caption.timingLocked || repeatedIds.has(caption.id)) return [];
+    const limits = preparedTiming.limits.get(caption.id);
+    const owner = { ownerId: caption.id, selected: selected.has(caption.id) };
+    return [
+      ...(!sharedBoundary || canShare(limits?.previous) ? [{ ...owner, edge: 'start' as const, timeMs: caption.startMs }] : []),
+      ...(!sharedBoundary || canShare(limits?.next) ? [{ ...owner, edge: 'end' as const, timeMs: caption.endMs }] : []),
+    ];
+  }), [captions, selected, sharedBoundary, preparedTiming]);
   const wordEdges = useMemo<WaveformEdgeTarget[]>(() => selectedCaption?.timingLocked ? [] : editableWords.flatMap((word) => word.startMs === null || word.endMs === null ? [] : [
     { ownerId: word.id, edge: 'start' as const, timeMs: word.startMs, selected: word.id === selectedWord?.id },
     { ownerId: word.id, edge: 'end' as const, timeMs: word.endMs, selected: word.id === selectedWord?.id },
   ]), [editableWords, selectedCaption?.timingLocked, selectedWord?.id]);
-  const preparedTiming = useMemo(() => prepareCaptionTiming(captions, editLimitMs), [captions, editLimitMs]);
   const neighbourLimits = preparedTiming.limits.get(selectedCaption?.id || '')
     || { lower: 0, upper: editLimitMs, previous: undefined, next: undefined };
   useLayoutEffect(() => {
@@ -317,7 +325,7 @@ export function WaveformEditor({
       return {
         min: edge === 'start' ? (other?.startMs ?? 0) + 40 : currentCaption.startMs + 40,
         max: edge === 'start' ? currentCaption.endMs - 40 : (other?.endMs ?? editLimitMs) - 40,
-        blocked: !other || Boolean(other.timingLocked),
+        blocked: !canShare(other),
       };
     }
     return {
@@ -329,6 +337,7 @@ export function WaveformEditor({
   const edgeReason = (edge: 'start' | 'end') => {
     if (editingDisabled || drag || !edgeBounds(edge).blocked) return '';
     const other = edge === 'start' ? neighbourLimits.previous : neighbourLimits.next;
+    if (other && repeatedIds.has(other.id)) return t('export.checks.duplicateId');
     return other ? t('timing.waveform.adjoiningLocked')
       : edge === 'start' ? t('timing.waveform.noPreviousCaption') : t('timing.waveform.noNextCaption');
   };
@@ -652,14 +661,16 @@ export function WaveformEditor({
       const x1 = timeToX(caption.startMs);
       const x2 = timeToX(caption.endMs);
       const isSelected = selected.has(caption.id);
-      const editable = isSelected && editMode === 'caption' && !caption.timingLocked;
+      const editable = isSelected && editMode === 'caption' && !caption.timingLocked && !repeatedIds.has(caption.id);
       ctx.fillStyle = isSelected ? 'rgba(137,167,202,.25)' : caption.approved ? 'rgba(87,190,132,.08)' : 'rgba(126,138,154,.055)';
       ctx.fillRect(x1, 142, Math.max(2, x2 - x1), 32);
       ctx.strokeStyle = caption.timingLocked ? '#e7b95d' : editable ? '#d7ff4f' : isSelected ? '#aeb6c0' : '#48505b';
       ctx.lineWidth = isSelected ? 2 : 1;
       ctx.strokeRect(x1 + 0.5, 142.5, Math.max(1, x2 - x1 - 1), 31);
       if (editable) {
+        const limits = preparedTiming.limits.get(caption.id);
         for (const x of [x1, x2]) {
+          if (sharedBoundary && !canShare(x === x1 ? limits?.previous : limits?.next)) continue;
           ctx.fillStyle = '#d7ff4f';
           ctx.fillRect(x - 4, 139, 8, 38);
           ctx.strokeStyle = 'rgba(215,255,79,.55)';
@@ -706,7 +717,7 @@ export function WaveformEditor({
         ctx.strokeStyle = tentative ? '#f0c179' : activeWord ? '#d7ff4f' : '#8d9aa9';
         ctx.lineWidth = activeWord ? 2 : 1;
         ctx.strokeRect(x1 + .5, 100.5, Math.max(1, x2 - x1 - 1), 32);
-        if (activeWord && !currentCaption.timingLocked && !validCandidate) for (const x of [x1, x2]) {
+        if (activeWord && !currentCaption.timingLocked && !ambiguous && !validCandidate) for (const x of [x1, x2]) {
           ctx.fillStyle = '#d7ff4f'; ctx.fillRect(x - 4, 98, 8, 36);
         }
         ctx.save();
@@ -718,7 +729,7 @@ export function WaveformEditor({
       }
     }
 
-  }, [timingDock, width, durationMs, loading, memoryKey, mode, spectrum, peaks, viewStartMs, viewDurationMs, viewEndMs, drawnCaptions, tokens, selected, currentCaption, editMode, showReferenceWords, selectedWord?.id, validCandidate]);
+  }, [timingDock, width, durationMs, loading, memoryKey, mode, spectrum, peaks, viewStartMs, viewDurationMs, viewEndMs, drawnCaptions, tokens, selected, currentCaption, editMode, showReferenceWords, selectedWord?.id, validCandidate, sharedBoundary, preparedTiming, ambiguous]);
 
   // The moving cursor has its own transparent layer; it never invalidates the
   // expensive waveform/spectrum, word anchors, or caption background drawing.
@@ -775,7 +786,7 @@ export function WaveformEditor({
     let next: WaveformHover | null = null;
     if (editMode === 'words' && y >= 96 && y < 136 && selectedCaption) {
       const hit = hitWordEdges(time, event.pointerType);
-      if (!selectedCaption.timingLocked && !validCandidate) {
+      if (!selectedCaption.timingLocked && !ambiguous && !validCandidate) {
         if (hit.target) next = { kind: 'edge', lane: 'word', ownerId: hit.target.ownerId, edge: hit.target.edge, timeMs: hit.target.timeMs };
         else if (!hit.ambiguous) {
           const body = editableWords.find((word) => word.startMs !== null && word.endMs !== null && time >= word.startMs && time < word.endMs);
@@ -786,8 +797,8 @@ export function WaveformEditor({
       const hit = hitCaptionEdges(time, event.pointerType);
       if (hit.target) next = { kind: 'edge', lane: 'caption', ownerId: hit.target.ownerId, edge: hit.target.edge, timeMs: hit.target.timeMs };
       else if (!hit.ambiguous) {
-        const body = captions.find((caption) => selected.has(caption.id) && !caption.timingLocked && time >= caption.startMs && time < caption.endMs)
-          || captions.find((caption) => !caption.timingLocked && time >= caption.startMs && time < caption.endMs);
+        const body = captions.find((caption) => selected.has(caption.id) && !caption.timingLocked && !repeatedIds.has(caption.id) && time >= caption.startMs && time < caption.endMs)
+          || captions.find((caption) => !caption.timingLocked && !repeatedIds.has(caption.id) && time >= caption.startMs && time < caption.endMs);
         if (body) next = { kind: 'move', lane: 'caption', ownerId: body.id };
       }
     }
@@ -1021,7 +1032,7 @@ export function WaveformEditor({
             setFollow(false); onStopPreview();
             if (word) {
               setSelectedWordId(word.id);
-              if (!selectedCaption.timingLocked && !validCandidate) {
+              if (!selectedCaption.timingLocked && !ambiguous && !validCandidate) {
                 event.currentTarget.setPointerCapture(event.pointerId);
                 const gesture: DragState = { captionId: selectedCaption.id, edge: wordEdge?.edge || 'move', wordId: word.id, before: selectedCaption, basis: captions, prepared: preparedTiming, options: {}, originMs: value, originX: event.clientX, pointerId: event.pointerId };
                 dragRef.current = gesture; setDrag(gesture); setDragPreview([selectedCaption]);
@@ -1037,7 +1048,7 @@ export function WaveformEditor({
           const target = boundary?.caption || bodyCaption;
           setFollow(false);
           onStopPreview();
-          if (target && !target.timingLocked && editMode === 'caption') {
+          if (target && !target.timingLocked && !repeatedIds.has(target.id) && editMode === 'caption') {
             event.currentTarget.setPointerCapture(event.pointerId);
             lastDragX.current = event.clientX;
             focusIdentity.current = `${memoryKey}:${target.id}`;
@@ -1152,7 +1163,8 @@ export function WaveformEditor({
       {captions.some((caption) => caption.id !== currentCaption.id && caption.startMs < currentCaption.endMs && caption.endMs > currentCaption.startMs)
         && <p className="timing-lock-status">{t('timing.waveform.overlapping')}</p>}
     </>}
-    {selectedCaption && editMode === 'words' && <WordTimingPanel key={selectedCaption.id} caption={selectedCaption} selectedWordId={selectedWordId}
+    {ambiguous && editMode === 'words' && <p className="timing-lock-status">{t('editor.captions.ambiguousWordTiming')}</p>}
+    {selectedCaption && !ambiguous && editMode === 'words' && <WordTimingPanel key={selectedCaption.id} caption={selectedCaption} selectedWordId={selectedWordId}
       playheadMs={playheadMs} stepMs={stepMs} nudgeStep={nudgeStep} disabled={Boolean(drag)} syncDisabled={syncDisabled} loop={loop}
       onSelectWord={setSelectedWordId} onChange={(before, after) => commit({ before: [before], after: [after] })} onSync={onSyncWords} onNextWordTimingIssue={onNextWordTimingIssue}
       captionContext={captions} onApplyEdgeRepair={commit}

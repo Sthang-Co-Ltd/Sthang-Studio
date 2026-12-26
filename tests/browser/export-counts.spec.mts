@@ -86,6 +86,56 @@ test('a live edit clears the last suggestion, then a blank caption has one SRT b
   await expect(page.getByRole('button', { name: 'Download SRT', exact: true })).toBeEnabled();
 });
 
+test('a caption lost to video rounding blocks MP4 and MOV until repaired but keeps SRT available', async ({ page }) => {
+  const state = await installFixture(page);
+  const project = state.projects[0];
+  project.captions = [{ id: 'c1', startMs: 101, endMs: 104, text: 'Hello', approved: true }];
+  project.transcript = null;
+  await openProject(page);
+  await stage(page, 'export').click();
+  const render = page.getByRole('button', { name: 'Render captioned video', exact: true });
+  const layer = page.getByRole('button', { name: 'Create caption layer', exact: true });
+  await expect(summary(page)).toContainText('MP4 · 1 blocker');
+  await expect(render).toBeDisabled();
+  const blocker = page.locator('.export-check-item[data-severity="blocker"]');
+  await expect(blocker).toContainText('This caption is too short to appear in the video.');
+  await page.getByRole('button', { name: /Captions file/ }).click();
+  await expect(summary(page)).toContainText('SRT · No caption blockers');
+  await expect(page.getByRole('button', { name: 'Download SRT', exact: true })).toBeEnabled();
+  await expect(layer).toBeDisabled();
+  await expect(layer).toHaveAccessibleDescription(/Lengthen caption 1 in Fine timing/);
+  await page.locator('.export-mode-switch button').first().click();
+  await blocker.getByRole('button', { name: 'Go to caption 1', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Caption edges', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const end = page.getByLabel('Fine timing end', { exact: true });
+  await end.fill('1.500');
+  await end.press('Enter');
+  await page.getByRole('button', { name: 'Back to export', exact: true }).click();
+  await expect(summary(page)).toContainText('MP4 · No caption blockers');
+  await expect(render).toBeEnabled();
+  await page.getByRole('button', { name: /Captions file/ }).click();
+  await expect(layer).toBeEnabled();
+});
+
+test('only a current layout blocker attributes overflow to an approved caption', async ({ page }) => {
+  const state = await installFixture(page);
+  const project = state.projects[0];
+  project.captions = [{ id: 'c1', startMs: 100, endMs: 1800, text: 'Hello there', approved: true }];
+  project.transcript = null;
+  await page.route('**/api/video-export/*/check-layout', route => route.fulfill({ json: {
+    status: 'blocked', width: 640, height: 360,
+    issues: [{ code: 'caption-overflow', captionIds: ['c1'], message: 'This caption extends outside the frame.' }],
+  } }));
+  await openProject(page);
+  await stage(page, 'export').click();
+  await expect(summary(page)).toHaveText('MP4 · No caption blockers');
+  await page.getByRole('button', { name: 'Check layout', exact: true }).click();
+  await expect(summary(page).locator('p')).toHaveText(['MP4 · 1 blocker', 'Checks include approved captions.']);
+  await page.getByLabel('Resolution', { exact: true }).selectOption('720p');
+  await expect(summary(page)).toContainText('MP4 · No caption blockers · 1 suggestion');
+  await expect(summary(page)).not.toContainText('Checks include approved captions.');
+});
+
 test('the full output breakdown stays above the sticky footer on a narrow phone', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 844 });
   await openHighlighted(page);

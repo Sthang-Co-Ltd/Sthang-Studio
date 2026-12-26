@@ -1,5 +1,5 @@
 import {
-  captionFileBlockers, compileHighlightPlan, hasWordTimingEvidence, highlightAttention, resolveCaptionWordTiming, resolveWordExport,
+  captionFileBlockers, captionRenderTime, compileHighlightPlan, hasWordTimingEvidence, highlightAttention, resolveCaptionWordTiming, resolveWordExport,
   type CaptionLayoutCheckResult, type CaptionAppearance, type CaptionFileFormat, type CaptionSegment,
 } from '@kcs/shared';
 import type { ReviewIssue } from './review';
@@ -94,6 +94,11 @@ export function groupExportChecks(findings: readonly ExportCheckIssue[]) {
   return { issues: blockers.concat(suggestions), counts };
 }
 
+/** Match validateStyledCaptionTiming for both MP4 and transparent caption layers. */
+export function videoTimingCollapses(caption: CaptionSegment) {
+  return Boolean(caption.text.trim()) && captionRenderTime(caption.endMs) <= captionRenderTime(caption.startMs);
+}
+
 /** Reuse the editor's QA and word-readiness authorities; no native rendering here. */
 export function buildExportCaptionIssues(input: {
   captions: CaptionSegment[];
@@ -118,9 +123,19 @@ export function buildExportCaptionIssues(input: {
       remedy: english('export.issue.addText'), remedyMessage: { key: 'export.issue.addText' } });
     if (!captions.length) return issues;
   }
-  // Caption-file validation is stricter than the editorial QA profile. These
-  // findings describe the existing serializer's rejection, not a new QA gate.
-  if (format !== 'video') {
+  if (format === 'video') {
+    for (const [index, caption] of captions.entries()) {
+      if (!videoTimingCollapses(caption)) continue;
+      blockedTiming.add(caption.id);
+      issues.push({ id: `video-timing:${index}:${caption.id}`, severity: 'blocker', repair: 'timing',
+        captionIds: [caption.id], ...(repeatedIds ? { captionIndex: index } : {}),
+        title: english('export.issue.timing'), titleMessage: { key: 'export.issue.timing' },
+        reasons: [english('export.issue.videoTiming')], reasonMessages: [{ key: 'export.issue.videoTiming' }],
+        remedy: english('export.issue.videoTimingRemedy'), remedyMessage: { key: 'export.issue.videoTimingRemedy' } });
+    }
+  } else {
+    // Caption-file validation is stricter than the editorial QA profile. These
+    // findings describe the existing serializer's rejection, not a new QA gate.
     for (const [index, issue] of captionFileBlockers({ captions, appearance,
       durationMs: durationMs && Number.isFinite(durationMs) && durationMs > 0 ? durationMs : undefined }, format).entries()) {
       const caption = issue.captionIndex === null ? undefined : captions[issue.captionIndex];
@@ -160,7 +175,8 @@ export function buildExportCaptionIssues(input: {
     const reasons = issue.reasons.filter(({ code }) => {
       if (code === 'overlap') return false;
       if (code === 'empty') return !blockedText.has(issue.captionId);
-      if (code === 'starts-before-media' || code === 'ends-after-media') return !blockedTiming.has(issue.captionId);
+      if (format === 'video' && code === 'too-short') return !blockedTiming.has(issue.captionId);
+      if (format !== 'video' && (code === 'starts-before-media' || code === 'ends-after-media')) return !blockedTiming.has(issue.captionId);
       return true;
     });
     // An issue inherits its highest severity. Removing that reason must not

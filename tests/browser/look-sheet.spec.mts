@@ -99,13 +99,30 @@ for (const width of [320, 1440]) test(`Compare looks freezes one picture and app
   expect(writes()[0].body.appearance).toMatchObject({ backgroundEnabled: true, fontFamily: baseline.fontFamily, positionBottomPct: baseline.positionBottomPct });
 });
 
+for (const locale of ['en', 'km'] as const) test(`Compare shows no invented wording for a blank cue in ${locale}`, async ({ page }) => {
+  const state = await installFixture(page);
+  state.profile.preferences.interfaceLanguage = locale;
+  state.projects[0].captions[0].text = locale === 'km' ? '  ' : '';
+  await openProject(page);
+  await page.locator('[data-stage=appearance]').click();
+  const trigger = page.locator('[data-look-comparison]');
+  await trigger.click();
+  const stage = page.locator('.media-stage .look-comparison-stage');
+  await expect(stage).toHaveText(locale === 'km' ? km.appearance.looks.emptyCaption : 'Select a caption with text to compare looks.');
+  await expect(stage).toHaveAttribute('aria-busy', 'false');
+  await expect(stage.locator('img')).toHaveCount(0);
+  await trigger.click();
+  expect(state.requests.filter(r => r.method === 'PUT' && r.path.endsWith('/appearance'))).toHaveLength(0);
+  expect(state.requests.filter(r => r.path.endsWith('/preview') && r.body.captions?.[0]?.text === 'សួស្តី ពី Sthang Studio')).toHaveLength(0);
+});
+
 for (const width of [1440, 320]) test(`Compare paints the same Khmer cue in a gap and holds either native still at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: width === 320 ? 844 : 1000 });
   const state = await installFixture(page);
   state.native = true;
   if (width === 320) state.profile.preferences.interfaceLanguage = 'km';
   const project = state.projects[0];
-  const text = project.captions[0].text = 'សួស្តីកម្ពុជា';
+  const text = project.captions[0].text = width === 1440 ? 'សួស្តីកម្ពុជា\n' : 'សួស្តីកម្ពុជា';
   Object.assign(project.captionAppearance!, { fontSize1080: 90, positionBottomPct: 26, highlightMode: 'word', motionPreset: 'rise' });
   await openProject(page);
   await page.locator('[data-stage=appearance]').click();

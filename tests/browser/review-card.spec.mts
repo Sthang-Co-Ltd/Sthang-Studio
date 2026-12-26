@@ -175,6 +175,23 @@ test('Edit text shares keyboard focus and list reveal with E without transcript 
   expect(button.scroll).toBeLessThanOrEqual(keyboard.scroll);
 });
 
+for (const approved of [false, true]) test(`Review defers duplicate IDs to per-row approval when the other approval is ${approved}`, async ({ page }) => {
+  const state = await installFixture(page);
+  state.profile.preferences.autosaveDelayMs = 100;
+  const [first, second] = state.projects[0].captions;
+  Object.assign(second, { id: first.id, approved, timingLocked: true });
+  await openProject(page);
+  await enterReview(page);
+  await expect(review(page).locator('.review-approve-next')).toBeDisabled();
+  await expect(review(page)).toContainText('Several captions share this ID');
+  await page.keyboard.press('a');
+  await expect(page.locator('.review-undo-toast')).toHaveCount(0);
+  await page.getByRole('group', { name: 'Caption 1', exact: true }).locator('.row-approve').click();
+  await expect.poll(() => captionWrites(state).length).toBe(1);
+  expect(state.projects[0].captions[0].approved).toBe(true);
+  expect(state.projects[0].captions[1]).toMatchObject({ text: second.text, approved, timingLocked: true });
+});
+
 test('row selection, approval, Skip, Previous and Undo show their current target', async ({ page }) => {
   const state = await installFixture(page);
   const captions = state.projects[0].captions;

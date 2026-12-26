@@ -172,6 +172,7 @@ export const appearanceMessages: KhmerMessages<EnglishMessages['appearance']> = 
     applyCandidate: "ប្រើម៉ូដសាកល្បង",
     previewOnly: "មើលសាកល្បងប៉ុណ្ណោះ",
     switchTemporarily: "ចុចឱ្យជាប់ដើម្បីប្ដូរ",
+    emptyCaption: "សូមជ្រើសរើសឃ្លាដែលមានអត្ថបទ ដើម្បីប្រៀបធៀបម៉ូដ។",
     previewFailed: "មិនអាចបង្ហាញម៉ូដនេះលើវីដេអូបានទេ។ សូមបិទការប្រៀបធៀប រួចសាកម្ដងទៀត។",
     previewOverflow: "អក្សររត់នេះមិនសមនឹងស៊ុមទេ។ សូមបិទការប្រៀបធៀប រួចបន្ថយទំហំអក្សរ ឬកាត់ឃ្លាឱ្យខ្លី។",
     previewFont: "មិនមានពុម្ពអក្សរនេះទេ។ សូមបិទការប្រៀបធៀប រួចជ្រើសពុម្ពអក្សរដែលមាន។",

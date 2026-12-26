@@ -55,7 +55,7 @@ export function LookComparisonStage({ projectId, video, text, appearance, candid
   const target = !frame ? selected : stills.some(item => item.appearance === other) ? null : other;
   const counterpart = target === current ? proposed : current;
   useEffect(() => {
-    if (!target || !host) return;
+    if (!target || !host || !text.trim()) return;
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 12_000);
     let disposed = false;
@@ -90,8 +90,9 @@ export function LookComparisonStage({ projectId, video, text, appearance, candid
     {header && createPortal(<span className="look-comparison-badge" role="status">
       <strong>{t('appearance.looks.previewOnly')}</strong><span> · {name}</span>
     </span>, header)}
-    {createPortal(<div className="look-comparison-stage" data-side={side} aria-busy={!frame}>
-      {frame?.png ? <img key={side} alt={text} draggable={false} src={`data:image/png;base64,${frame.png}`}/>
+    {createPortal(<div className="look-comparison-stage" data-side={side} aria-busy={Boolean(text.trim()) && !frame}>
+      {!text.trim() ? <span role="status">{t('appearance.looks.emptyCaption')}</span>
+        : frame?.png ? <img key={side} alt={text} draggable={false} src={`data:image/png;base64,${frame.png}`}/>
         : <span role="status">{t(frame ? frame.failure ?? 'appearance.looks.previewFailed' : 'media.caption.preparing')}</span>}
     </div>, host)}
   </>;

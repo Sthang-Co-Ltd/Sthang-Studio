@@ -25,7 +25,7 @@ import { CaptionRestoreReview, type CaptionRestoreReviewState } from './CaptionR
 import type { CaptionFileFormat } from '../caption-handoff-client';
 import type { ReviewIssue } from '../review';
 import type { ExportWorkspaceSession } from '../export-session';
-import { buildExportCaptionIssues, exportLayoutKey, layoutIssueKey, type ExportCheckIssue, type ExportRepairTarget } from '../export-checks';
+import { buildExportCaptionIssues, exportLayoutKey, layoutIssueKey, videoTimingCollapses, type ExportCheckIssue, type ExportRepairTarget } from '../export-checks';
 import { ExportChecksPanel, type ExportLayoutState } from './ExportChecksPanel';
 import type { StudioConfirmOptions } from './ConfirmationDialog';
 import './video-export.css';
@@ -365,6 +365,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
   const fileDurationMs = history.fileDurationMs;
   const captionIssues = useMemo(() => buildExportCaptionIssues({ captions: project.captions, reviewIssues, format: selectedFormat,
     appearance, durationMs: fileDurationMs }), [project.captions, reviewIssues, selectedFormat, appearance, fileDurationMs]);
+  const selectedFormatBlocked = captionIssues.some((issue) => issue.severity === 'blocker');
   const invalidCaptionFiles = useMemo(() => buildExportCaptionIssues({ captions: project.captions, reviewIssues: [], format: 'srt',
     appearance, durationMs: fileDurationMs }).some((issue) => issue.severity === 'blocker'), [project.captions, appearance, fileDurationMs]);
   const checkIssues = useMemo(() => {
@@ -394,11 +395,14 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
   const nativeLayoutBlocked = checksAppearance && currentLayout?.result?.status === 'blocked';
   const waitingForVideoSettings = loadingProfile && !session.settingsHydrated;
   const hasCaptionText = project.captions.some((caption) => caption.text.trim());
+  const layerTimingIndex = useMemo(() => videoProject && outputMode === 'captions' ? project.captions.findIndex(videoTimingCollapses) : -1,
+    [videoProject, outputMode, project.captions]);
   const exportBlocked = Boolean(!videoProject || !capabilities?.supported || !codecAvailable || loadingCapabilities || loadingAppearance
     || waitingForVideoSettings || appearanceSaveBlocked || appearanceFontUnavailable || nativeLayoutBlocked || saveBlocked
-    || activeExportJob || busy || startingExport || checkingLayoutKey || !hasCaptionText);
+    || activeExportJob || busy || startingExport || checkingLayoutKey || selectedFormatBlocked);
   const layerBlockedReason = activeExportJob ? t('export.workspace.alreadyRunning')
     : !hasCaptionText ? t('export.handoff.layerNoCaptions')
+    : layerTimingIndex !== -1 ? t('export.handoff.layerTiming', { position: layerTimingIndex + 1 })
     : saveBlocked ? t('export.checks.savedConflict')
     : appearanceError === 'save' ? t('export.workspace.appearanceSaveError')
     : appearanceError ? t('export.handoff.layerAppearanceUnavailable')
@@ -676,7 +680,7 @@ export function ExportWorkspace({ project, appearanceReconciliation, busy, activ
       : <CaptionHandoffPanel project={project} busy={busy} onExport={onExportCaptions} downloadFocusTarget={captionOutput} onImport={importCaptionData}
           session={session.handoff} onSessionChange={(handoff) => onSessionChange((current) => ({ ...current, handoff }))}
           saveBlocked={saveBlocked} invalidCaptions={invalidCaptionFiles}
-          selectedFormatBlocked={captionIssues.some((issue) => issue.severity === 'blocker')}
+          selectedFormatBlocked={selectedFormatBlocked}
           styledLayoutBlocked={Boolean(loadingAppearance || appearanceFontUnavailable || nativeLayoutBlocked || appearanceSaveBlocked)}
           captionLayer={videoProject ? <CaptionLayerCard project={project} appearance={appearanceState}
             activeJob={activeExportJob?.type === 'export-caption-layer' ? activeExportJob : undefined}

@@ -142,7 +142,7 @@ export function CaptionLooksGallery({ projectId, appearance, mediaElement, resol
   const activeRecipe = CAPTION_LOOKS.find((look) => look.id === activeLook);
   const activeLookLabel = activeRecipe ? lookLabel(activeRecipe) : t('appearance.looks.custom');
   const sample = boundedSampleText(sampleCaptionText);
-  const sampleText = sampleCaptionText?.trim() || sample;
+  const sampleText = sampleCaptionText ?? '';
   const video = mediaElement instanceof HTMLVideoElement ? mediaElement : null;
   const previewName = comparison && shown === 'candidate' ? lookLabel(comparison.candidate) : activeLookLabel;
 

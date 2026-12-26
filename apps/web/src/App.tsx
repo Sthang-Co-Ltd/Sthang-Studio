@@ -94,7 +94,7 @@ import { ReplaceMediaDialog, RestoreMediaDialog } from './components/ReplaceMedi
 import { GroupingPreview } from './components/GroupingPreview';
 import { deriveCaptionReview, QA_PROFILES, resolveQaProfile, reviewAfterApproval } from './review';
 import { formatTimestamp } from './timestamp';
-import { reconcileDraftCaptionRows } from './caption-selection';
+import { reconcileDraftCaptionRows, repeatedCaptionIds } from './caption-selection';
 import { captionTextForEditing, distributePreviewText } from './caption-text';
 import { useCaptionSelection } from './hooks/useCaptionSelection';
 import { reconcileCaptionSelection } from './caption-selection-validity';
@@ -1675,6 +1675,8 @@ export default function App() {
 
   const playheadMs = normalizeMediaTimeMs(time);
   const { active, selection, indices: captionIndexMap } = useCaptionSelection(draft, selectionAnchor, selectionEnd, playheadMs);
+  const repeatedIds = useMemo(() => repeatedCaptionIds(draft, captionIndexMap), [draft, captionIndexMap]);
+  const ambiguousSelection = repeatedIds.size > 0 && selection.ids.some(id => repeatedIds.has(id));
   const reviewPosition = useMemo(() => reviewMode || workspaceTool === 'review'
     ? riskyIds.findIndex((id) => selection.idSet.has(id)) : -1, [reviewMode, workspaceTool, riskyIds, selection.idSet]);
   const resolvedReviewCue = reviewMode && reviewPosition === -1 && selection.captions.length === 1
@@ -2090,7 +2092,8 @@ export default function App() {
   const syncCaptionWords = async (caption: CaptionSegment, signal?: AbortSignal) => {
     if (!project || busy || currentProjectActiveJob || caption.timingLocked) return null;
     const ticket = projectScope.current.capture();
-    if (!sameTimingRevision(draftRef.current.find((item) => item.id === caption.id), caption)) return null;
+    const matching = draftRef.current.filter((item) => item.id === caption.id);
+    if (matching.length !== 1 || !sameTimingRevision(matching[0], caption)) return null;
     if (savedProject.current?.wordHighlightFollow?.enabled && previewAppearance.highlightMode === 'word') {
       const result = await startWordHighlightPreparation('follow', [caption.id], signal, true);
       const outcome = result?.dispositions.get(caption.id);
@@ -2771,6 +2774,7 @@ export default function App() {
   };
   const shiftSelection = (delta: number) => {
     if (!selection.ids.length) return;
+    if (ambiguousSelection) { setNotice(t('export.checks.duplicateId')); return; }
     const selected = selection.idSet;
     const targets = draftRef.current.filter((caption) => selected.has(caption.id));
     if (!targets.length) return;
@@ -4075,12 +4079,14 @@ export default function App() {
   const patchSelected = (patch: Partial<CaptionSegment>, message: string) => {
     const ids = selection.idSet;
     if (!ids.size) return;
+    if (ambiguousSelection) { setNotice(t('export.checks.duplicateId')); return; }
     updateDraft(draft.map((caption) => ids.has(caption.id) ? { ...caption, ...patch } : caption), undefined, 'metadata');
     setNotice(message);
   };
 
   const approveAndNext = () => {
     if (!selection.ids.length || !riskyIds.length) return;
+    if (ambiguousSelection) { setNotice(t('export.checks.duplicateId')); return; }
     const selectedIds = selection.idSet;
     const changed = selection.captions.filter((caption) => !caption.approved);
     if (!changed.length) return;
@@ -4109,7 +4115,8 @@ export default function App() {
     const currentById = new Map(draftRef.current.map((caption) => [caption.id, caption]));
     // Undo owns only the approval transitions it made, at their exact applied
     // caption revision. Never reinstate approval on wording edited afterward.
-    const eligible = reviewUndo.items.filter((item) => sameTimingRevision(currentById.get(item.id), item.applied));
+    const ambiguous = repeatedCaptionIds(draftRef.current, currentById);
+    const eligible = reviewUndo.items.filter((item) => !ambiguous.has(item.id) && sameTimingRevision(currentById.get(item.id), item.applied));
     const skipped = reviewUndo.items.length - eligible.length;
     if (!eligible.length) {
       if (ownsUndoFocus) {
@@ -5438,7 +5445,7 @@ export default function App() {
             onTimingChange={(before, after, guards, gestureBasis) => {
               if (!projectScope.current.isCurrent(viewTicket) || !before.length || before.length !== after.length
                 || new Set(before.map((caption) => caption.id)).size !== before.length
-                || (guards && !timingTransactionMatches(draftRef.current, { before, after, guards }))) return false;
+                || !timingTransactionMatches(draftRef.current, { before, after, guards })) return false;
               // A saved result may update the authoritative draft before the
               // timeline's next commit can retire its older pointer preview.
               if (gestureBasis && !captionTimingBasisMatches(draftRef.current, gestureBasis.captions, before)) return false;
@@ -5500,6 +5507,7 @@ export default function App() {
               <div className="review-card-head">
                 <div className="review-score"><ListChecks size={22}/><strong id="review-remaining">{tn('review.card.remaining', riskyIds.length)}</strong></div>
               </div>
+              {ambiguousSelection && <span className="review-no-flags" role="status">{t('export.checks.duplicateId')}</span>}
               {resolvedReviewCue && <span className="review-no-flags" role="status">{t('review.card.noFlags')}</span>}
               <div className="review-caption" role="group" aria-label={t('review.card.captionText')}>
                 <p className={`review-caption-text${selection.captions[0]?.text ? '' : ' review-caption-empty'}`}>
@@ -5539,12 +5547,12 @@ export default function App() {
             </div>
             <div className="review-actions review-decision-actions">
               {!!project.transcript?.tokens?.length && project.transcript.timing && <button className="regenerate-range review-improve" onClick={regenerateSelection} disabled={!selection.captions.length || !!currentProjectActiveJob}><RotateCcw size={15}/>{t('review.card.improve')}</button>}
-              <button className="review-approve-next primary" onKeyDown={(event) => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); }} onClick={approveAndNext} disabled={!selection.ids.length} aria-keyshortcuts="A"><CheckCheck size={15}/>{t('review.card.approveNext')}<kbd className="review-keycap" aria-hidden="true">A</kbd></button>
+              <button className="review-approve-next primary" onKeyDown={(event) => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); }} onClick={approveAndNext} disabled={!selection.ids.length || ambiguousSelection} aria-keyshortcuts="A"><CheckCheck size={15}/>{t('review.card.approveNext')}<kbd className="review-keycap" aria-hidden="true">A</kbd></button>
             </div>
             <details className="advanced-review-tools">
               <summary>{t('review.card.moreOptions')}</summary>
               <div className="qa-profile-control"><label>{t('review.card.profile')}<select value={profile?.preferences.qaProfileId || 'khmer-tiktok-comfortable'} onChange={(event) => void setQaProfile(event.target.value as QaProfileId)}>{Object.keys(QA_PROFILES).map((id) => <option key={id} value={id}>{t(`review.profile.${id as Exclude<QaProfileId, 'custom'>}`)}</option>)}</select></label><span>{t('review.card.profileHelp')}</span></div>
-              <div className="review-actions"><label><input type="checkbox" checked={profile?.preferences.autoLoopReview ?? true} onChange={(event) => void setAutoLoop(event.target.checked)}/>{t('review.card.tightLoop')}</label><button onClick={replaySelectionWithContext} disabled={!selection.captions.length} title={t('review.card.contextTip')}><Play size={15}/>{t('review.card.playWithContext')}</button><label htmlFor="review-focus-mode-select" className="review-focus-mode-control"><span>{t('review.card.focus')}</span><select id="review-focus-mode-select" aria-label={t('review.card.focus')} value={reviewFocusMode} onChange={(event) => void setReviewFocusMode(event.target.value as 'brackets-label' | 'brackets' | 'off')}><option value="brackets-label">{t('review.card.bracketsLabel')}</option><option value="brackets">{t('review.card.brackets')}</option><option value="off">{t('review.card.off')}</option></select></label><button onClick={() => patchSelected({ textLocked: true }, t('review.card.lockedText'))} disabled={!selection.ids.length}><LockKeyhole size={15}/>{t('review.card.lockText')}</button><button onClick={() => patchSelected({ timingLocked: true }, t('review.card.lockedTiming'))} disabled={!selection.ids.length}><Clock3 size={15}/>{t('review.card.lockTiming')}</button><button onClick={() => patchSelected({ textLocked: false, timingLocked: false }, t('review.card.unlocked'))} disabled={!selection.ids.length}>{t('review.card.unlock')}</button><button onClick={runTimingPostprocessor} disabled={!!busy}>{t('review.card.fixTiming')}</button><button onClick={() => { cancelPlayback(); setReviewMode(false); setWorkspaceTool(null); }}>{t('review.card.showAll')}</button></div>
+              <div className="review-actions"><label><input type="checkbox" checked={profile?.preferences.autoLoopReview ?? true} onChange={(event) => void setAutoLoop(event.target.checked)}/>{t('review.card.tightLoop')}</label><button onClick={replaySelectionWithContext} disabled={!selection.captions.length} title={t('review.card.contextTip')}><Play size={15}/>{t('review.card.playWithContext')}</button><label htmlFor="review-focus-mode-select" className="review-focus-mode-control"><span>{t('review.card.focus')}</span><select id="review-focus-mode-select" aria-label={t('review.card.focus')} value={reviewFocusMode} onChange={(event) => void setReviewFocusMode(event.target.value as 'brackets-label' | 'brackets' | 'off')}><option value="brackets-label">{t('review.card.bracketsLabel')}</option><option value="brackets">{t('review.card.brackets')}</option><option value="off">{t('review.card.off')}</option></select></label><button onClick={() => patchSelected({ textLocked: true }, t('review.card.lockedText'))} disabled={!selection.ids.length || ambiguousSelection}><LockKeyhole size={15}/>{t('review.card.lockText')}</button><button onClick={() => patchSelected({ timingLocked: true }, t('review.card.lockedTiming'))} disabled={!selection.ids.length || ambiguousSelection}><Clock3 size={15}/>{t('review.card.lockTiming')}</button><button onClick={() => patchSelected({ textLocked: false, timingLocked: false }, t('review.card.unlocked'))} disabled={!selection.ids.length || ambiguousSelection}>{t('review.card.unlock')}</button><button onClick={runTimingPostprocessor} disabled={!!busy}>{t('review.card.fixTiming')}</button><button onClick={() => { cancelPlayback(); setReviewMode(false); setWorkspaceTool(null); }}>{t('review.card.showAll')}</button></div>
               <div className="shortcut-strip"><Keyboard size={14}/><span>{t('review.card.shortcuts')}</span></div>
             </details>
             </>}

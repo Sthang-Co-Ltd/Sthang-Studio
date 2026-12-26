@@ -34,6 +34,7 @@ import { isFocusPreservingCaptionViewport, revealFocusedCaptionField } from '../
 import { useCaptionWindow } from './use-caption-window';
 import type { InvalidTimestampDrafts } from './TimestampInput';
 import { CaptionRow, type CaptionRowEvent } from './CaptionRow';
+import { repeatedCaptionIds } from '../caption-selection';
 import { prepareCaptionTiming, planCaptionTimingEdit } from '../caption-timing-transaction';
 import { splitCaptionForEditing, mergeCaptionsForEditing } from '../caption-word-structure';
 import type { CaptionStructureEdit } from '../caption-structure-undo';
@@ -177,13 +178,7 @@ export const CaptionEditor = forwardRef<CaptionEditorHandle, CaptionEditorProps>
   }, [openMenuId, selectedIds, visible]);
   // A legacy duplicate has no stable logical identity through filtering or reordering.
   // Keep its invalid text in the mounted field only; never restore it to a twin.
-  const duplicateCaptionIds = useMemo(() => {
-    const duplicate = new Set<string>();
-    if (captionIndexMap.size < captions.length) {
-      captions.forEach(({ id }, i) => { if (captionIndexMap.get(id) !== i) duplicate.add(id); });
-    }
-    return duplicate;
-  }, [captions, captionIndexMap]);
+  const duplicateCaptionIds = useMemo(() => repeatedCaptionIds(captions, captionIndexMap), [captions, captionIndexMap]);
   // The timing planner addresses rows by ID. Give it unambiguous local IDs
   // only when necessary, and restore the stored ID before publishing the edit.
   const timingRows = useMemo(() => duplicateCaptionIds.size
