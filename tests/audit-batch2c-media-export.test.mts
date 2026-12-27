@@ -83,9 +83,10 @@ test('WAV duration reads one small prefix, extending only the unread suffix for 
     const handle = await open(...args);
     if (args[0] === file) {
       const read = handle.read.bind(handle);
-      t.mock.method(handle, 'read', (buffer: Buffer, offset: number, length: number, position: number) => {
-        reads.push([position, length, buffer.length]);
-        return read(buffer, offset, Math.min(length, eof - position), position);
+      t.mock.method(handle, 'read', async (buffer: Buffer, offset: number, length: number, position: number) => {
+        const result = await read(buffer, offset, Math.min(length, eof - position), position);
+        reads.push([position, length, buffer.length, result.bytesRead]);
+        return result;
       });
     }
     return handle;
@@ -96,9 +97,15 @@ test('WAV duration reads one small prefix, extending only the unread suffix for 
     await fs.writeFile(file, bytes);
     reads.length = 0;
     assert.equal(await waveDurationMs(file), 1000);
-    const expected = [[0, 4096, 4096]];
-    if (fmt + 32 > 4096) expected.push([4096, bytes.length - 4096, bytes.length]);
-    assert.deepEqual(reads, expected);
+    // A short read may take multiple calls, each for just the remaining bytes.
+    let filled = 0;
+    for (const [position, length, allocated, received] of reads) {
+      const target = filled < 4096 ? 4096 : bytes.length;
+      assert.deepEqual([position, length, allocated], [filled, target - filled, target]);
+      assert.ok(received > 0);
+      filled += received;
+    }
+    assert.equal(filled, fmt + 32 > 4096 ? bytes.length : 4096);
   }
 
   // A short read followed by EOF still leaves a complete, provably truncated data declaration.

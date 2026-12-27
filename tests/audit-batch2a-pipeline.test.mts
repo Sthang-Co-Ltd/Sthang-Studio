@@ -335,11 +335,11 @@ if (child && process.argv.at(-1) !== '--pipeline-fixture') {
     }
     assert.equal(listens, 6);
     const legacy = await editedLegacyProject('legacy-range');
-    const range = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 1000);
+    const range = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 1000, undefined);
     const partial = await pipeline.applyRegenerationProposal(legacy.id, range.id, 'all');
     assert.equal(partial.transcript?.timing?.engine, 'google-cloud-stt-v2');
     assert.deepEqual(partial.captions.find(c => c.id === 'locked'), legacy.captions[1]);
-    const full = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 3000);
+    const full = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 3000, undefined);
     assert.equal((await proposalStore.get(full.id))!.proposedTranscript?.timing?.engine, 'kfa-local');
     const files = await fs.readdir(config.proposalDir);
     await assert.rejects(pipeline.createRangeRegenerationProposal(project.id, 0, 3000, undefined, undefined,
