@@ -61,14 +61,25 @@ test('preview clocks and ASS tags each reuse one word validation per cue', (t) =
 test('blank and sub-grid cues keep their source positions without triggering word validation', (t) => {
   const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');
   const timeline = prepareCaptionTimeline([
-    { ...spoken, text: '  ' },
-    { ...spoken, endMs: 104 },
-    { ...spoken, startMs: NaN },
+    { ...highlighted, text: '  ' },
+    { ...highlighted, endMs: 104 },
+    { ...highlighted, startMs: NaN },
     highlighted,
   ], true);
   assert.deepEqual(timeline.paintSpans?.map(spans => spans.length), [0, 0, 0, 2]);
   assert.ok(timeline.plan(style).states.every(state => state.key === '3'));
   assert.equal(segment.mock.callCount(), 1);
+});
+
+test('word paint skips segmentation for untimed cues without hiding their text or shifting timed neighbors', (t) => {
+  const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');
+  const plain = { ...spoken, id: 'plain', text: 'សួស្តី', timingLocked: true };
+  const timeline = prepareCaptionTimeline([plain, highlighted], true);
+  assert.deepEqual(timeline.paintSpans?.map(spans => spans.length), [0, 2]);
+  const first = timeline.plan().states[0];
+  assert.equal(first.text, 'សួស្តី\nខ្មែរកម្ពុជា');
+  assert.deepEqual(first.activeWordOffsets, [{ captionIndex: 1, startOffset: 0, endOffset: 'ខ្មែរ'.length }]);
+  assert.equal(segment.mock.callCount(), 1, 'only the existing track needs validation');
 });
 
 test('highlighted layers read cue offsets once across fades, pauses and word changes', () => {
