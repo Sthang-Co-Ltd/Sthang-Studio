@@ -114,6 +114,45 @@ test('WAV duration reads one small prefix, extending only the unread suffix for 
   assert.equal(await waveDurationMs(file), 0);
 });
 
+test('WAV duration distinguishes short reads from EOF after stat', async (t) => {
+  const file = path.join(root, 'shrinking.wav');
+  const early = paddedWave(32);
+  const late = paddedWave(8192);
+  // Move the 24-byte fmt chunk behind data. The last byte before fmt is padding.
+  const dataFirst = Buffer.concat([early.subarray(0, 32), early.subarray(56), early.subarray(32, 56)]);
+  dataFirst.writeUInt32LE(31_999, 36);
+  const dataEnd = 40 + 31_999;
+  for (const [name, bytes, end, expected] of [
+    ['positive short reads resume', late, undefined, 1000],
+    ['payload cut in prefix', early, 2048, 0],
+    ['payload cut in suffix', late, 10_240, 0],
+    ['payload cut before fmt', dataFirst, dataEnd - 1, 0],
+    ['only padding and fmt missing', dataFirst, dataEnd, null],
+    ['RF64 still needs probing', paddedWave(8192, 'RF64'), 10_240, null],
+  ] as const) {
+    await t.test(name, async (sub) => {
+      await fs.writeFile(file, bytes);
+      let observedEnd: number | undefined;
+      const open = fs.open;
+      sub.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+        const handle = await open(...args);
+        if (args[0] !== file) return handle;
+        const read = handle.read.bind(handle);
+        sub.mock.method(handle, 'read', async (buffer: Buffer, offset: number, length: number, position: number) => {
+          if (position === 0 && end !== undefined) await fs.truncate(file, end);
+          const result = await read(buffer, offset, Math.min(length, 1024), position);
+          if (length && !result.bytesRead) observedEnd = position;
+          return result;
+        });
+        return handle;
+      });
+      const duration = await waveDurationMs(file);
+      assert.equal(observedEnd, end);
+      assert.equal(duration, expected);
+    });
+  }
+});
+
 test('late WAV headers keep truncation distinct from probe fallback and respect the 1 MiB limit', async () => {
   const file = path.join(root, 'late.wav');
   const limit = 1024 * 1024;

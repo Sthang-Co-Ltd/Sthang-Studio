@@ -67,11 +67,12 @@ export async function waveDurationMs(filePath: string): Promise<number | null> {
     handle = await fs.open(filePath, 'r');
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size < 44) return null;
-    let scanLimit = Math.min(stat.size, 1024 * 1024);
-    const prefixSize = Math.min(scanLimit, 4096);
+    const prefixSize = Math.min(stat.size, 4096);
     let buffer = await readWaveHeader(handle, prefixSize);
     if (buffer.length < 12) return null;
-    if (buffer.length < prefixSize) scanLimit = buffer.length;
+    // readWaveHeader retries short reads. Only EOF can leave the request unfilled.
+    let fileSize = buffer.length < prefixSize ? buffer.length : stat.size;
+    let scanLimit = Math.min(fileSize, 1024 * 1024);
 
     const container = buffer.toString('ascii', 0, 4);
     const format = buffer.toString('ascii', 8, 12);
@@ -79,6 +80,7 @@ export async function waveDurationMs(filePath: string): Promise<number | null> {
     const littleEndian = container !== 'RIFX';
     let byteRate = 0;
     let dataSize: number | null = null;
+    let dataEnd = 0;
     let offset = 12;
 
     while (offset + 8 <= scanLimit) {
@@ -90,7 +92,11 @@ export async function waveDurationMs(filePath: string): Promise<number | null> {
       // Extend once, then retry this chunk within the bytes actually read.
       if (chunkId === null || (isFormat && dataOffset + 16 > buffer.length)) {
         buffer = await readWaveHeader(handle, scanLimit, buffer);
-        scanLimit = buffer.length;
+        if (buffer.length < scanLimit) {
+          fileSize = buffer.length;
+          scanLimit = buffer.length;
+          if (dataEnd > fileSize) return 0; // data may precede fmt.
+        }
         continue;
       }
       if (isFormat) {
@@ -105,7 +111,8 @@ export async function waveDurationMs(filePath: string): Promise<number | null> {
         if (chunkSize === 0xffffffff) return null; // RF64 ds64 parsing stays on the ffprobe fallback path.
         // Zero rejects a known-broken cache. Null would let ffprobe guess a
         // shorter duration from the surviving samples and accept it.
-        if (chunkSize > stat.size - dataOffset) return 0;
+        dataEnd = dataOffset + chunkSize;
+        if (dataEnd > fileSize) return 0;
         dataSize = chunkSize;
       }
 
