@@ -31,6 +31,7 @@ process.env.STHANG_ANALYTICS_ENDPOINT = '';
 const {
   captionHandoffRevision,
   createCaptionHandoffService,
+  defaultCaptionHandoffDependencies,
 } = await import('../apps/server/src/services/caption-handoff.js');
 const { createCaptionHandoffRouter } = await import('../apps/server/src/routes/caption-handoff.js');
 const { buildAssDocument } = await import('../apps/server/src/services/caption-renderer.js');
@@ -308,6 +309,25 @@ test('history reads a large project identity without preparing portable caption 
   assert.equal(unreadable.status, 503); assert.equal(JSON.stringify(await unreadable.json()).includes(root), false);
 });
 
+test('replacing only a caption ID invalidates an in-flight export with unchanged portable data', async () => {
+  const project = projectFixture('replaced-cue');
+  const replacement = structuredClone(project);
+  replacement.captions[0].id = 'replacement';
+  const before = await makeHarness(project).service.summary(project.id);
+  const after = await makeHarness(replacement).service.summary(project.id);
+  assert.equal(after.captionDigest, before.captionDigest);
+  assert.notEqual(after.revision, before.revision);
+
+  let reads = 0;
+  activeService = createCaptionHandoffService({
+    ...defaultCaptionHandoffDependencies(),
+    getProject: async () => ++reads === 1 ? project : replacement,
+  });
+  const stale = await post(project.id, 'export', { format: 'srt', ...precondition(project, before.revision) });
+  assert.equal(stale.status, 409);
+  assert.equal(reads, 2);
+});
+
 test('persisted transcript audio duration participates in handoff revision and fences an old export', async () => {
   const project = projectFixture('duration-revision');
   project.transcript = {
@@ -355,6 +375,7 @@ test('a clean legacy project exports the same hydrated word snapshot as the edit
   activeService = harness.service;
   const basis = await (await summary(project.id)).json();
   assert.equal(basis.readyWordCaptionCount, 1);
+  assert.equal(basis.revision, captionHandoffRevision(project));
   assert.deepEqual(basis.snapshot.captions, createCaptionData({ captions: hydrateCaptionWordTimings(project).captions }).captions);
   const exported = await post(project.id, 'export', { format: 'word-srt', ...precondition(project, basis.revision) });
   assert.equal(exported.status, 200);
@@ -425,6 +446,13 @@ test('handoff kit lists omitted word files for a measured group and v4 restore r
   grouped.wordTiming = { version: 1, evidence: 2, text: grouped.text, words: [group], basis: 'source-local-basis' };
   const owner = projectFixture('marked-group-kit', [grouped]);
   owner.wordHighlightFollow = { version: 1, mediaFingerprint: 'source-local-media', epoch: 'source-local-epoch', enabled: true };
+  // Check detachment before the harness or HTTP response can copy the nested spans.
+  const direct = createCaptionHandoffService({ ...defaultCaptionHandoffDependencies(), getProject: async () => owner });
+  const { snapshot } = await direct.summary(owner.id);
+  const members = snapshot.captions[0].wordTiming!.words[0].members!;
+  assert.deepEqual(members, group.members);
+  assert.notEqual(members[0], group.members[0]);
+
   activeService = makeHarness(owner, { durationMs: 5_000 }).service;
   const sourceSummary = await (await summary(owner.id)).json();
   assert.equal(sourceSummary.readyWordCaptionCount, 0);
