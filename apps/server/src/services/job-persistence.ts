@@ -42,7 +42,7 @@ export function createJobPersistence(
     cancelTimer?.();
     cancelTimer = undefined;
     // Snapshot now, before queueing: later changes cannot mutate this barrier.
-    const contents = JSON.stringify(snapshot(), null, 2);
+    const contents = JSON.stringify(snapshot());
     const task = queue.then(() => write(contents));
     queue = task.then(() => undefined, () => undefined);
     return task;

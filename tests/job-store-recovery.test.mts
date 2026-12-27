@@ -123,11 +123,12 @@ test('unreadable or malformed history is preserved, blocks mutation, and a repai
     await assert.rejects(jobStore.removeProject('synthetic'), JobHistoryUnavailableError);
     assert.throws(() => jobStore.subscribe(() => {}), JobHistoryUnavailableError);
     assert.equal(await fs.readFile(config.jobsFile, 'utf8'), ${JSON.stringify(corrupt)});
-    await fs.writeFile(config.jobsFile, JSON.stringify(${JSON.stringify(valid)}));
+    await fs.writeFile(config.jobsFile, JSON.stringify(${JSON.stringify(valid)}, null, 2));
     const rows = await jobStore.list();
     assert.deepEqual(rows.map(job => [job.id, job.status]), [['finished', 'completed'], ['restart', 'interrupted']]);
     assert.equal(rows[1].canResume, true); assert.equal(jobStore.hasAnyActive(), false);
     const recoveredBytes = await fs.readFile(config.jobsFile, 'utf8');
+    assert.equal(recoveredBytes, JSON.stringify(JSON.parse(recoveredBytes)), 'recovery writes compact JSON');
     const again = await jobStore.list(); assert.deepEqual(again, rows);
     assert.equal(await fs.readFile(config.jobsFile, 'utf8'), recoveredBytes);
     assert.deepEqual(JSON.parse(recoveredBytes)[1].payload, ${JSON.stringify(valid[1].payload)});

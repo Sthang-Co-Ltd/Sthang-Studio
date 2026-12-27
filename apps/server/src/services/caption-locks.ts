@@ -1,5 +1,6 @@
 import { reconcileCaptionWordTiming, segmentKhmerWords, type CaptionSegment, type TimedToken } from '@kcs/shared';
 import { nanoid } from 'nanoid';
+import { TimeRangeIndex } from './time-range-index.js';
 import { joinTokens, normalizeKhmerDisplayText } from './tokenizer.js';
 
 function overlapMs(a: Pick<CaptionSegment, 'startMs' | 'endMs'>, b: Pick<CaptionSegment, 'startMs' | 'endMs'>) {
@@ -33,13 +34,14 @@ export function preserveCaptionLocks(existing: CaptionSegment[], generated: Capt
     .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
   if (!locks.length) return generated;
 
+  const lockTimes = new TimeRangeIndex(locks);
   const assignments = new Map<string, CaptionSegment[]>();
   const ambiguousLocks = new Set<string>();
   const consumedGeneratedIds = new Set<string>();
   for (const lock of locks) assignments.set(lock.id, []);
 
   for (const candidate of generated) {
-    const overlapping = locks
+    const overlapping = lockTimes.candidates(candidate.startMs, candidate.endMs)
       .map((lock) => ({ lock, overlap: overlapMs(lock, candidate) }))
       .filter(({ lock, overlap }) => {
         const shorter = Math.min(candidate.endMs - candidate.startMs, lock.endMs - lock.startMs);

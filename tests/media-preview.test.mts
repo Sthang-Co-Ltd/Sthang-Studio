@@ -48,9 +48,17 @@ const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/medi
 await fs.mkdir(config.uploadDir, { recursive: true });
 after(async () => { server.closeAllConnections(); await new Promise<void>((r) => server.close(() => r())); await fs.rm(root, { recursive: true, force: true }); });
 
+// Reuse only the synthetic input bytes. Each project still owns a separate file.
+let hevcWithAudio: Buffer | undefined;
 async function seed(id: string, codec = 'libx265', audio = true) {
   const filename = `${id}.mp4`; const source = path.join(config.uploadDir, filename);
-  execFileSync(config.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=25:d=2', ...(audio ? ['-f', 'lavfi', '-i', 'sine=frequency=440:duration=2'] : []), '-c:v', codec, '-threads', '1', ...(codec === 'libx265' ? ['-x265-params', 'pools=1:frame-threads=1:log-level=error'] : []), '-pix_fmt', 'yuv420p', ...(audio ? ['-c:a', 'aac'] : []), source], { timeout: 30_000, stdio: 'ignore' });
+  const isDefaultSource = codec === 'libx265' && audio;
+  if (isDefaultSource && hevcWithAudio) {
+    await fs.writeFile(source, hevcWithAudio);
+  } else {
+    execFileSync(config.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=25:d=2', ...(audio ? ['-f', 'lavfi', '-i', 'sine=frequency=440:duration=2'] : []), '-c:v', codec, '-threads', '1', ...(codec === 'libx265' ? ['-x265-params', 'pools=1:frame-threads=1:log-level=error'] : []), '-pix_fmt', 'yuv420p', ...(audio ? ['-c:a', 'aac'] : []), source], { timeout: 30_000, stdio: 'ignore' });
+    if (isDefaultSource) hevcWithAudio = await fs.readFile(source);
+  }
   const project: CaptionProject = { id, title: 'Synthetic preview test', createdAt: '2026-01-01', updatedAt: '2026-01-01', mode: 'phrase', media: { filename, originalName: filename, mimeType: 'video/mp4', size: (await fs.stat(source)).size, url: `/media/${filename}` }, transcript: null, captions: [{ id: 'c1', text: 'Synthetic caption', startMs: 123, endMs: 1400 }] };
   await store.upsert(project); cancelScheduledProjectPrewarm(id); return project;
 }

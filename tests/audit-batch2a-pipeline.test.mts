@@ -97,16 +97,20 @@ if (child) {
     } } });
 }
 const pipeline = await import('../apps/server/src/services/project-processing.js');
-async function proposal(project: CaptionProject, slots = proposed, startMs = 0, endMs = 3000, tokens = words(slots)) {
+function proposalFixture(project: CaptionProject, slots = proposed, startMs = 0, endMs = 3000, tokens = words(slots)) {
   const id = project.id + '-proposal';
-  const value = { summary: { id, projectId: project.id, projectTitle: project.title, createdAt: project.updatedAt,
+  return { summary: { id, projectId: project.id, projectTitle: project.title, createdAt: project.updatedAt,
     expiresAt: new Date(Date.now() + 3600000).toISOString(), startMs, endMs, lockedCaptionsPreserved: 0, unchangedCount: 0,
     changes: [], currentCaptions: project.captions, proposedCaptions: slots, passNumber: 1, strategy: 'standard' as const },
     sourceUpdatedAt: project.updatedAt, sourceStateKey: pipeline.proposalStateKey(project), originalCaptions: project.captions,
     proposedCaptions: slots, proposedTokens: tokens, proposedTranscript: transcript(tokens), proposedTiming: diagnostics,
     context: project.transcriptionContext };
+}
+
+async function proposal(...args: Parameters<typeof proposalFixture>) {
+  const value = proposalFixture(...args);
   await proposalStore.save(value);
-  return id;
+  return value.summary.id;
 }
 
 async function editedLegacyProject(id: string) {
@@ -331,11 +335,11 @@ if (child && process.argv.at(-1) !== '--pipeline-fixture') {
     }
     assert.equal(listens, 6);
     const legacy = await editedLegacyProject('legacy-range');
-    const range = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 1000);
+    const range = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 1000, undefined);
     const partial = await pipeline.applyRegenerationProposal(legacy.id, range.id, 'all');
     assert.equal(partial.transcript?.timing?.engine, 'google-cloud-stt-v2');
     assert.deepEqual(partial.captions.find(c => c.id === 'locked'), legacy.captions[1]);
-    const full = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 3000);
+    const full = await pipeline.createRangeRegenerationProposal(legacy.id, 0, 3000, undefined);
     assert.equal((await proposalStore.get(full.id))!.proposedTranscript?.timing?.engine, 'kfa-local');
     const files = await fs.readdir(config.proposalDir);
     await assert.rejects(pipeline.createRangeRegenerationProposal(project.id, 0, 3000, undefined, undefined,
@@ -453,6 +457,32 @@ if (child && process.argv.at(-1) !== '--pipeline-fixture') {
     assert.equal(result.status, 0, result.stderr);
   });
 
+  test('unlocked captions leave the generated list untouched', () => {
+    assert.equal(preserveCaptionLocks(original, proposed), proposed);
+  });
+
+  test('a cue inside nested locks preserves both reviewed captions and leaves touching cues separate', () => {
+    const outer = { ...cue('outer', 'protected', 0, 2000), textLocked: true };
+    const early = { ...cue('early', 'earlier', 100, 300), textLocked: true };
+    const inner = { ...cue('inner', 'reviewed', 1500, 1700), timingLocked: true };
+    const adjacent = cue('adjacent', 'after', 2000, 2500);
+    const result = preserveCaptionLocks([inner, early, outer], [adjacent, cue('both', 'new', 1500, 1700)]);
+    assert.deepEqual(result.map(({ id, text, startMs, endMs }) => [id, text, startMs, endMs]), [
+      ['outer', 'protected', 0, 2000], ['early', 'earlier', 100, 300],
+      ['inner', 'reviewed', 1500, 1700], ['adjacent', 'after', 2000, 2500],
+    ]);
+  });
+
+  test('partial overlaps qualify at exactly 40 ms or 12% of the shorter cue, whichever is larger', () => {
+    for (const [duration, threshold] of [[200, 40], [1000, 120]]) {
+      const lock = { ...cue('lock', 'saved', 1000, 1000 + duration), timingLocked: true };
+      const below = cue('below', 'before', 0, lock.startMs + threshold - 1);
+      const exact = cue('exact', 'replacement', lock.endMs - threshold, 3000);
+      assert.deepEqual(preserveCaptionLocks([lock], [below, exact]).map(c => [c.id, c.text]),
+        [['below', 'before'], ['lock', 'replacement']]);
+    }
+  });
+
   test('1 ms edge overlaps preserve adjacent sentences while contained tiny cues belong to the lock', () => {
     const lock = { ...cue('lock', 'saved', 100, 500), textLocked: true, timingLocked: true };
     const left = cue('left', 'before', 0, 101), right = cue('right', 'after', 499, 1000);
@@ -512,6 +542,33 @@ if (child && process.argv.at(-1) !== '--pipeline-fixture') {
     const stale = await proposal(manual, [proposed[1]], 1000, 1900);
     await assert.rejects(pipeline.applyRegenerationProposal(manual.id, stale, 'all'), /entire boundary caption/);
     assert.deepEqual((await store.get(manual.id))?.captions, manual.captions);
+  });
+
+  test('indented proposals reopen and save compactly without losing preview or apply data', async () => {
+    const project = await seed('proposal-format');
+    const slots = [cue('khmer', 'សួស្តី  ខ្មែរ\nសាកល្បង', 0, 3000)];
+    const stored = { ...proposalFixture(project, slots), context: { description: '', vocabulary: ['ខ្មែរ'] } };
+    const { id } = stored.summary;
+    const file = path.join(config.proposalDir, id + '.json');
+    const indented = JSON.stringify(stored, null, 2);
+    await fs.mkdir(config.proposalDir, { recursive: true });
+    await fs.writeFile(file, indented);
+    const reopened = await proposalStore.get(id);
+    assert.ok(reopened);
+    await proposalStore.save(reopened);
+    const saved = await fs.readFile(file, 'utf8');
+    assert.deepEqual(JSON.parse(saved), stored);
+    assert.ok(Buffer.byteLength(saved) < Buffer.byteLength(indented));
+
+    const url = base + '/projects/' + project.id + '/regeneration-proposals/' + id;
+    const preview = await fetch(url);
+    assert.equal(preview.status, 200);
+    assert.deepEqual(await preview.json(), stored.summary);
+    const applied = await fetch(url + '/apply', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'all' }),
+    });
+    assert.equal(applied.status, 200);
+    assert.deepEqual((await applied.json()).captions, slots);
   });
 
   test('appearance-only saves preserve proposal GET and apply; caption and media changes invalidate them', async () => {

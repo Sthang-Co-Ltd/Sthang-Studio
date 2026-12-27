@@ -523,6 +523,13 @@ export const store = {
     return project ? structuredClone(project) : null;
   },
 
+  /** Serialize the published snapshot without exposing a live reference or cloning the project. */
+  async getProjectJson(id: string): Promise<string | null> {
+    await ensureInitialized();
+    const project = projects.get(id);
+    return project ? JSON.stringify(project) : null;
+  },
+
   /** Read the published in-memory state without cloning caption/transcript payloads. */
   async has(id: string): Promise<boolean> {
     await ensureInitialized();

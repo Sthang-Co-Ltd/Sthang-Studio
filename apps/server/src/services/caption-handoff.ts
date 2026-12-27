@@ -158,7 +158,10 @@ function portableSnapshot(project: CaptionProject, durationMs?: number) {
 }
 
 export function captionHandoffRevision(project: CaptionProject, durationMs = captionFileDurationMs(project)) {
-  const snapshot = portableSnapshot(project, durationMs);
+  return revisionForSnapshot(project, portableSnapshot(project, durationMs));
+}
+
+function revisionForSnapshot(project: CaptionProject, snapshot: CaptionDataDocument) {
   return sha256({
     version: 1,
     media: {
@@ -194,7 +197,7 @@ function summaryForProject(project: CaptionProject, durationMs?: number): Captio
   const readiness = wordReadiness(project.captions);
   const snapshot = portableSnapshot(project, durationMs);
   return {
-    revision: captionHandoffRevision(project, durationMs),
+    revision: revisionForSnapshot(project, snapshot),
     captionDigest: sha256(snapshot.captions),
     snapshot,
     captionCount: project.captions.length,
@@ -225,7 +228,8 @@ function requireCurrentSnapshot(project: CaptionProject, expected: ExpectedMedia
 
 function interchangeInput(project: CaptionProject, durationMs?: number): CaptionInterchangeInput {
   return {
-    captions: structuredClone(project.captions),
+    // Both consumers are synchronous and return detached data or serialized text.
+    captions: project.captions,
     appearance: normalizeCaptionAppearance(project.captionAppearance),
     ...(durationMs !== undefined ? { durationMs } : {}),
   };

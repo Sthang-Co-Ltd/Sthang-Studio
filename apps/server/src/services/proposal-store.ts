@@ -50,7 +50,7 @@ export const proposalStore = {
   async save(value: StoredRegenerationProposal) {
     await fs.mkdir(config.proposalDir, { recursive: true });
     const normalized = normalizeStoredProposal(value);
-    await fs.writeFile(fileFor(normalized.summary.id), JSON.stringify(normalized, null, 2), 'utf8');
+    await fs.writeFile(fileFor(normalized.summary.id), JSON.stringify(normalized), 'utf8');
     return normalized.summary;
   },
 

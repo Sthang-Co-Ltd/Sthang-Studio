@@ -224,7 +224,7 @@ export function prepareCaptionTimeline(captions: CaptionSegment[], highlightWord
   const paintSpans = highlightWords
     ? captions.map((caption, index) => {
       // Keep source indices stable without validating tracks that cannot paint.
-      if (!captionMotionTiming(caption, index)) return [];
+      if (!captionMotionTiming(caption, index) || caption.wordTiming == null) return [];
       return compileHighlightPlan(caption, 'measured-and-manual').spans;
     })
     : undefined;

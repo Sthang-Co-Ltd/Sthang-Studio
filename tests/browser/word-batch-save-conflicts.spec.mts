@@ -629,6 +629,7 @@ for (const { action, foreign } of scenarios) {
         expect(editorFollows).toHaveLength(0);
         expect(await disk(name)).toEqual(afterBatch);
         expect(await history(name)).toEqual(historyAfterBatch);
+        expect(writes, 'A foreign edit must stop even rejected caption PUTs').toHaveLength(0);
       } else {
         const firstDraft = afterBatch.captions.map((caption) => caption.id === 'c3' ? { ...caption, text: firstText } : caption);
         const newestDraft = afterBatch.captions.map((caption) => caption.id === 'c3' ? { ...caption, text: newestText } : caption);
