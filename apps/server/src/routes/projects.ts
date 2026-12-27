@@ -198,9 +198,13 @@ function tailWordIdentity(text: string, word: CaptionWord) {
 // Opt-in projection preserves the existing full-project API for other callers.
 router.get('/', async (req, res) => res.json(req.query.summary === '1' ? await store.listSummaries() : await store.list()));
 router.get('/:id', async (req, res) => {
-  const item = await store.get(req.params.id);
+  // Custom serializers, especially replacers, must only see detached objects.
+  const customJson = res.app.get('json escape') || res.app.get('json replacer') || res.app.get('json spaces');
+  const item = customJson ? await store.get(req.params.id) : await store.getProjectJson(req.params.id);
   if (!item) return res.status(404).json({ error: 'Project not found' });
-  res.json(item);
+  if (typeof item !== 'string') return res.json(item);
+  if (!res.get('Content-Type')) res.set('Content-Type', 'application/json');
+  res.send(item);
 });
 
 router.get('/:id/appearance', async (req, res) => {
