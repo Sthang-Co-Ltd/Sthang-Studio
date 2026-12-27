@@ -453,6 +453,32 @@ if (child && process.argv.at(-1) !== '--pipeline-fixture') {
     assert.equal(result.status, 0, result.stderr);
   });
 
+  test('unlocked captions leave the generated list untouched', () => {
+    assert.equal(preserveCaptionLocks(original, proposed), proposed);
+  });
+
+  test('a cue inside nested locks preserves both reviewed captions and leaves touching cues separate', () => {
+    const outer = { ...cue('outer', 'protected', 0, 2000), textLocked: true };
+    const early = { ...cue('early', 'earlier', 100, 300), textLocked: true };
+    const inner = { ...cue('inner', 'reviewed', 1500, 1700), timingLocked: true };
+    const adjacent = cue('adjacent', 'after', 2000, 2500);
+    const result = preserveCaptionLocks([inner, early, outer], [adjacent, cue('both', 'new', 1500, 1700)]);
+    assert.deepEqual(result.map(({ id, text, startMs, endMs }) => [id, text, startMs, endMs]), [
+      ['outer', 'protected', 0, 2000], ['early', 'earlier', 100, 300],
+      ['inner', 'reviewed', 1500, 1700], ['adjacent', 'after', 2000, 2500],
+    ]);
+  });
+
+  test('partial overlaps qualify at exactly 40 ms or 12% of the shorter cue, whichever is larger', () => {
+    for (const [duration, threshold] of [[200, 40], [1000, 120]]) {
+      const lock = { ...cue('lock', 'saved', 1000, 1000 + duration), timingLocked: true };
+      const below = cue('below', 'before', 0, lock.startMs + threshold - 1);
+      const exact = cue('exact', 'replacement', lock.endMs - threshold, 3000);
+      assert.deepEqual(preserveCaptionLocks([lock], [below, exact]).map(c => [c.id, c.text]),
+        [['below', 'before'], ['lock', 'replacement']]);
+    }
+  });
+
   test('1 ms edge overlaps preserve adjacent sentences while contained tiny cues belong to the lock', () => {
     const lock = { ...cue('lock', 'saved', 100, 500), textLocked: true, timingLocked: true };
     const left = cue('left', 'before', 0, 101), right = cue('right', 'after', 499, 1000);
