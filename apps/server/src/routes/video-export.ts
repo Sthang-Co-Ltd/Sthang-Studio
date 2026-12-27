@@ -88,7 +88,7 @@ router.get('/location', (_req, res) => {
 
 router.get('/:projectId/capabilities', async (req, res) => {
   try {
-    const project = await store.get(req.params.projectId);
+    const project = await store.getMedia(req.params.projectId);
     if (!project) return res.status(404).json({ error: 'Project not found' });
     if (!isVideoProject(project)) return res.status(409).json({ error: 'Captioned-video export requires a video project. Audio-only projects can still export SRT.' });
     res.json(await probeVideoExportCapabilities(project, String(req.query.refresh || '') === '1'));

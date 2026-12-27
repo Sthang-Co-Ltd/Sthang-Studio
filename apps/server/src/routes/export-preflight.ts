@@ -5,7 +5,7 @@ import { probeVideoExportCapabilities } from '../services/video-export.js';
 import { trackCaptionPreviewRequest } from '../services/persistent-caption-preview.js';
 import { CaptionLayoutCheckError, checkCaptionLayout, parseCaptionLayoutCheckInput } from '../services/export-preflight.js';
 
-const defaults = { getProject: (id: string) => store.get(id), capabilities: probeVideoExportCapabilities,
+const defaults = { getProject: (id: string) => store.getMedia(id), capabilities: probeVideoExportCapabilities,
   check: checkCaptionLayout, track: trackCaptionPreviewRequest };
 
 /** Injectable boundaries let HTTP tests hold native work while media/font ownership changes. */

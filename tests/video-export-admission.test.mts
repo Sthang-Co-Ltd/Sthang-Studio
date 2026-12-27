@@ -126,6 +126,30 @@ after(async () => {
   await fs.rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
 });
 
+test('capabilities and layout read only media and reject a replacement during layout', { timeout: 60_000 }, async (t) => {
+  const saved = await project('preflight-media');
+  const url = `${baseUrl}/${saved.id}`;
+  const fullReads = t.mock.method(store, 'get');
+  const mediaReads = t.mock.method(store, 'getMedia');
+  const capabilities = await fetch(`${url}/capabilities`);
+  assert.equal(capabilities.status, 200);
+  assert.equal((await capabilities.json()).source.displayWidth, 160);
+  assert.equal(fullReads.mock.callCount(), 0);
+  assert.equal(mediaReads.mock.callCount(), 1);
+
+  // Only the post-check read sees the same filename with a different size.
+  mediaReads.mock.resetCalls();
+  mediaReads.mock.mockImplementationOnce(async () => ({ id: saved.id, media: { ...saved.media, size: size + 1 } }), 1);
+  const layout = await fetch(`${url}/check-layout`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ expectedMedia: { filename, size }, captions: saved.captions, appearance, resolution: 'source' }),
+  });
+  assert.equal(layout.status, 409);
+  assert.match((await layout.json()).error, /source changed during/i);
+  assert.equal(fullReads.mock.callCount(), 0);
+  assert.equal(mediaReads.mock.callCount(), 2);
+});
+
 test('overlapping HTTP exports create one job, reject the duplicate and retain newer settings from another project', { timeout: 60_000 }, async (t) => {
   const lane = await holdExportLane(t, 'lane-concurrent');
   const firstProject = await project('concurrent-video');

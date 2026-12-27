@@ -438,7 +438,7 @@ export async function probeCaptionPreviewCapabilities(project: Pick<CaptionProje
   return { ...capabilities, fonts: publicCaptionFonts([selected]) };
 }
 
-export async function probeVideoExportCapabilities(project: CaptionProject, force = false): Promise<VideoExportCapabilities> {
+export async function probeVideoExportCapabilities(project: Pick<CaptionProject, 'id' | 'media'>, force = false): Promise<VideoExportCapabilities> {
   const cacheKey = `${project.id}:${project.media.filename}:${project.media.size}`;
   if (force) {
     // A deliberate machine recheck also retires work already in flight. Font
@@ -490,7 +490,7 @@ function assembleCapabilities(
   };
 }
 
-async function inspectVideoExportCapabilities(project: CaptionProject): Promise<VideoExportCapabilities> {
+async function inspectVideoExportCapabilities(project: Pick<CaptionProject, 'media'>): Promise<VideoExportCapabilities> {
   const [source, complexAssFilter, encoders, fonts, availableDiskBytes] = await Promise.all([
     probeMedia(projectMediaPath(project)),
     hasComplexAssFilter(),
