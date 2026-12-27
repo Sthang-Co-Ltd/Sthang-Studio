@@ -46,6 +46,17 @@ function readUInt32(buffer: Buffer, offset: number, littleEndian: boolean) {
   return littleEndian ? buffer.readUInt32LE(offset) : buffer.readUInt32BE(offset);
 }
 
+async function readWaveHeader(handle: fs.FileHandle, size: number, prefix?: Buffer) {
+  const buffer = Buffer.alloc(size);
+  let offset = prefix?.copy(buffer) ?? 0;
+  while (offset < size) {
+    const { bytesRead } = await handle.read(buffer, offset, size - offset, offset);
+    if (!bytesRead) return buffer.subarray(0, offset);
+    offset += bytesRead;
+  }
+  return buffer;
+}
+
 /**
  * Fast path for Studio's normalized PCM WAVs. It avoids spawning ffprobe on every
  * cache lookup while failing closed to the existing ffprobe path for unusual WAVs.
@@ -56,10 +67,11 @@ export async function waveDurationMs(filePath: string): Promise<number | null> {
     handle = await fs.open(filePath, 'r');
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size < 44) return null;
-    const bytesToRead = Math.min(stat.size, 1024 * 1024);
-    const buffer = Buffer.alloc(bytesToRead);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead < 12) return null;
+    let scanLimit = Math.min(stat.size, 1024 * 1024);
+    const prefixSize = Math.min(scanLimit, 4096);
+    let buffer = await readWaveHeader(handle, prefixSize);
+    if (buffer.length < 12) return null;
+    if (buffer.length < prefixSize) scanLimit = buffer.length;
 
     const container = buffer.toString('ascii', 0, 4);
     const format = buffer.toString('ascii', 8, 12);
@@ -69,11 +81,19 @@ export async function waveDurationMs(filePath: string): Promise<number | null> {
     let dataSize: number | null = null;
     let offset = 12;
 
-    while (offset + 8 <= bytesRead) {
-      const chunkId = buffer.toString('ascii', offset, offset + 4);
-      const chunkSize = readUInt32(buffer, offset + 4, littleEndian);
+    while (offset + 8 <= scanLimit) {
       const dataOffset = offset + 8;
-      if (chunkId === 'fmt ' && chunkSize >= 16 && dataOffset + 16 <= bytesRead) {
+      const chunkId = dataOffset <= buffer.length ? buffer.toString('ascii', offset, offset + 4) : null;
+      const chunkSize = chunkId === null ? 0 : readUInt32(buffer, offset + 4, littleEndian);
+      const isFormat = chunkId === 'fmt ' && chunkSize >= 16 && dataOffset + 16 <= scanLimit;
+      // Large metadata can push a chunk header or the fmt fields past the prefix.
+      // Extend once, then retry this chunk within the bytes actually read.
+      if (chunkId === null || (isFormat && dataOffset + 16 > buffer.length)) {
+        buffer = await readWaveHeader(handle, scanLimit, buffer);
+        scanLimit = buffer.length;
+        continue;
+      }
+      if (isFormat) {
         const audioFormat = readUInt16(buffer, dataOffset, littleEndian);
         const channels = readUInt16(buffer, dataOffset + 2, littleEndian);
         const sampleRate = readUInt32(buffer, dataOffset + 4, littleEndian);

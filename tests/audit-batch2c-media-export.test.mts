@@ -60,6 +60,67 @@ async function playbackCopy(project: CaptionProject) {
   return path.join(copy.dir, copy.filename);
 }
 
+function paddedWave(fmt: number, container = 'RIFF') {
+  const bytes = Buffer.alloc(fmt + 32 + 32_000); // One second of 16 kHz mono PCM.
+  const u16 = container === 'RIFX' ? 'writeUInt16BE' : 'writeUInt16LE';
+  const u32 = container === 'RIFX' ? 'writeUInt32BE' : 'writeUInt32LE';
+  bytes.write(container); bytes[u32](bytes.length - 8, 4); bytes.write('WAVEJUNK', 8);
+  bytes[u32](fmt - 20 - 1, 16); // Odd JUNK length plus one pad byte before fmt.
+  bytes.write('fmt ', fmt); bytes[u32](16, fmt + 4);
+  bytes[u16](1, fmt + 8); bytes[u16](1, fmt + 10);
+  bytes[u32](16_000, fmt + 12); bytes[u32](32_000, fmt + 16);
+  bytes[u16](2, fmt + 20); bytes[u16](16, fmt + 22);
+  bytes.write('data', fmt + 24); bytes[u32](container === 'RF64' ? 0xffffffff : 32_000, fmt + 28);
+  return bytes;
+}
+
+test('WAV duration reads one small prefix, extending only the unread suffix for split headers', async (t) => {
+  const file = path.join(root, 'padded.wav');
+  const reads: number[][] = [];
+  let eof = Infinity;
+  const open = fs.open;
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args);
+    if (args[0] === file) {
+      const read = handle.read.bind(handle);
+      t.mock.method(handle, 'read', (buffer: Buffer, offset: number, length: number, position: number) => {
+        reads.push([position, length, buffer.length]);
+        return read(buffer, offset, Math.min(length, eof - position), position);
+      });
+    }
+    return handle;
+  });
+  // End exactly at 4 KiB, then split the data header, fmt fields and fmt header respectively.
+  for (const fmt of [4096 - 32, 4096 - 28, 4096 - 20, 4096 - 4]) {
+    const bytes = paddedWave(fmt);
+    await fs.writeFile(file, bytes);
+    reads.length = 0;
+    assert.equal(await waveDurationMs(file), 1000);
+    const expected = [[0, 4096, 4096]];
+    if (fmt + 32 > 4096) expected.push([4096, bytes.length - 4096, bytes.length]);
+    assert.deepEqual(reads, expected);
+  }
+
+  // A short read followed by EOF still leaves a complete, provably truncated data declaration.
+  await fs.writeFile(file, paddedWave(8192).subarray(0, -6400));
+  eof = 8192 + 32;
+  assert.equal(await waveDurationMs(file), 0);
+});
+
+test('late WAV headers keep truncation distinct from probe fallback and respect the 1 MiB limit', async () => {
+  const file = path.join(root, 'late.wav');
+  const limit = 1024 * 1024;
+  await fs.writeFile(file, paddedWave(limit - 32, 'RIFX'));
+  assert.equal(await waveDurationMs(file), 1000);
+  await fs.writeFile(file, paddedWave(limit - 30));
+  assert.equal(await waveDurationMs(file), null);
+  await fs.writeFile(file, paddedWave(8192, 'RF64'));
+  assert.equal(await waveDurationMs(file), null);
+  await fs.writeFile(file, paddedWave(8192).subarray(0, -6400));
+  assert.equal(await waveDurationMs(file), 0);
+  await assert.rejects(makeAudioChunk(file, path.join(root, 'late-bad.wav'), 0, 1000), /incomplete/);
+});
+
 test('a declared WAV data chunk cut short on disk causes the normal cache lookup to rebuild', async () => {
   const project = await fixture('truncation', ['-f', 'lavfi', '-i', 'sine=duration=1', '-ar', '16000'], 'wav');
   const initial = await ensureNormalizedAudio(project);
