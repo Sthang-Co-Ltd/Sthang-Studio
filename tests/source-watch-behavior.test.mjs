@@ -4,22 +4,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tsx = path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-
-function waitFor(predicate, timeoutMs = 5000) {
-  const started = Date.now();
-  return new Promise((resolve, reject) => {
-    const tick = () => {
-      if (predicate()) { resolve(); return; }
-      if (Date.now() - started > timeoutMs) { reject(new Error('Timed out waiting for watcher state.')); return; }
-      setTimeout(tick, 25);
-    };
-    tick();
-  });
-}
 
 function stopTree(child) {
   if (!child.pid) return;
@@ -73,6 +62,8 @@ test('source watcher ignores dependency/build/runtime churn but restarts for ser
     await fs.rm(fixture, { recursive: true, force: true });
   });
 
+  let spawnError;
+  child.once('error', (error) => { spawnError = error; });
   let starts = 0;
   let output = '';
   const collect = (chunk) => {
@@ -81,24 +72,38 @@ test('source watcher ignores dependency/build/runtime churn but restarts for ser
   };
   child.stdout.on('data', collect);
   child.stderr.on('data', collect);
-  await waitFor(() => starts === 1);
+  async function waitForStart(expected) {
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      if (spawnError) throw new Error(`Source watcher failed to spawn (${spawnError.code ?? 'unknown error'}).`);
+      if (child.exitCode !== null || child.signalCode !== null) {
+        // Surface socket failures without logging an absolute path or raw child output.
+        const reason = output.match(/\blisten E[A-Z0-9_]{1,31}\b/)?.[0];
+        throw new Error(`Source watcher exited (${child.signalCode ?? child.exitCode}) before start ${expected}${reason ? ': ' + reason : ''}.`);
+      }
+      if (starts === expected) return;
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for watcher start ${expected}. Saw ${starts}.`);
+      await delay(25);
+    }
+  }
+  await waitForStart(1);
 
   await fs.writeFile(path.join(dependencyDir, 'index.mjs'), 'export const dependency = 2;\n');
-  await new Promise((resolve) => setTimeout(resolve, 700));
+  await delay(700);
   assert.equal(starts, 1, 'node_modules dependency changes must not restart the backend');
 
   await fs.writeFile(path.join(sharedDistDir, 'index.mjs'), 'export const shared = 2;\n');
-  await new Promise((resolve) => setTimeout(resolve, 700));
+  await delay(700);
   assert.equal(starts, 1, 'generated shared build output must not restart the backend');
 
   await fs.writeFile(path.join(dataDir, 'runtime.json'), '{"value":1}\n');
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await delay(500);
   assert.equal(starts, 1, 'runtime state changes must not restart the backend');
 
   await fs.writeFile(path.join(srcDir, 'local.mjs'), 'export const local = 2;\n');
-  await waitFor(() => starts === 2);
+  await waitForStart(2);
   assert.equal(starts, 2, 'server source changes must still restart the backend');
 
   await fs.writeFile(path.join(srcDir, 'local.mjs'), 'export const local = 3;\n');
-  await waitFor(() => starts === 3);
+  await waitForStart(3);
 });
