@@ -146,14 +146,14 @@ if (manifest && rootPackage && serverPackage && webPackage && sharedPackage && l
   equal(source.defaultBranchClaim, 'main', 'manifest.source.defaultBranchClaim');
 
   const change = exactKeys(manifest.change, 'manifest.change', ['id', 'userVisible', 'documentationImpact', 'releaseImpact']);
-  equal(change.id, 'studio-v0-91-0-release-20261204', 'manifest.change.id');
+  equal(change.id, 'studio-v0-92-1-release-20261227', 'manifest.change.id');
   equal(change.userVisible, true, 'manifest.change.userVisible');
   equal(change.releaseImpact, 'version', 'manifest.change.releaseImpact');
   const documentationImpact = exactKeys(change.documentationImpact, 'manifest.change.documentationImpact', ['status', 'summary']);
   equal(documentationImpact.status, 'required', 'manifest.change.documentationImpact.status');
   equal(
     documentationImpact.summary,
-    'Publish verified Sthang Studio 0.91.0 Windows and Apple Silicon recovery downloads and signed OTA offers, with an English/Khmer (preview) interface option, a header stage rail with clearer Review and Compare, project rename and Recently deleted, transparent caption-layer MOV export, and reliability and performance improvements. Synchronize the release and workflow evidence through the separate HQ and Distribution approval process.',
+    'Publish verified Studio 0.92.1 recovery downloads and signed in-app updates for Windows and Apple Silicon. Explain the English and Khmer (preview) editor refinements, output-specific export checks, same-frame style comparisons and word timing controls. Synchronize the four website and documentation pages through HQ and Distribution.',
     'manifest.change.documentationImpact.summary',
   );
 

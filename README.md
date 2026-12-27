@@ -36,14 +36,17 @@ available without crowding the main editing flow.
   separate optional product analytics; both require explicit consent before the
   corresponding Sthang cloud data flow is enabled.
 
-## Version 0.92 candidate
+## Version 0.92.1 Public Beta
 
-Check [Studio releases](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases)
-for the latest published recovery ZIP for your computer. Once published,
-[the 0.92.1 release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.92.1)
-will list the installers for this version and their SHA-256 files.
+Download [Studio 0.92.1](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.92.1)
+for **Windows 10 or 11 x64** or **Apple Silicon macOS 12.3+**. Each recovery ZIP
+has a matching SHA-256 file. The Mac installer is a command file and is not notarized.
 
-The candidate refines the editor in English and Khmer (preview). **Review**
+Already using Studio? On Home, open **Updates** and choose **Check again**.
+Select **Download & verify**, then **Install & restart**. Mac installations
+older than 0.85.6 need the manual installer to enable in-app updates.
+
+The updated editor works in English and Khmer (preview). **Review**
 counts captions awaiting attention. **Export** distinguishes required fixes
 from suggestions for the selected output. **Compare looks** shows the current
 and candidate styles on one paused frame. **Fine timing** keeps the selected
@@ -56,9 +59,8 @@ the same extracted installer again. Keep recovery folders private.
 
 ## Version 0.91
 
-**v0.91.0** is available as a Public Beta for **Windows 10/11 x64** and
-**Apple Silicon macOS 12.3+**. Choose English or Khmer (preview) for the
-interface, move between stages from the header stage rail, and use the clearer
+**v0.91.0** introduced the option to choose English or Khmer (preview) for the
+interface. Move between stages from the header stage rail, and use the clearer
 Review and Compare controls. Rename projects or restore them from **Recently deleted**
 within seven days. In **Export → Captions file**, create a transparent
 caption-layer MOV for your video editor. One-click Word highlighting checks
@@ -66,10 +68,7 @@ captions locally, caption preview streams frames as they render, and large
 projects open, scroll, and respond to edits more quickly.
 
 The [0.91.0 public Beta release](https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/tag/v0.91.0)
-provides both recovery installers. Choose **Check for updates**, **Download & verify**,
-then **Install & restart** for either signed in-app offer. Older manual-only Mac
-installations can use the current recovery ZIP to obtain the Finder launcher and
-updater. See [verified release evidence](docs/V0.91-RELEASE.md).
+remains available for recovery. See [verified release evidence](docs/V0.91-RELEASE.md).
 
 ## Version 0.90
 

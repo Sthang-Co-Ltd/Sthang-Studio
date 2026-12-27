@@ -9,11 +9,11 @@
     "defaultBranchClaim": "main"
   },
   "change": {
-    "id": "studio-v0-91-0-release-20261204",
+    "id": "studio-v0-92-1-release-20261227",
     "userVisible": true,
     "documentationImpact": {
       "status": "required",
-      "summary": "Publish verified Sthang Studio 0.91.0 Windows and Apple Silicon recovery downloads and signed OTA offers, with an English/Khmer (preview) interface option, a header stage rail with clearer Review and Compare, project rename and Recently deleted, transparent caption-layer MOV export, and reliability and performance improvements. Synchronize the release and workflow evidence through the separate HQ and Distribution approval process."
+      "summary": "Publish verified Studio 0.92.1 recovery downloads and signed in-app updates for Windows and Apple Silicon. Explain the English and Khmer (preview) editor refinements, output-specific export checks, same-frame style comparisons and word timing controls. Synchronize the four website and documentation pages through HQ and Distribution."
     },
     "releaseImpact": "version"
   },
@@ -23,7 +23,7 @@
     "lifecycle": "preview",
     "publicVisibilityRequest": {
       "status": "approved",
-      "basis": "Approved public repository; v0.91.0 publication is governed by the repository release gates and externally verified release evidence"
+      "basis": "Approved public repository; v0.92.1 publication is governed by the repository release gates and externally verified release evidence"
     },
     "source": {
       "visibility": "public",
@@ -36,7 +36,7 @@
       "downloadAuthority": "github-releases",
       "primaryAction": {
         "label": "Download for Windows",
-        "href": "https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/download/v0.91.0/Sthang-Studio-Windows-v0.91.0.zip"
+        "href": "https://github.com/Sthang-Co-Ltd/Sthang-Studio/releases/download/v0.92.1/Sthang-Studio-Windows-v0.92.1.zip"
       },
       "sourceAction": {
         "label": "View source on GitHub",
@@ -49,7 +49,7 @@
     },
     "release": {
       "sourceVersion": "0.92.1",
-      "publicVersion": "0.91.0",
+      "publicVersion": "0.92.1",
       "publicVersionStatus": "verified",
       "channel": "preview"
     },
@@ -179,13 +179,13 @@
   "evidence": {
     "release": {
       "mode": "github-release",
-      "tag": "v0.91.0",
+      "tag": "v0.92.1",
       "expectedDraft": false,
       "expectedPrerelease": true,
-      "assetName": "Sthang-Studio-Windows-v0.91.0.zip",
-      "checksumAssetName": "Sthang-Studio-Windows-v0.91.0.zip.sha256",
+      "assetName": "Sthang-Studio-Windows-v0.92.1.zip",
+      "checksumAssetName": "Sthang-Studio-Windows-v0.92.1.zip.sha256",
       "notesRequiredTerms": [
-        "Sthang Studio 0.91.0",
+        "Sthang Studio 0.92.1",
         "Public Beta",
         "Windows 10 or 11 x64",
         "Apple Silicon macOS 12.3+",
@@ -201,27 +201,27 @@
         "no public download"
       ],
       "package": {
-        "entrypoint": "Sthang Studio 0.91.0/Install Sthang Studio.bat",
+        "entrypoint": "Sthang Studio 0.92.1/Install Sthang Studio.bat",
         "requiredPaths": [
-          "Sthang Studio 0.91.0/Install Sthang Studio.bat",
-          "Sthang Studio 0.91.0/Read Me.txt",
-          "Sthang Studio 0.91.0/Sthang Studio Files/.env.example",
-          "Sthang Studio 0.91.0/Sthang Studio Files/.sthang/product-manifest.json",
-          "Sthang Studio 0.91.0/Sthang Studio Files/INSTALL-NEW-PC.bat",
-          "Sthang Studio 0.91.0/Sthang Studio Files/README.md",
-          "Sthang Studio 0.91.0/Sthang Studio Files/PRIVACY.md",
-          "Sthang Studio 0.91.0/Sthang Studio Files/package-lock.json",
-          "Sthang Studio 0.91.0/Sthang Studio Files/scripts/install-release-package.ps1"
+          "Sthang Studio 0.92.1/Install Sthang Studio.bat",
+          "Sthang Studio 0.92.1/Read Me.txt",
+          "Sthang Studio 0.92.1/Sthang Studio Files/.env.example",
+          "Sthang Studio 0.92.1/Sthang Studio Files/.sthang/product-manifest.json",
+          "Sthang Studio 0.92.1/Sthang Studio Files/INSTALL-NEW-PC.bat",
+          "Sthang Studio 0.92.1/Sthang Studio Files/README.md",
+          "Sthang Studio 0.92.1/Sthang Studio Files/PRIVACY.md",
+          "Sthang Studio 0.92.1/Sthang Studio Files/package-lock.json",
+          "Sthang Studio 0.92.1/Sthang Studio Files/scripts/install-release-package.ps1"
         ],
         "truth": {
           "paths": [
-            "Sthang Studio 0.91.0/Read Me.txt",
-            "Sthang Studio 0.91.0/Sthang Studio Files/README.md",
-            "Sthang Studio 0.91.0/Sthang Studio Files/PRIVACY.md"
+            "Sthang Studio 0.92.1/Read Me.txt",
+            "Sthang Studio 0.92.1/Sthang Studio Files/README.md",
+            "Sthang Studio 0.92.1/Sthang Studio Files/PRIVACY.md"
           ],
           "requiredTerms": [
             "public Beta",
-            "v0.91.0",
+            "v0.92.1",
             "Gemini Files API",
             "store: false",
             "48 hours"
