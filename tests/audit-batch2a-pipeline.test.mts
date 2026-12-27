@@ -97,16 +97,20 @@ if (child) {
     } } });
 }
 const pipeline = await import('../apps/server/src/services/project-processing.js');
-async function proposal(project: CaptionProject, slots = proposed, startMs = 0, endMs = 3000, tokens = words(slots)) {
+function proposalFixture(project: CaptionProject, slots = proposed, startMs = 0, endMs = 3000, tokens = words(slots)) {
   const id = project.id + '-proposal';
-  const value = { summary: { id, projectId: project.id, projectTitle: project.title, createdAt: project.updatedAt,
+  return { summary: { id, projectId: project.id, projectTitle: project.title, createdAt: project.updatedAt,
     expiresAt: new Date(Date.now() + 3600000).toISOString(), startMs, endMs, lockedCaptionsPreserved: 0, unchangedCount: 0,
     changes: [], currentCaptions: project.captions, proposedCaptions: slots, passNumber: 1, strategy: 'standard' as const },
     sourceUpdatedAt: project.updatedAt, sourceStateKey: pipeline.proposalStateKey(project), originalCaptions: project.captions,
     proposedCaptions: slots, proposedTokens: tokens, proposedTranscript: transcript(tokens), proposedTiming: diagnostics,
     context: project.transcriptionContext };
+}
+
+async function proposal(...args: Parameters<typeof proposalFixture>) {
+  const value = proposalFixture(...args);
   await proposalStore.save(value);
-  return id;
+  return value.summary.id;
 }
 
 async function editedLegacyProject(id: string) {
@@ -538,6 +542,33 @@ if (child && process.argv.at(-1) !== '--pipeline-fixture') {
     const stale = await proposal(manual, [proposed[1]], 1000, 1900);
     await assert.rejects(pipeline.applyRegenerationProposal(manual.id, stale, 'all'), /entire boundary caption/);
     assert.deepEqual((await store.get(manual.id))?.captions, manual.captions);
+  });
+
+  test('indented proposals reopen and save compactly without losing preview or apply data', async () => {
+    const project = await seed('proposal-format');
+    const slots = [cue('khmer', 'សួស្តី  ខ្មែរ\nសាកល្បង', 0, 3000)];
+    const stored = { ...proposalFixture(project, slots), context: { description: '', vocabulary: ['ខ្មែរ'] } };
+    const { id } = stored.summary;
+    const file = path.join(config.proposalDir, id + '.json');
+    const indented = JSON.stringify(stored, null, 2);
+    await fs.mkdir(config.proposalDir, { recursive: true });
+    await fs.writeFile(file, indented);
+    const reopened = await proposalStore.get(id);
+    assert.ok(reopened);
+    await proposalStore.save(reopened);
+    const saved = await fs.readFile(file, 'utf8');
+    assert.deepEqual(JSON.parse(saved), stored);
+    assert.ok(Buffer.byteLength(saved) < Buffer.byteLength(indented));
+
+    const url = base + '/projects/' + project.id + '/regeneration-proposals/' + id;
+    const preview = await fetch(url);
+    assert.equal(preview.status, 200);
+    assert.deepEqual(await preview.json(), stored.summary);
+    const applied = await fetch(url + '/apply', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'all' }),
+    });
+    assert.equal(applied.status, 200);
+    assert.deepEqual((await applied.json()).captions, slots);
   });
 
   test('appearance-only saves preserve proposal GET and apply; caption and media changes invalidate them', async () => {
